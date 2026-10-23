@@ -260,13 +260,59 @@ model ProviderModel {
   modelType        String   @map("model_type")
   capabilitiesJson String   @map("capabilities_json") @db.Text
   selected         Boolean  @default(true)
+  catalogModelId   String?  @map("catalog_model_id")
+  bindingVersion   Int      @default(1) @map("binding_version")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
   channel          Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  catalogModel     CatalogModel? @relation(fields: [catalogModelId], references: [id], onDelete: Restrict)
 
   @@unique([channelId, modelId])
   @@index([channelId])
+  @@index([catalogModelId])
   @@map("models")
+}
+
+model CatalogModel {
+  id           String   @id @default(uuid())
+  key          String   @unique
+  name         String
+  capabilities Json
+  enabled      Boolean  @default(true)
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  bindings     ProviderModel[]
+  priceSchemes CatalogPriceScheme[]
+
+  @@map("catalog_models")
+}
+
+model CatalogPriceScheme {
+  id             String @id @default(uuid())
+  catalogModelId String @map("catalog_model_id")
+  capability     String
+  specKey        String @default("default") @map("spec_key")
+  version        Int    @default(0)
+  active         Boolean @default(false)
+  catalogModel   CatalogModel @relation(fields: [catalogModelId], references: [id], onDelete: Restrict)
+  revisions      CatalogPriceRevision[]
+
+  @@unique([catalogModelId, capability, specKey])
+  @@map("catalog_price_schemes")
+}
+
+model CatalogPriceRevision {
+  id        String @id @default(uuid())
+  schemeId  String @map("scheme_id")
+  version   Int
+  active    Boolean
+  rates     Json
+  createdAt DateTime @default(now()) @map("created_at")
+  scheme    CatalogPriceScheme @relation(fields: [schemeId], references: [id], onDelete: Restrict)
+
+  @@unique([schemeId, version])
+  @@map("catalog_price_revisions")
 }
 
 model Project {

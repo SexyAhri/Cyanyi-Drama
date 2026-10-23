@@ -5,6 +5,7 @@ import { bailianDashScopeModelCapabilities } from "@/lib/providers/media/bailian
 
 export type ChannelProtocol =
   | "openai-compatible"
+  | "openai-responses"
   | "anthropic"
   | "google-gemini"
   | "volcengine-ark"

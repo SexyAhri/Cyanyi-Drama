@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 
 import {
   AdminRequiredError,
@@ -12,6 +13,8 @@ import {
 } from "@/lib/server/channel-access";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
 import { prisma } from "@/lib/server/prisma";
+import { CatalogError } from "@/lib/model-catalog/contract";
+import { billingTransaction } from "@/lib/billing/transaction";
 import {
   getPrimaryModelCapability,
   inferModelCapabilities,
@@ -34,6 +37,8 @@ type ChannelInput = {
     modelId?: string;
     type?: string;
     capabilities?: unknown;
+    catalogModelId?: string | null;
+    bindingVersion?: number;
   }>;
   modelIds?: string[];
 };
@@ -46,7 +51,7 @@ export async function GET() {
       ? manageableChannelWhere(user.id)
       : accessibleChannelWhere(user.id),
     orderBy: { createdAt: "asc" },
-    include: { models: { orderBy: { createdAt: "asc" } } },
+    include: { models: { orderBy: { createdAt: "asc" }, include: { catalogModel: { select: { id: true, key: true, name: true, enabled: true } } } } },
   });
   return attachSessionCookie(
     Response.json({
@@ -127,10 +132,11 @@ export async function PUT(request: Request) {
   }
   let result;
   try {
-    result = await prisma.$transaction(async (tx) => {
+    result = await billingTransaction(async (tx) => {
       const existing = await tx.channel.findFirst({
         where: manageableChannelWhere(user.id, id),
       });
+      const effectiveProviderKey = body.providerKey?.trim() || existing?.providerKey || providerKey;
       if (!existing && apiKeys.length === 0) {
         throw new Error("CHANNEL_API_KEYS_REQUIRED");
       }
@@ -142,7 +148,7 @@ export async function PUT(request: Request) {
           where: { id },
           data: {
             name,
-            providerKey,
+            providerKey: effectiveProviderKey,
             protocol,
             baseUrl,
             ...(encryptedApiKeys ? { encryptedApiKeys } : {}),
@@ -155,7 +161,7 @@ export async function PUT(request: Request) {
             id,
             userId: user.id,
             name,
-            providerKey,
+            providerKey: effectiveProviderKey,
             protocol,
             baseUrl,
             encryptedApiKeys: encryptedApiKeys!,
@@ -179,7 +185,29 @@ export async function PUT(request: Request) {
             model.type,
             model.capabilities,
           );
-          await tx.providerModel.upsert({
+          const bindingData: { catalogModelId?: string | null; bindingVersion?: number } = {};
+          const byId = await tx.providerModel.findUnique({ where: { id: model.id } });
+          if (byId && byId.channelId !== id) throw new CatalogError("无权修改其他渠道的模型绑定", 403);
+          const currentBinding = byId ?? await tx.providerModel.findUnique({ where: { channelId_modelId: { channelId: id, modelId } } });
+          if (model.catalogModelId !== undefined || currentBinding?.catalogModelId) {
+            await tx.$queryRaw`SELECT id FROM model_prices WHERE provider = ${effectiveProviderKey} AND model = ${modelId} FOR UPDATE`;
+            if (!Number.isInteger(model.bindingVersion) || model.bindingVersion !== (currentBinding?.bindingVersion ?? 0))
+              throw new CatalogError("渠道模型绑定已变化，请刷新后重试", 409);
+            const catalogModelId = model.catalogModelId === undefined ? currentBinding?.catalogModelId : model.catalogModelId;
+            if (catalogModelId !== null) {
+              if (typeof catalogModelId !== "string" || !catalogModelId) throw new CatalogError("统一模型绑定无效");
+              const catalog = await tx.catalogModel.findUnique({ where: { id: catalogModelId } });
+              if (!catalog?.enabled || !Array.isArray(catalog.capabilities) || !catalog.capabilities.includes(metadata.type === "llm" ? "text" : metadata.type))
+                throw new CatalogError("统一模型不存在、已停用或不支持此能力");
+            }
+            bindingData.catalogModelId = catalogModelId;
+            bindingData.bindingVersion = (currentBinding?.bindingVersion ?? 0) + 1;
+          }
+          if (currentBinding) await tx.providerModel.update({ where: { id: currentBinding.id }, data: {
+            modelId, name: model.name.trim(), modelType: metadata.type, capabilitiesJson: JSON.stringify(metadata.capabilities),
+            selected: selectedIds.has(model.id) || selectedIds.has(modelId), ...bindingData,
+          } });
+          else await tx.providerModel.upsert({
             where: { channelId_modelId: { channelId: id, modelId } },
             create: {
               id: model.id || `${id}::${modelId}`,
@@ -189,12 +217,14 @@ export async function PUT(request: Request) {
               modelType: metadata.type,
               capabilitiesJson: JSON.stringify(metadata.capabilities),
               selected: selectedIds.has(model.id) || selectedIds.has(modelId),
+              ...bindingData,
             },
             update: {
               name: model.name.trim(),
               modelType: metadata.type,
               capabilitiesJson: JSON.stringify(metadata.capabilities),
               selected: selectedIds.has(model.id) || selectedIds.has(modelId),
+              ...bindingData,
             },
           });
         }
@@ -202,9 +232,12 @@ export async function PUT(request: Request) {
       return {
         apiKeyCount: apiKeys.length || encryptedKeyCount(existing?.encryptedApiKeys ?? ""),
         channel,
+        models: await tx.providerModel.findMany({ where: { channelId: id }, orderBy: { createdAt: "asc" }, include: { catalogModel: { select: { id: true, key: true, name: true, enabled: true } } } }),
       };
     });
   } catch (error) {
+    if (error instanceof CatalogError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return Response.json({ message: "渠道内的上游模型名已存在，请刷新后检查重复绑定" }, { status: 409 });
     if (error instanceof Error && error.message === "CHANNEL_API_KEYS_REQUIRED") {
       return Response.json(
         { message: "新建渠道时至少需要一个 API Key" },
@@ -218,32 +251,12 @@ export async function PUT(request: Request) {
       channel: {
         id: result.channel.id,
         name,
-        providerKey,
+        providerKey: result.channel.providerKey,
         protocol,
         baseUrl,
         apiKeys: [],
         apiKeyCount: result.apiKeyCount,
-        models: models.flatMap((model) => {
-          const modelId = model.modelId?.trim() || model.id.trim();
-          if (!modelId || !model.name.trim()) return [];
-          const metadata = normalizeModelMetadata(
-            modelId,
-            protocol,
-            model.type,
-            model.capabilities,
-          );
-          return [{
-            id: model.id || `${id}::${modelId}`,
-            modelId,
-            name: model.name.trim(),
-            type: metadata.type,
-            capabilities: metadata.capabilities,
-            selected: selectedIds.has(model.id) || selectedIds.has(modelId),
-            channelId: id,
-            channelName: name,
-            protocol,
-          }];
-        }),
+        models: result.models.map(model => ({ ...normalizeStoredModel(model, protocol), selected: model.selected, channelId: id, channelName: name, protocol })),
       },
     }),
     sessionId,
@@ -257,6 +270,9 @@ function normalizeStoredModel(
     name: string;
     modelType: string;
     capabilitiesJson: string;
+    catalogModelId?: string | null;
+    bindingVersion?: number;
+    catalogModel?: { id: string; key: string; name: string; enabled: boolean } | null;
   },
   protocol: string,
 ) {
@@ -273,6 +289,9 @@ function normalizeStoredModel(
     name: model.name,
     type: metadata.type,
     capabilities: metadata.capabilities,
+    catalogModelId: model.catalogModelId,
+    bindingVersion: model.bindingVersion,
+    catalogModel: model.catalogModel,
   };
 }
 
@@ -304,6 +323,12 @@ function normalizeModelMetadata(
     ]),
   ];
   const mediaModalities = modalities.filter((item) => item !== "text");
+  if (protocol === "openai-responses" && mediaModalities.length)
+    throw new Error("Responses 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
+  if (protocol === "anthropic" && mediaModalities.length)
+    throw new Error("Anthropic 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
+  if (protocol === "google-gemini" && mediaModalities.length)
+    throw new Error("Gemini 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
   const normalizedModalities: ModelCapability[] = mediaModalities.length
     ? [
         ...mediaModalities,
@@ -373,6 +398,7 @@ function isModelCapabilities(value: unknown): value is ModelCapabilities {
 
 function normalizeProtocol(value: string): ChannelProtocol {
   if (
+    value === "openai-responses" ||
     value === "anthropic" ||
     value === "google-gemini" ||
     value === "volcengine-ark" ||
@@ -396,6 +422,7 @@ function providerKeyForProtocol(protocol?: string) {
 function isChannelProtocol(value?: string): value is ChannelProtocol {
   return (
     value === "openai-compatible" ||
+    value === "openai-responses" ||
     value === "anthropic" ||
     value === "google-gemini" ||
     value === "volcengine-ark" ||

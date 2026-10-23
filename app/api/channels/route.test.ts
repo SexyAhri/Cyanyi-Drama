@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   txChannelUpdate: vi.fn(),
   txProviderModelDeleteMany: vi.fn(),
   txProviderModelUpsert: vi.fn(),
+  txProviderModelFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/server/auth", () => {
@@ -46,6 +47,7 @@ describe("channel administration", () => {
       sessionId: null,
     });
     mocks.requireAdmin.mockResolvedValue({ id: "admin-1", role: "ADMIN" });
+    mocks.txProviderModelFindMany.mockResolvedValue([]);
     mocks.transaction.mockImplementation((callback) =>
       callback({
         channel: {
@@ -56,6 +58,7 @@ describe("channel administration", () => {
         providerModel: {
           deleteMany: mocks.txProviderModelDeleteMany,
           upsert: mocks.txProviderModelUpsert,
+          findMany: mocks.txProviderModelFindMany,
         },
       }),
     );
@@ -160,7 +163,7 @@ describe("channel administration", () => {
 
   it("creates an ElevenLabs channel with the correct provider key", async () => {
     mocks.txChannelFindFirst.mockResolvedValue(null);
-    mocks.txChannelCreate.mockResolvedValue({ id: "channel-elevenlabs" });
+    mocks.txChannelCreate.mockResolvedValue({ id: "channel-elevenlabs", providerKey: "elevenlabs" });
     mocks.txProviderModelDeleteMany.mockResolvedValue({ count: 0 });
 
     const response = await PUT(

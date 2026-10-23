@@ -7,6 +7,7 @@ import { currentModelBilling, type ModelBillingIdentity } from "./context";
 import { priceUsage, type BillingUsage, type PricingComponent } from "./pricing";
 import { isTokenPriceUnit, validatePricePlan } from "./pricing-contract";
 import { billingTransaction } from "./transaction";
+import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 export type ModelChargeReceipt = { id: string; requestId: string; amount: string; quantity: number; unit: string; charged: true };
 export type ModelCharge = { id: string; userId: string };
@@ -41,11 +42,10 @@ export async function reserveModelRequestCharge(input: {
     throw new BillingError("计费项目不存在或无权访问", 403);
   if (identity.episodeId && !await prisma.episode.count({ where: { id: identity.episodeId, ...(identity.projectId ? { projectId: identity.projectId } : {}), project: { userId: identity.userId } } }))
     throw new BillingError("计费剧集不存在或无权访问", 403);
-  if (!provider) throw new BillingError("模型请求缺少计费供应商，已停止调用", 400);
-  const prices = await prisma.modelPrice.findMany({
-    where: { provider, model: input.model, capability: input.capability, active: true },
-    select: { unit: true, unitPrice: true },
-  });
+  if (!provider && !input.model.startsWith("catalog:")) throw new BillingError("模型请求缺少计费供应商，已停止调用", 400);
+  const billingSnapshot = await resolveBillingModel({ userId: identity.userId, channelId, provider, model: input.model,
+    capability: input.capability, snapshots: identity.billingSnapshots, legacy: identity.legacyPricing });
+  const prices = billingSnapshot.rates;
   if (!prices.length) throw new BillingError(`模型 ${input.model} 尚未配置有效价格，请先配置价格`, 400);
   let pricing: ReturnType<typeof priceUsage>;
   const tokenMetered = prices.some(price => isTokenPriceUnit(price.unit));
@@ -62,8 +62,9 @@ export async function reserveModelRequestCharge(input: {
   catch { throw new BillingError("模型计费方式或用量无效，已停止调用", 400); }
   const requestId = input.requestId ?? randomUUID();
   const metadata = JSON.stringify({
-    provider, model: input.model, capability: input.capability, action: input.action,
-    channelId, projectId: identity.projectId, episodeId: identity.episodeId,
+    billingSnapshot,
+    provider: billingSnapshot.provider, model: billingSnapshot.upstreamModel, capability: input.capability, action: input.action,
+    channelId: billingSnapshot.channelId ?? channelId, projectId: identity.projectId, episodeId: identity.episodeId,
     sourceType: identity.sourceType ?? "model_request", sourceId: identity.sourceId ?? requestId,
     usage: input.usage, components: pricing.components, ...(tokenMetered ? { tokenMetered: true, reservationUsage } : {}),
   });

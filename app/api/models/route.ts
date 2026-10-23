@@ -271,6 +271,7 @@ function firstStoredApiKey(value?: string) {
 function normalizeProtocol(value?: string): ChannelProtocol | undefined {
   if (
     value === "openai-compatible" ||
+    value === "openai-responses" ||
     value === "anthropic" ||
     value === "google-gemini" ||
     value === "volcengine-ark" ||

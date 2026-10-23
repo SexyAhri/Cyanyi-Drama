@@ -8,15 +8,11 @@ import { billingTransaction } from "./transaction";
 import { inputCharacterCount } from "./usage";
 import { billingQuantity, CAPABILITY_BILLING_UNITS, priceUsage } from "./pricing";
 import { validatePricePlan, type PriceRate } from "./pricing-contract";
+import { assertLegacyPriceWritable } from "@/lib/model-catalog/service";
+import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
-export class BillingError extends Error {
-  constructor(
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message);
-  }
-}
+import { BillingError } from "./errors";
+export { BillingError } from "./errors";
 
 export async function getUserBalance(userId: string) {
   let balance;
@@ -141,6 +137,8 @@ export async function saveModelPricePlan(input: { provider: string; model: strin
   });
   return billingTransaction(async tx => {
     // One transaction replaces the effective scheme; old rows and all charge snapshots remain auditable.
+    await tx.$queryRaw`SELECT id FROM model_prices WHERE provider = ${provider} AND model = ${model} FOR UPDATE`;
+    await assertLegacyPriceWritable(provider, model, tx);
     await tx.modelPrice.updateMany({ where: { provider, model, capability, active: true }, data: { active: false } });
     const prices = [];
     for (const rate of rates) prices.push(await tx.modelPrice.upsert({
@@ -169,7 +167,9 @@ export async function upsertModelPrice(input: {
     throw new BillingError("该能力不支持此计费方式", 400);
   const unitPrice = decimalAmount(input.unitPrice);
   if (unitPrice.lt(0)) throw new BillingError("BILLING_UNIT_PRICE_INVALID");
-  return prisma.modelPrice.upsert({
+  return billingTransaction(async tx => {
+    await assertLegacyPriceWritable(provider, model, tx);
+    return tx.modelPrice.upsert({
     where: {
       provider_model_capability_unit: { provider, model, capability, unit },
     },
@@ -187,6 +187,7 @@ export async function upsertModelPrice(input: {
       active: input.active ?? true,
       metadata: toJson(input.metadata),
     },
+    });
   });
 }
 
@@ -195,16 +196,11 @@ export async function reserveMediaTaskCharge(userId: string, task: MediaTask) {
   if (task.channelId) {
     const channel = await prisma.channel.findFirst({ where: accessibleChannelWhere(userId, task.channelId), select: { providerKey: true } });
     if (!channel) throw new BillingError("计费渠道不存在或无权使用", 403);
-    if (channel.providerKey !== task.provider) throw new BillingError("供应商已变更，请重新创建媒体请求", 409);
+    if (channel.providerKey !== task.provider && task.request.billingSnapshot === undefined) throw new BillingError("供应商已变更，请重新创建媒体请求", 409);
   }
-  const prices = await prisma.modelPrice.findMany({
-    where: {
-      provider: task.provider,
-      model: task.model,
-      capability: task.kind,
-      active: true,
-    },
-  });
+  const billingSnapshot = await resolveBillingModel({ userId, channelId: task.channelId, provider: task.provider,
+    model: task.model, capability: task.kind, parameters: task.request, snapshot: task.request.billingSnapshot, legacy: task.request.billingSnapshot === undefined });
+  const prices = billingSnapshot.rates;
   if (!prices.length) {
     throw new BillingError(`模型 ${task.model} 尚未配置有效价格，请先配置价格`, 400);
   }
@@ -263,6 +259,7 @@ export async function reserveMediaTaskCharge(userId: string, task: MediaTask) {
           requestId: attemptKey,
           idempotencyKey,
           metadata: JSON.stringify({
+            billingSnapshot,
             provider: task.provider,
             model: task.model,
             capability: task.kind,

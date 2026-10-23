@@ -1,0 +1,29 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const mocks = vi.hoisted(() => ({ admin: vi.fn() }));
+vi.mock("@/lib/server/auth", () => ({ requireAdmin: mocks.admin, AdminRequiredError: class extends Error {} }));
+vi.mock("@/lib/server/prisma", () => ({ prisma: {} }));
+import { AdminRequiredError } from "@/lib/server/auth";
+import { POST } from "./route";
+
+const rates = [{ unit: "1m_input_tokens", unitPrice: "2" }, { unit: "1m_output_tokens", unitPrice: "12" }, { unit: "1m_cached_input_tokens", unitPrice: "0" }];
+function request(body: unknown) { return new Request("http://localhost/api/billing/prices/preview", { method: "POST", body: JSON.stringify(body) }); }
+beforeEach(() => { vi.clearAllMocks(); mocks.admin.mockResolvedValue({ id: "admin" }); });
+describe("server price preview", () => {
+  it("uses exact decimal calculation for unsaved rates", async () => {
+    const response = await POST(request({ rates, usage: { inputTokens: 2000, outputTokens: 20000, cachedInputTokens: 0 } }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).amount).toBe("0.244000");
+  });
+  it("rejects non-admins before calculating", async () => {
+    mocks.admin.mockRejectedValue(new AdminRequiredError());
+    expect((await POST(request({}))).status).toBe(403);
+  });
+  it.each([
+    { rates: [{ unit: "request", unitPrice: "-1" }], usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 } },
+    { rates: [{ unit: "request", unitPrice: "0.0000001" }], usage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 } },
+    { rates, usage: { inputTokens: -1, outputTokens: 0, cachedInputTokens: 0 } },
+    { rates, usage: { inputTokens: 0.5, outputTokens: 0, cachedInputTokens: 0 } },
+  ])("rejects invalid rates/usage using shared save rules", async body => {
+    expect((await POST(request(body))).status).toBe(400);
+  });
+});

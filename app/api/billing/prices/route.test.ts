@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ admin: vi.fn(), save: vi.fn(), disable: vi.fn() }));
+vi.mock("@/lib/model-catalog/service", () => ({ assertLegacyPriceWritable: vi.fn(async () => undefined), listCatalogPriceEntries: vi.fn(async () => []), saveCatalogPrice: vi.fn() }));
 vi.mock("@/lib/server/auth", () => ({
   requireAdmin: mocks.admin,
   AdminRequiredError: class AdminRequiredError extends Error {},
@@ -8,6 +9,7 @@ vi.mock("@/lib/server/auth", () => ({
   ensureAnonymousUser: vi.fn(),
 }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPrice: { updateMany: mocks.disable } } }));
+vi.mock("@/lib/billing/transaction", () => ({ billingTransaction: (fn: (tx: unknown) => unknown) => fn({ modelPrice: { updateMany: mocks.disable } }) }));
 vi.mock("@/lib/billing/service", async () => {
   const { validatePricePlan } = await import("@/lib/billing/pricing-contract");
   class BillingError extends Error { status = 400; }
