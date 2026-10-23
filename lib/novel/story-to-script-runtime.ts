@@ -1,3 +1,5 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
+import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { supportsStoredStructuredOutputs } from "@/lib/agent/provider-types";
 import {
   parseEpisodeProductionPlan,
@@ -506,6 +508,7 @@ export async function loadStoryContext(
   userId: string,
   input: StoryToScriptStepInput,
 ) {
+  const frozen = await resolveFrozenTextProvider({ ...input, userId });
   const [
     episode,
     channel,
@@ -555,16 +558,15 @@ export async function loadStoryContext(
     loadUserRuntimeSettings(userId),
   ]);
   if (!episode) throw new Error("STORY_EPISODE_NOT_FOUND");
-  if (!channel) throw new Error("STORY_CHANNEL_NOT_FOUND");
-  if (!configuredModel) throw new Error("STORY_MODEL_NOT_CONFIGURED");
+  if (!channel && !frozen) throw new Error("STORY_CHANNEL_NOT_FOUND");
+  if (!configuredModel && !frozen) throw new Error("STORY_MODEL_NOT_CONFIGURED");
   if (!characters || !locations || !props)
     throw new Error("STORY_PROJECT_NOT_FOUND");
   if (
-    channel.protocol !== "openai-compatible" &&
-    channel.protocol !== "volcengine-ark"
+    !frozen && channel && !isProductionTextProtocol(channel.protocol)
   )
     throw new Error(`STORY_PROTOCOL_NOT_SUPPORTED:${channel.protocol}`);
-  const apiKeys = parseApiKeys(channel.encryptedApiKeys);
+  const apiKeys = frozen?.apiKeys ?? parseApiKeys(channel!.encryptedApiKeys);
   if (!apiKeys.length) throw new Error("STORY_CHANNEL_API_KEY_MISSING");
   const sourceText = input.sourceText ?? episode.novelText;
   if (!sourceText?.trim()) throw new Error("STORY_SOURCE_TEXT_REQUIRED");
@@ -624,16 +626,18 @@ export async function loadStoryContext(
     screenplayClipMaxChars: runtimeSettings.screenplayClipMaxChars,
     workflowConcurrency: runtimeSettings.workflowConcurrency,
     provider: {
-      baseUrl: channel.baseUrl,
+      protocol: frozen?.protocol ?? channel!.protocol,
+      baseUrl: frozen?.baseUrl ?? channel!.baseUrl,
       apiKeys,
       model: input.model,
       temperature: 0.2,
       ...structuredRequestOptions(runtimeSettings),
       structuredOutputMode: supportsStoredStructuredOutputs(
-        configuredModel.capabilitiesJson,
+        configuredModel?.capabilitiesJson ?? "{}",
       )
         ? ("json_schema" as const)
         : ("json_object" as const),
+      ...frozen,
     },
   };
 }

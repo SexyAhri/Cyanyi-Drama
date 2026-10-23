@@ -1,3 +1,4 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
 import type { StudioProductionOptions } from "./production-input";
 import type {
   AgentEvent,
@@ -988,6 +989,7 @@ async function decideStudioAgentAction(
     });
     try {
       result = await withProductionConfiguration(input.userId, configuration, () => requestOpenAiStructured({
+        protocol: provider.protocol,
         baseUrl: provider.baseUrl,
         billing: { userId: input.userId, projectId: state.project.id, episodeId: state.episode?.id },
         channelId: provider.channelId,
@@ -1150,8 +1152,7 @@ async function resolveStudioAgentProvider(
   if (!configuredModel)
     throw new StudioAgentError("AGENT_MODEL_NOT_CONFIGURED", 400);
   if (
-    configuredModel.channel.protocol !== "openai-compatible" &&
-    configuredModel.channel.protocol !== "volcengine-ark"
+    !isProductionTextProtocol(configuredModel.channel.protocol)
   )
     throw new StudioAgentError(
       `AGENT_MODEL_PROTOCOL_NOT_SUPPORTED:${configuredModel.channel.protocol}`,
@@ -1163,6 +1164,7 @@ async function resolveStudioAgentProvider(
   const runtimeSettings = await loadUserRuntimeSettings(input.userId);
   return {
     apiKeys,
+    protocol: configuredModel.channel.protocol,
     baseUrl: configuredModel.channel.baseUrl,
     channelId: selection.channelId,
     model: selection.model,

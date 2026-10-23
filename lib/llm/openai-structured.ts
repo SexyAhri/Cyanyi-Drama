@@ -1,3 +1,7 @@
+import { requestResponsesText, ResponsesRequestError } from "./responses-text";
+import { requestAnthropicText, AnthropicRequestError } from "./anthropic-text";
+import { requestGeminiText, GeminiRequestError } from "./gemini-text";
+import { isProductionTextProtocol, usesSingleAttemptTextProtocol } from "./text-protocol";
 import { createHash } from "node:crypto";
 import { reserveModelRequestCharge, settleModelRequestCharge, type ModelChargeReceipt } from "@/lib/billing/model-charge";
 import type { ModelBillingIdentity } from "@/lib/billing/context";
@@ -10,6 +14,7 @@ import { z } from "zod";
 
 import { fetchWithProviderRetry } from "@/lib/providers/http";
 import type { RenderedPrompt } from "@/lib/prompts";
+import { assertTextCompletion, TextCompletionError } from "./completion-contract";
 import {
   generateStructuredOutput,
   StructuredOutputError,
@@ -58,6 +63,7 @@ export type PromptExecutionTrace = {
 export async function requestOpenAiText(input: {
   billing?: ModelBillingIdentity;
   provider?: string;
+  protocol?: string;
   baseUrl: string;
   apiKeys: string[];
   model: string;
@@ -75,7 +81,9 @@ export async function requestOpenAiText(input: {
 }) {
   input = await configureProductionRequest(input);
   let activeProvider: ProductionFallbackProvider = {
+    billing: input.billing,
     provider: input.provider,
+    protocol: input.protocol,
     channelId: input.channelId ?? "",
     baseUrl: input.baseUrl,
     apiKeys: input.apiKeys,
@@ -91,9 +99,10 @@ export async function requestOpenAiText(input: {
     { role: "user" as const, content: input.prompt.text },
   ];
   const send = (provider: typeof activeProvider) => requestText({
-    billing: input.billing,
+    billing: provider.billing ?? input.billing,
     channelId: provider.channelId,
     provider: provider.provider,
+    protocol: provider.protocol,
     action: input.prompt.id,
     baseUrl: provider.baseUrl,
     apiKey: provider.apiKeys[0],
@@ -154,6 +163,7 @@ export async function requestOpenAiText(input: {
 export async function requestOpenAiStructured<T>(input: {
   billing?: ModelBillingIdentity;
   provider?: string;
+  protocol?: string;
   baseUrl: string;
   apiKeys: string[];
   model: string;
@@ -176,7 +186,9 @@ export async function requestOpenAiStructured<T>(input: {
 }) {
   input = await configureProductionRequest(input);
   let activeProvider: ProductionFallbackProvider = {
+    billing: input.billing,
     provider: input.provider,
+    protocol: input.protocol,
     channelId: input.channelId ?? "",
     baseUrl: input.baseUrl,
     apiKeys: input.apiKeys,
@@ -218,9 +230,10 @@ export async function requestOpenAiStructured<T>(input: {
         structuredOutputMode = responseFormat.type;
         const candidateIndex = apiKeyIndex % provider.apiKeys.length;
         const response = await requestText({
-          billing: input.billing,
+          billing: provider.billing ?? input.billing,
           channelId: provider.channelId,
           provider: provider.provider,
+          protocol: provider.protocol,
           action: input.prompt.id,
           baseUrl: provider.baseUrl,
           apiKey: provider.apiKeys[candidateIndex],
@@ -312,6 +325,7 @@ async function requestText(input: {
   billing?: ModelBillingIdentity;
   channelId?: string;
   provider?: string;
+  protocol?: string;
   action: string;
   baseUrl: string;
   apiKey: string;
@@ -327,14 +341,19 @@ async function requestText(input: {
   onTextDelta?: (delta: string) => void;
 }) {
   let lastError: unknown;
+  let outputReceived = false;
   const startedAt = Date.now();
   const maxAttempts = Math.max(1, Math.min(5, Math.floor(input.maxTransportAttempts ?? 1)));
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       input.onOutputStart?.();
-      return await requestTextAttempt({ ...input, maxTransportAttempts: 1 });
+      return await requestTextAttempt({ ...input, maxTransportAttempts: 1, onTextDelta: (delta) => {
+        if (delta) outputReceived = true;
+        input.onTextDelta?.(delta);
+      } });
     } catch (error) {
       lastError = error;
+      if (outputReceived) throw error;
       if (!isRetryableTextTransportError(error)) throw error;
       if (attempt >= maxAttempts)
         throw buildTransportRetryExhaustedError({
@@ -357,6 +376,7 @@ async function requestTextAttempt(input: {
   billing?: ModelBillingIdentity;
   channelId?: string;
   provider?: string;
+  protocol?: string;
   action: string;
   baseUrl: string;
   apiKey: string;
@@ -371,14 +391,28 @@ async function requestTextAttempt(input: {
   onOutputStart?: () => void;
   onTextDelta?: (delta: string) => void;
 }) {
+  if (!isProductionTextProtocol(input.protocol ?? "openai-compatible")) throw new Error("TEXT_PROTOCOL_NOT_SUPPORTED");
   const timeoutMs = input.timeoutMs ?? 120_000;
   let response: Response;
   let responseText: string;
   const startedAt = Date.now();
   const charge = await reserveModelRequestCharge({ identity: input.billing, channelId: input.channelId,
-    provider: input.provider, model: input.model, capability: "text", action: input.action,
+    provider: input.provider,
+    model: input.model, capability: "text", action: input.action,
     usage: { requests: 1, inputCharacters: input.messages.reduce((total, message) => total + inputCharacterCount(message.content), 0) },
   });
+  if (usesSingleAttemptTextProtocol(input.protocol)) {
+    let parsed: Awaited<ReturnType<typeof requestResponsesText>>;
+    try {
+      parsed = await (input.protocol === "google-gemini" ? requestGeminiText(input) : input.protocol === "anthropic" ? requestAnthropicText(input) : requestResponsesText(input));
+      if (parsed.finishReason === "error") throw new TextCompletionError("TEXT_COMPLETION_INCOMPLETE");
+      if (!parsed.text && parsed.finishReason === "stop") throw new TextCompletionError("TEXT_COMPLETION_INCOMPLETE");
+    } catch (error) { await settleModelRequestCharge(charge, false); throw error; }
+    const billing = await settleModelRequestCharge(charge, true, parsed.tokenUsage);
+    assertTextCompletion(parsed.finishReason);
+    if (input.stream === false) input.onTextDelta?.(parsed.text);
+    return { ...parsed, billing };
+  }
   try {
     response = await fetchWithProviderRetry(
       `${input.baseUrl.replace(/\/+$/, "")}/chat/completions`,
@@ -437,14 +471,14 @@ async function requestTextAttempt(input: {
       `STRUCTURED_PROVIDER_FAILED:${response.status}:${providerMessage(payload)}`,
     );
   }
-  let parsed: { text: string; tokenUsage: PromptTokenUsage | null };
+  let parsed: { text: string; tokenUsage: PromptTokenUsage | null; finishReason?: string };
   try {
     if (isRecord(payload) && payload.error)
       throw new Error(`STRUCTURED_PROVIDER_FAILED:200:${providerMessage(payload)}`);
     if (isEventStreamResponse(response, responseText)) {
       parsed = parseOpenAiEventStream(responseText);
     } else {
-      parsed = { text: extractText(payload), tokenUsage: normalizeTokenUsage(payload) };
+      parsed = { text: extractText(payload), tokenUsage: normalizeTokenUsage(payload), finishReason: completionReason(payload) };
     }
   } catch (error) {
     await settleModelRequestCharge(charge, false);
@@ -462,6 +496,8 @@ async function requestTextAttempt(input: {
   }
   // Settlement failures retain the successful-response marker for reconciliation.
   const billing = await settleModelRequestCharge(charge, true, parsed.tokenUsage);
+  // A reported limit/refusal still consumed measured usage, but is not a complete task result.
+  assertTextCompletion(parsed.finishReason);
   if (!isEventStreamResponse(response, responseText)) input.onTextDelta?.(parsed.text);
   return { ...parsed, billing };
 }
@@ -476,7 +512,7 @@ function isTimeoutError(error: unknown) {
 }
 
 export function isRetryableStructuredProviderError(error: unknown) {
-  if (!(error instanceof Error)) return false;
+  if (!(error instanceof Error) || error instanceof ResponsesRequestError || error instanceof AnthropicRequestError || error instanceof GeminiRequestError) return false;
   return (
     /^STRUCTURED_PROVIDER_TIMEOUT:/.test(error.message) ||
     /^STRUCTURED_PROVIDER_FAILED:(408|425|429|5\d\d):/.test(error.message) ||
@@ -520,6 +556,7 @@ function fallbackFailureReason(error: unknown) {
 }
 
 function isRetryableTextTransportError(error: unknown) {
+  if (error instanceof ResponsesRequestError || error instanceof AnthropicRequestError || error instanceof GeminiRequestError) return false;
   return (
     error instanceof Error &&
     !isTimeoutError(error) &&
@@ -622,8 +659,10 @@ function isCompleteInterruptedResponse(response: Response, text: string) {
   if (!text.trim()) return false;
   if (!isEventStreamResponse(response, text)) return isCompleteJson(text);
   try {
-    const assembled = parseOpenAiEventStream(text).text;
-    return /data:\s*\[DONE\]/.test(text) || isCompleteJson(assembled);
+    parseOpenAiEventStream(text);
+    // A broken transport may have lost the final usage frame. Only an explicit
+    // stream terminator proves all frames arrived before the socket failure.
+    return text.split(/\r?\n\r?\n/).some(event => eventStreamData(event) === "[DONE]");
   } catch {
     return false;
   }
@@ -804,19 +843,33 @@ function isEventStreamResponse(response: Response, text: string) {
 function parseOpenAiEventStream(text: string) {
   let content = "";
   let tokenUsage: PromptTokenUsage | null = null;
+  let finishReason: string | undefined;
+  let terminated = false;
   for (const event of text.split(/\r?\n\r?\n/)) {
     const data = eventStreamData(event);
-    if (!data || data === "[DONE]") continue;
-    const payload = parseJsonText(data);
+    if (!data) continue;
+    if (data === "[DONE]") { terminated = true; break; }
+    let payload: unknown;
+    try { payload = JSON.parse(data); }
+    catch { throw new Error("STRUCTURED_PROVIDER_STREAM_INVALID: malformed event data"); }
     if (isRecord(payload) && payload.error)
       throw new Error(
         `STRUCTURED_PROVIDER_STREAM_FAILED:${providerMessage(payload)}`,
       );
     content += extractStreamText(payload);
     tokenUsage = normalizeTokenUsage(payload) ?? tokenUsage;
+    finishReason = completionReason(payload) ?? finishReason;
   }
-  if (!content) throw new Error("STRUCTURED_PROVIDER_TEXT_MISSING");
-  return { text: content, tokenUsage };
+  if (!terminated && !finishReason) throw new TextCompletionError("TEXT_STREAM_TERMINAL_MISSING");
+  if (!content && (!finishReason || finishReason === "stop")) throw new Error("STRUCTURED_PROVIDER_TEXT_MISSING");
+  return { text: content, tokenUsage, finishReason };
+}
+
+function completionReason(payload: unknown): string | undefined {
+  const choices = isRecord(payload) ? payload.choices : undefined;
+  const choice = Array.isArray(choices) ? choices[0] : undefined;
+  return isRecord(choice) && typeof choice.finish_reason === "string" && choice.finish_reason
+    ? choice.finish_reason : undefined;
 }
 
 function eventStreamData(event: string) {

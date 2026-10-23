@@ -1,3 +1,4 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
 import { randomUUID } from "node:crypto";
 import { decryptSecret } from "@/lib/server/crypto";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
@@ -5,6 +6,7 @@ import { prisma } from "@/lib/server/prisma";
 import { structuredRequestOptions } from "@/lib/settings/runtime-contract";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { supportsStoredStructuredOutputs } from "@/lib/agent/provider-types";
+import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { requestOpenAiStructured } from "@/lib/llm/openai-structured";
 import type { PromptExecutionTrace } from "@/lib/llm/openai-structured";
 import {
@@ -203,21 +205,21 @@ async function requestNovelParse(
     recordRequest?: (request: WorkflowRequestUpdate) => Promise<void>;
   },
 ) {
+  const frozen = await resolveFrozenTextProvider({ ...input, userId });
   const channel = await prisma.channel.findFirst({
     where: accessibleChannelWhere(userId, input.channelId),
   });
-  if (!channel) throw new Error("NOVEL_CHANNEL_NOT_FOUND");
+  if (!channel && !frozen) throw new Error("NOVEL_CHANNEL_NOT_FOUND");
   const configuredModel = await prisma.providerModel.findFirst({
     where: { channelId: input.channelId, modelId: input.model, selected: true },
   });
-  if (!configuredModel) throw new Error("NOVEL_MODEL_NOT_CONFIGURED");
+  if (!configuredModel && !frozen) throw new Error("NOVEL_MODEL_NOT_CONFIGURED");
   if (
-    channel.protocol !== "openai-compatible" &&
-    channel.protocol !== "volcengine-ark"
+    !frozen && channel && !isProductionTextProtocol(channel.protocol)
   ) {
     throw new Error(`NOVEL_PROTOCOL_NOT_SUPPORTED:${channel.protocol}`);
   }
-  const apiKeys = parseApiKeys(channel.encryptedApiKeys);
+  const apiKeys = frozen?.apiKeys ?? parseApiKeys(channel!.encryptedApiKeys);
   if (!apiKeys.length) throw new Error("NOVEL_CHANNEL_API_KEY_MISSING");
   const runtimeSettings = await loadUserRuntimeSettings(userId);
   const [characterLibrary, locationLibrary, propLibrary] = await Promise.all([
@@ -230,7 +232,8 @@ async function requestNovelParse(
 
   const locale = input.locale ?? "zh";
   const provider = {
-    baseUrl: channel.baseUrl,
+    protocol: frozen?.protocol ?? channel!.protocol,
+    baseUrl: frozen?.baseUrl ?? channel!.baseUrl,
     billing: { userId, projectId: input.projectId, episodeId: input.episodeId },
     channelId: input.channelId,
     apiKeys,
@@ -238,10 +241,11 @@ async function requestNovelParse(
     temperature: 0.2,
     ...structuredRequestOptions(runtimeSettings),
     structuredOutputMode: supportsStoredStructuredOutputs(
-      configuredModel.capabilitiesJson,
+      configuredModel?.capabilitiesJson ?? "{}",
     )
       ? ("json_schema" as const)
       : ("json_object" as const),
+    ...frozen,
   };
   const chunks = chunkSource(sourceText);
   const jobs = chunks.flatMap((chunk) => [

@@ -1,3 +1,5 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
+import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { reconcileEpisodeVoiceLines } from "./reconcile";
 import { decryptSecret } from "@/lib/server/crypto";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
@@ -74,23 +76,7 @@ export async function analyzeEpisodeVoices(input: VoiceAnalyzeInput) {
   if (!episode.storyboard?.panels.length)
     throw new VoiceAnalyzeError("请先生成分镜后再分析台词");
 
-  const channel = await prisma.channel.findFirst({
-    where: accessibleChannelWhere(input.userId, input.channelId),
-    select: { protocol: true, baseUrl: true, encryptedApiKeys: true },
-  });
-  if (
-    !channel ||
-    !["openai-compatible", "volcengine-ark"].includes(channel.protocol)
-  ) {
-    throw new VoiceAnalyzeError("台词分析需要有效的 OpenAI 兼容或火山方舟渠道");
-  }
-  const model = await prisma.providerModel.findFirst({
-    where: { channelId: input.channelId, modelId: input.model, selected: true },
-    select: { modelId: true, capabilitiesJson: true },
-  });
-  if (!model) throw new VoiceAnalyzeError("分析模型未在该渠道中配置或未选中");
-  const keys = parseKeys(channel.encryptedApiKeys);
-  if (!keys.length) throw new VoiceAnalyzeError("渠道没有可用 API Key");
+  const provider = await resolveVoiceAnalysisProvider(input);
   const runtimeSettings = await loadUserRuntimeSettings(input.userId);
 
   const characters = await prisma.novelCharacter.findMany({
@@ -154,20 +140,17 @@ export async function analyzeEpisodeVoices(input: VoiceAnalyzeInput) {
   } else
     try {
       const analyzed = await requestVoiceAnalysis({
-        baseUrl: channel.baseUrl,
+        protocol: provider.protocol,
+        baseUrl: provider.baseUrl,
         billing: { userId: input.userId, projectId: input.projectId, episodeId: input.episodeId },
         channelId: input.channelId,
-        apiKeys: keys,
-        model: input.model,
+        apiKeys: provider.apiKeys,
+        model: provider.model,
         locale: input.locale ?? "zh",
         sourceText: episode.novelText,
         characters: voiceCharacterContext,
         panels: panelContext,
-        structuredOutputMode: supportsStoredStructuredOutputs(
-          model.capabilitiesJson,
-        )
-          ? "json_schema"
-          : "json_object",
+        structuredOutputMode: provider.structuredOutputMode,
         ...structuredRequestOptions(runtimeSettings),
       });
       analyzedData = analyzed.data;
@@ -503,6 +486,7 @@ function escapeRegex(value: string) {
 function requestVoiceAnalysis(input: {
   billing?: import("@/lib/billing/context").ModelBillingIdentity;
   channelId?: string;
+  protocol?: string;
   baseUrl: string;
   apiKeys: string[];
   model: string;
@@ -518,6 +502,7 @@ function requestVoiceAnalysis(input: {
   return requestOpenAiStructured({
     billing: input.billing,
     channelId: input.channelId,
+    protocol: input.protocol,
     baseUrl: input.baseUrl,
     apiKeys: input.apiKeys,
     model: input.model,
@@ -577,4 +562,28 @@ function structuredProviderFailureCode(error: unknown) {
   if (message.startsWith("STRUCTURED_PROVIDER_TIMEOUT:"))
     return "PROVIDER_TIMEOUT";
   return "PROVIDER_TEMPORARY_FAILURE";
+}
+
+async function resolveVoiceAnalysisProvider(input: { userId: string; projectId: string; episodeId: string; channelId: string; model: string }) {
+  const frozen = await resolveFrozenTextProvider(input);
+  if (frozen) return frozen;
+  const channel = await prisma.channel.findFirst({
+    where: accessibleChannelWhere(input.userId, input.channelId),
+    select: { protocol: true, baseUrl: true, encryptedApiKeys: true },
+  });
+  if (
+    !channel ||
+    !isProductionTextProtocol(channel.protocol)
+  ) {
+    throw new VoiceAnalyzeError("台词分析需要有效的 OpenAI 兼容或火山方舟渠道");
+  }
+  const model = await prisma.providerModel.findFirst({
+    where: { channelId: input.channelId, modelId: input.model, selected: true },
+    select: { modelId: true, capabilitiesJson: true },
+  });
+  if (!model) throw new VoiceAnalyzeError("分析模型未在该渠道中配置或未选中");
+  const keys = parseKeys(channel.encryptedApiKeys);
+  if (!keys.length) throw new VoiceAnalyzeError("渠道没有可用 API Key");
+  return { protocol: channel.protocol,
+    baseUrl: channel.baseUrl, apiKeys: keys, model: input.model, structuredOutputMode: supportsStoredStructuredOutputs(model.capabilitiesJson) ? "json_schema" as const : "json_object" as const };
 }

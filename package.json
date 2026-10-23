@@ -20,6 +20,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",
     "@ai-sdk/google": "^4.0.50",
+    "@ai-sdk/openai": "4.0.43",
     "@ai-sdk/openai-compatible": "^3.0.3",
     "@base-ui/react": "^1.6.0",
     "@langchain/langgraph": "1.4.7",

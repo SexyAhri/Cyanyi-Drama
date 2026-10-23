@@ -1,3 +1,4 @@
+import { PRODUCTION_TEXT_PROTOCOLS } from "@/lib/llm/text-protocol";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
@@ -170,7 +171,7 @@ export async function validateManagementConfiguration(
             selected: true,
             channel: {
               ...accessibleChannelWhere(userId),
-              protocol: { in: ["openai-compatible", "volcengine-ark"] },
+              protocol: { in: [...PRODUCTION_TEXT_PROTOCOLS] },
             },
           },
         }))

@@ -1,3 +1,5 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
+import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { requestOpenAiStructured } from "@/lib/llm/openai-structured";
 import { PROMPT_IDS, renderPrompt, type PromptLocale } from "@/lib/prompts";
 import { decryptSecret } from "@/lib/server/crypto";
@@ -332,15 +334,17 @@ async function resolveDesignProvider(input: {
   channelId: string;
   model: string;
 }) {
+  const frozen = await resolveFrozenTextProvider(input);
+  if (frozen) return frozen;
+
   const channel = await prisma.channel.findFirst({
     where: accessibleChannelWhere(input.userId, input.channelId),
   });
   if (!channel) throw new ProjectAssetError("分析渠道不存在", 404);
   if (
-    channel.protocol !== "openai-compatible" &&
-    channel.protocol !== "volcengine-ark"
+    !isProductionTextProtocol(channel.protocol)
   )
-    throw new ProjectAssetError("视觉设计需要 OpenAI 兼容渠道", 400);
+    throw new ProjectAssetError("视觉设计需要 OpenAI Chat/Responses、Anthropic、Gemini 或火山方舟渠道", 400);
   const configuredModel = await prisma.providerModel.findFirst({
     where: { channelId: input.channelId, modelId: input.model, selected: true },
     select: { id: true },
@@ -350,6 +354,7 @@ async function resolveDesignProvider(input: {
   if (!apiKeys.length) throw new ProjectAssetError("分析渠道缺少 API Key", 400);
   const runtimeSettings = await loadUserRuntimeSettings(input.userId);
   return {
+    protocol: channel.protocol,
     baseUrl: channel.baseUrl,
     billing: { userId: input.userId, projectId: input.projectId },
     channelId: input.channelId,

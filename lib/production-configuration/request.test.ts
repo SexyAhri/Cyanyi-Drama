@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 const mocks = vi.hoisted(() => ({ provider: vi.fn(), prices: vi.fn(), model: vi.fn() }));
 vi.mock("@/lib/episodes/provider", () => ({ resolveEpisodeTextProvider: mocks.provider }));
+vi.mock("@/lib/model-catalog/resolver", () => ({ billingRates: async (input: { provider: string; model: string; capability: string }) => mocks.prices({ where: { provider: input.provider, model: input.model, capability: input.capability, active: true }, select: { unit: true, unitPrice: true } }) }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPrice: { findMany: mocks.prices }, providerModel: { findFirst: mocks.model } } }));
 import { PROMPT_IDS, renderPrompt } from "@/lib/prompts";
 import { requestOpenAiStructured } from "@/lib/llm/openai-structured";

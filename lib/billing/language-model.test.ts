@@ -52,10 +52,70 @@ describe("AI SDK wallet middleware", () => {
     await expect(model().doGenerate(params)).rejects.toThrow("insufficient balance");
     expect(mocks.settle).not.toHaveBeenCalled();
   });
+  it("rejects EOF without a terminal event and releases the reservation once", async () => {
+    const result = await model([{ type: "text-delta", id: "t", delta: "partial" }]).doStream(params);
+    const reader = result.stream.getReader();
+    expect((await reader.read()).value).toMatchObject({ delta: "partial" });
+    await expect(reader.read()).rejects.toThrow("TEXT_STREAM_TERMINAL_MISSING");
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), false);
+  });
+  it("rejects the SDK's synthesized unknown finish instead of billing it as success", async () => {
+    const result = await model([{ type: "finish", finishReason: { unified: "other" }, usage: reportedUsage }]).doStream(params);
+    await expect(result.stream.getReader().read()).rejects.toThrow("TEXT_STREAM_TERMINAL_MISSING");
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), false);
+  });
+  it.each(["length", "content-filter"])("keeps measured billing but rejects incomplete %s output", async (reason) => {
+    const result = await model([{ type: "finish", finishReason: { unified: reason }, usage: reportedUsage }]).doStream(params);
+    await expect(result.stream.getReader().read()).rejects.toThrow("TEXT_COMPLETION_INCOMPLETE");
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), true, measuredUsage);
+  });
+  it("allows a completed tool-call step without duplicating settlement", async () => {
+    const result = await model([{ type: "finish", finishReason: { unified: "tool-calls" }, usage: reportedUsage }]).doStream(params);
+    const reader = result.stream.getReader();
+    while (!(await reader.read()).done) { /* consume */ }
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), true, measuredUsage);
+  });
   it("errors the stream when settlement fails without hanging or settling twice", async () => {
     mocks.settle.mockRejectedValue(new Error("wallet write failed"));
     const result = await model().doStream(params);
     await expect(result.stream.getReader().read()).rejects.toThrow("wallet write failed");
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+  });
+  it.each(["missing", "late_error", "duplicate", "unfinished_input", "length", "billing"])("does not release executable tool calls on %s failure", async failure => {
+    const call = { type: "tool-call", toolCallId: "call", toolName: "mutate", input: '{"prompt":"scene"}' };
+    const finish = { type: "finish", finishReason: { unified: failure === "length" ? "length" : "tool-calls" }, usage: reportedUsage };
+    const parts = [failure === "unfinished_input" ? { type: "tool-input-start", id: "call", toolName: "mutate" } : call, ...(failure === "duplicate" ? [call] : []), ...(failure === "missing" ? [] : [finish]), ...(failure === "late_error" ? [{ type: "error", error: new Error("late failure") }] : [])];
+    if (failure === "billing") mocks.settle.mockRejectedValue(new Error("wallet failed"));
+    const reader = (await model(parts).doStream(params)).stream.getReader();
+    const emitted: string[] = [];
+    try { while (true) { const part = await reader.read(); if (part.done) break; emitted.push(part.value.type); } } catch { /* expected transport/validation rejection */ }
+    expect(emitted).not.toContain("tool-call");
+    expect(mocks.settle).toHaveBeenCalledTimes(1);
+  });
+  it("emits signed tool metadata only after successful settlement, before finish", async () => {
+    const call = { type: "tool-call", toolCallId: "call", toolName: "mutate", input: "{}", providerMetadata: { google: { thoughtSignature: "preserve" } } };
+    const reader = (await model([call, { type: "finish", finishReason: { unified: "tool-calls" }, usage: reportedUsage }]).doStream(params)).stream.getReader();
+    expect((await reader.read()).value).toEqual(call);
+    expect(mocks.settle).toHaveBeenCalledWith(expect.anything(), true, measuredUsage);
+    expect((await reader.read()).value?.type).toBe("finish");
+    expect((await reader.read()).done).toBe(true);
+  });
+  it("does not execute buffered tools when cancellation races with successful settlement", async () => {
+    const abort = new AbortController();
+    let finishSettlement!: () => void;
+    mocks.settle.mockImplementation(() => new Promise<void>(resolve => { finishSettlement = resolve; }));
+    const reader = (await model([
+      { type: "tool-call", toolCallId: "call", toolName: "mutate", input: "{}" },
+      { type: "finish", finishReason: { unified: "tool-calls" }, usage: reportedUsage },
+    ]).doStream({ ...params, abortSignal: abort.signal })).stream.getReader();
+    const pending = reader.read();
+    await vi.waitFor(() => expect(mocks.settle).toHaveBeenCalledTimes(1));
+    abort.abort(new Error("user canceled")); finishSettlement();
+    await expect(pending).rejects.toThrow("user canceled");
     expect(mocks.settle).toHaveBeenCalledTimes(1);
   });
 });

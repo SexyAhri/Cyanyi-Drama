@@ -342,7 +342,7 @@ describe("OpenAI structured requests", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps a complete structured event-stream result when the socket closes", async () => {
+  it("keeps an explicitly terminated event-stream result when the socket closes", async () => {
     const encoder = new TextEncoder();
     let readCount = 0;
     const stream = new ReadableStream<Uint8Array>({
@@ -353,6 +353,8 @@ describe("OpenAI structured requests", () => {
             encoder.encode(
               [
                 'data: {"choices":[{"delta":{"content":"{\\"value\\":11}"}}]}',
+                "",
+                "data: [DONE]",
                 "",
               ].join("\n"),
             ),

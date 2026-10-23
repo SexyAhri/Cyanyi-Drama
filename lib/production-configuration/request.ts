@@ -2,13 +2,18 @@ import type { RenderedPrompt } from "@/lib/prompts";
 import { prisma } from "@/lib/server/prisma";
 import { currentProductionConfiguration } from "./context";
 import { applyConfiguredAgentPrompt, getConfiguredAgentForPrompt } from "./agents";
+import { billingRates } from "@/lib/model-catalog/resolver";
+import type { ModelBillingIdentity } from "@/lib/billing/context";
+import { currentModelBilling } from "@/lib/billing/context";
 
 export type ProductionFallbackProvider = {
+  billing?: ModelBillingIdentity;
   channelId: string;
   baseUrl: string;
   apiKeys: string[];
   model: string;
   provider?: string;
+  protocol?: string;
   structuredOutputMode?: "text" | "json_object" | "json_schema";
   supportsReferenceImages?: boolean;
   priceCompatibility?: "same" | "different" | "unknown";
@@ -21,6 +26,7 @@ export async function configureProductionRequest<
     model: string;
     channelId?: string;
     provider?: string;
+    protocol?: string;
     baseUrl: string;
     apiKeys: string[];
     temperature?: number;
@@ -59,11 +65,13 @@ export async function configureProductionRequest<
       model: agent.model,
     });
     Object.assign(configured, {
+      billing: provider.billing,
       baseUrl: provider.baseUrl,
       apiKeys: provider.apiKeys,
       model: provider.model,
       channelId: agent.channelId,
       provider: provider.provider,
+      protocol: provider.protocol,
       structuredOutputMode: provider.structuredOutputMode,
     });
     primaryProviderKey = provider.provider;
@@ -77,6 +85,7 @@ export async function configureProductionRequest<
       model: agent.fallbackModel,
     });
     const prices = await compareConfiguredModelPrices({
+      userId, primaryChannelId: configured.channelId, fallbackChannelId: agent.fallbackChannelId,
       primaryProvider: primaryProviderKey,
       primaryModel: configured.model,
       fallbackProvider: fallbackProvider.provider,
@@ -97,12 +106,18 @@ export async function configureProductionRequest<
 // Check after Agent overrides: checking only the model selected in the dialog is insufficient.
 async function assertVisionInputs(input: { imageUrls?: string[]; requireVisionModel?: boolean; channelId?: string; model: string }) {
   if (!input.requireVisionModel || !input.imageUrls?.length) return;
-  const model = input.channelId ? await prisma.providerModel.findFirst({
+  const frozen = currentModelBilling()?.billingSnapshots;
+  let capabilitiesJson: string | undefined;
+  if (frozen) {
+    const { resolveBillingModel, billingSnapshotExecution } = await import("@/lib/model-catalog/resolver");
+    capabilitiesJson = billingSnapshotExecution(await resolveBillingModel({ channelId: input.channelId, model: input.model, capability: "text", snapshots: frozen, allowMissing: true })).capabilitiesJson;
+  }
+  const model = !frozen && input.channelId ? await prisma.providerModel.findFirst({
     where: { channelId: input.channelId, modelId: input.model, selected: true },
     select: { capabilitiesJson: true },
   }) : null;
   let capabilities: unknown;
-  try { capabilities = JSON.parse(model?.capabilitiesJson ?? "{}"); } catch { capabilities = null; }
+  try { capabilities = JSON.parse(capabilitiesJson ?? model?.capabilitiesJson ?? "{}"); } catch { capabilities = null; }
   if (!capabilities || typeof capabilities !== "object" || !("supportsReferenceImages" in capabilities) || capabilities.supportsReferenceImages !== true)
     throw new Error("VISION_MODEL_REQUIRED: 实际执行模型不支持图片输入，请在全局 Agent 设置或模型选择中配置支持视觉的模型");
   if ("maxReferenceImages" in capabilities && typeof capabilities.maxReferenceImages === "number" &&
@@ -111,6 +126,9 @@ async function assertVisionInputs(input: { imageUrls?: string[]; requireVisionMo
 }
 
 async function compareConfiguredModelPrices(input: {
+  userId: string;
+  primaryChannelId?: string;
+  fallbackChannelId?: string;
   primaryProvider?: string;
   primaryModel: string;
   fallbackProvider?: string;
@@ -118,14 +136,8 @@ async function compareConfiguredModelPrices(input: {
 }): Promise<"same" | "different" | "unknown"> {
   if (!input.primaryProvider || !input.fallbackProvider) return "unknown";
   const [primary, fallback] = await Promise.all([
-    prisma.modelPrice.findMany({
-      where: { provider: input.primaryProvider, model: input.primaryModel, capability: "text", active: true },
-      select: { unit: true, unitPrice: true },
-    }),
-    prisma.modelPrice.findMany({
-      where: { provider: input.fallbackProvider, model: input.fallbackModel, capability: "text", active: true },
-      select: { unit: true, unitPrice: true },
-    }),
+    billingRates({ userId: input.userId, channelId: input.primaryChannelId, provider: input.primaryProvider, model: input.primaryModel, capability: "text" }),
+    billingRates({ userId: input.userId, channelId: input.fallbackChannelId, provider: input.fallbackProvider, model: input.fallbackModel, capability: "text" }),
   ]);
   if (!primary.length || !fallback.length) return "unknown";
   const primaryRates = new Map(primary.map((price) => [price.unit, price.unitPrice.toString()]));

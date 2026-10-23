@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { BillingError } from "@/lib/billing/errors";
 import type {
   ConfigurationScope,
   ProductionConfigurationSnapshot,
@@ -23,7 +24,7 @@ export const productionRequestOptionsSchema = z.object({
     .optional(),
 });
 export function productionRequestErrorStatus(error: unknown) {
-  return error instanceof ConfigurationError
+  return error instanceof ConfigurationError || error instanceof BillingError
     ? error.status
     : error instanceof z.ZodError || error instanceof AgentConfigurationError
       ? 400

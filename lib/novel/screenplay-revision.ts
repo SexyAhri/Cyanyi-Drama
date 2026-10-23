@@ -1,3 +1,5 @@
+import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
+import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { createHash, randomUUID } from "node:crypto";
 
 import { supportsStoredStructuredOutputs } from "@/lib/agent/provider-types";
@@ -40,6 +42,7 @@ export async function reviseScreenplayClip(input: {
   locale: PromptLocale;
   failureContext?: unknown;
 }) {
+  const frozen = await resolveFrozenTextProvider(input);
   const [
     clip,
     channel,
@@ -97,16 +100,15 @@ export async function reviseScreenplayClip(input: {
     loadUserRuntimeSettings(input.userId),
   ]);
   if (!clip) throw new Error("SCREENPLAY_REVISION_CLIP_NOT_FOUND");
-  if (!channel || !configuredModel)
+  if ((!channel || !configuredModel) && !frozen)
     throw new Error("SCREENPLAY_REVISION_MODEL_NOT_CONFIGURED");
   if (
-    channel.protocol !== "openai-compatible" &&
-    channel.protocol !== "volcengine-ark"
+    !frozen && channel && !isProductionTextProtocol(channel.protocol)
   )
     throw new Error(
       `SCREENPLAY_REVISION_PROTOCOL_NOT_SUPPORTED:${channel.protocol}`,
     );
-  const apiKeys = parseApiKeys(channel.encryptedApiKeys);
+  const apiKeys = frozen?.apiKeys ?? parseApiKeys(channel!.encryptedApiKeys);
   if (!apiKeys.length) throw new Error("SCREENPLAY_REVISION_API_KEY_MISSING");
   const failureCategory = classifyScreenplayFailureContext(
     input.failureContext,
@@ -176,7 +178,8 @@ export async function reviseScreenplayClip(input: {
     },
   });
   const result = await requestOpenAiStructured({
-    baseUrl: channel.baseUrl,
+    protocol: frozen?.protocol ?? channel!.protocol,
+      baseUrl: frozen?.baseUrl ?? channel!.baseUrl,
     billing: { userId: input.userId, projectId: input.projectId },
     channelId: input.channelId,
     apiKeys,
@@ -203,12 +206,13 @@ export async function reviseScreenplayClip(input: {
         },
       ),
     structuredOutputMode: supportsStoredStructuredOutputs(
-      configuredModel.capabilitiesJson,
+      configuredModel?.capabilitiesJson ?? "{}",
     )
       ? "json_schema"
       : "json_object",
     temperature: 0.15,
     ...structuredRequestOptions(runtimeSettings),
+    ...frozen,
   });
   const revised = normalizeScreenplayDialogue(
     normalizeScreenplaySourceContract(result.data, sourceContract),
