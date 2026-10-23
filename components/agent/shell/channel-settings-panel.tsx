@@ -133,6 +133,18 @@ export const ChannelSettingsPanel = forwardRef<
   const [editorMode, setEditorMode] = useState<"create" | "edit">("create");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [catalogModels, setCatalogModels] = useState<Array<{ id: string; name: string; enabled: boolean; capabilities: string[] }>>([]);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    if (!editorOpen) return;
+    let cancelled = false;
+    void fetch("/api/model-catalog", { cache: "no-store" }).then(async response => {
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message ?? "读取统一模型失败");
+      if (!cancelled) { setCatalogModels(payload.models ?? []); setCatalogError(""); }
+    }).catch(error => { if (!cancelled) setCatalogError(error instanceof Error ? error.message : "读取统一模型失败"); });
+    return () => { cancelled = true; };
+  }, [editorOpen]);
   const notifyRuntimeChannel = useCallback(
     (channel: ChannelConfig) => {
       onModelsChange?.({
@@ -503,7 +515,8 @@ export const ChannelSettingsPanel = forwardRef<
     return dedupeModels(
       successfulModels.map((model) => ({
         ...model,
-        id: composeChannelModelId(channelId, model.modelId || model.id),
+        ...draft?.modelOptions.find(existing => (existing.modelId || existing.id) === (model.modelId || model.id)),
+        id: draft?.modelOptions.find(existing => (existing.modelId || existing.id) === (model.modelId || model.id))?.id ?? composeChannelModelId(channelId, model.modelId || model.id),
         name: `${model.name} · ${channelName}`,
         modelId: model.modelId || model.id,
         channelId,
@@ -645,12 +658,13 @@ export const ChannelSettingsPanel = forwardRef<
                       value={draft.protocol}
                     >
                       <SelectTrigger className="w-full">
-                        <SelectValue />
+                        <SelectValue>{getProtocolLabel(draft.protocol)}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="openai-compatible">
                           OpenAI 兼容
                         </SelectItem>
+                        <SelectItem value="openai-responses">OpenAI Responses</SelectItem>
                         <SelectItem value="anthropic">
                           Anthropic 官方
                         </SelectItem>
@@ -671,6 +685,7 @@ export const ChannelSettingsPanel = forwardRef<
                         </SelectItem>
                       </SelectContent>
                     </Select>
+                    {draft.protocol === "openai-responses" && <p className="text-xs text-muted-foreground">使用 /responses 端点，支持文本与工具调用；媒体生成请使用对应媒体协议。</p>}
                   </div>
                 </div>
 
@@ -843,7 +858,9 @@ export const ChannelSettingsPanel = forwardRef<
                   </div>
                   {draft.modelIds.length > 0 ? (
                     <div className="grid gap-0.5 rounded-xl border p-2">
+                      {catalogError ? <p role="alert" className="p-2 text-sm text-destructive">{catalogError}</p> : null}
                       {draft.modelIds.map((modelId) => (
+                        <div key={modelId} className="grid gap-2 border-b pb-3 last:border-0">
                         <ModelRow
                           copy={copy}
                           key={modelId}
@@ -874,6 +891,15 @@ export const ChannelSettingsPanel = forwardRef<
                             })
                           }
                         />
+                        <div className="grid gap-1 px-2">
+                          <Label htmlFor={`binding-${modelId}`}>统一模型与共享价格</Label>
+                          <Select disabled={saving || !!catalogError} value={modelMap.get(modelId)?.catalogModelId ?? "legacy"} onValueChange={value => {
+                            if (!value) return;
+                            setDraft(current => current ? { ...current, modelOptions: current.modelOptions.map(model => model.id === modelId ? { ...model, catalogModelId: value === "legacy" ? null : value, bindingVersion: model.bindingVersion ?? 0 } : model) } : current);
+                          }}><SelectTrigger id={`binding-${modelId}`} className="w-full"><SelectValue>{catalogModels.find(model => model.id === modelMap.get(modelId)?.catalogModelId)?.name ?? (modelMap.get(modelId)?.catalogModelId ? "已绑定统一模型" : "保留原供应商价格")}</SelectValue></SelectTrigger><SelectContent><SelectItem value="legacy">保留原供应商价格</SelectItem>{catalogModels.filter(model => model.enabled).map(model => <SelectItem key={model.id} value={model.id}>{model.name}</SelectItem>)}</SelectContent></Select>
+                          <p className="text-xs text-muted-foreground">绑定后使用该统一模型的价格；上游请求仍使用当前渠道模型名。</p>
+                        </div>
+                        </div>
                       ))}
                     </div>
                   ) : (
@@ -1231,6 +1257,7 @@ function getPrimaryApiKey(channel: Pick<ChannelConfig, "apiKey" | "apiKeys">) {
 }
 
 function normalizeProtocol(protocol: unknown): ChannelProtocol {
+  if (protocol === "openai-responses") return "openai-responses";
   if (protocol === "anthropic" || protocol === "Anthropic") {
     return "anthropic";
   }
@@ -1259,6 +1286,7 @@ function normalizeProtocol(protocol: unknown): ChannelProtocol {
 function isChannelProtocol(value: string): value is ChannelProtocol {
   return (
     value === "openai-compatible" ||
+    value === "openai-responses" ||
     value === "anthropic" ||
     value === "google-gemini" ||
     value === "volcengine-ark" ||
@@ -1270,6 +1298,7 @@ function isChannelProtocol(value: string): value is ChannelProtocol {
 
 function getProtocolLabel(protocol: ChannelProtocol) {
   switch (normalizeProtocol(protocol)) {
+    case "openai-responses": return "OpenAI Responses";
     case "anthropic":
       return "Anthropic 官方";
     case "google-gemini":

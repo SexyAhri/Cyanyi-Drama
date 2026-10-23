@@ -13,6 +13,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useState } from "react";
+import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
 import type { AgentComposerOption } from "./types";
 
@@ -31,6 +33,9 @@ export function ComposerSelect({
   options,
   value,
 }: ComposerSelectProps) {
+  const [showChannels, setShowChannels] = useState(false);
+  const grouped = groupCatalogChoices(options, value);
+  const choices = showChannels ? options : grouped;
   const selected = options.find((option) => option.id === value) ?? options[0];
   const Icon = selected?.icon;
   const isRatioSelect = options.every((option) => /^\d+:\d+$/.test(option.id));
@@ -95,7 +100,7 @@ export function ComposerSelect({
               ))}
             </div>
           ) : (
-            options.map((option) => {
+            choices.map((option) => {
               const OptionIcon = option.icon;
 
               return (
@@ -107,7 +112,7 @@ export function ComposerSelect({
                   <span className="min-w-0 whitespace-nowrap">
                     {option.label}
                   </span>
-                  {option.description ? (
+                  {option.description && showChannels ? (
                     <span className="ml-1 truncate text-muted-foreground">
                       {option.description}
                     </span>
@@ -116,6 +121,7 @@ export function ComposerSelect({
               );
             })
           )}
+          {grouped.length < options.length ? <DropdownMenuItem onClick={() => setShowChannels(current => !current)}>{showChannels ? "按模型聚合" : "指定渠道"}</DropdownMenuItem> : null}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

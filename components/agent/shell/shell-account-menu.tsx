@@ -28,6 +28,8 @@ import {
 import { BrandAvatar } from "./brand-avatar";
 import type { ShellCopy } from "./chat-shell-i18n";
 import type { AgentLocale, ModelOption, ShellUser } from "./chat-shell-types";
+import { useState } from "react";
+import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
 type ShellAccountMenuProps = {
   align?: "center" | "end" | "start";
@@ -64,6 +66,8 @@ export function ShellAccountMenu({
   trigger,
   user,
 }: ShellAccountMenuProps) {
+  const [showChannels, setShowChannels] = useState(false);
+  const grouped = groupCatalogChoices(models, selectedModel);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={trigger} />
@@ -101,14 +105,15 @@ export function ShellAccountMenu({
               onValueChange={onModelChange}
               value={selectedModel}
             >
-              {models.map((model) => (
+              {(showChannels ? models : grouped).map((model) => (
                 <DropdownMenuRadioItem key={model.id} value={model.id}>
                   <span className="min-w-0 truncate" title={model.name}>
-                    {model.name}
+                    {showChannels ? model.name : model.catalogModel?.name ?? model.name}
                   </span>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
+            {grouped.length < models.length ? <DropdownMenuItem onClick={() => setShowChannels(current => !current)}>{showChannels ? locale === "en" ? "Group models" : "按模型聚合" : locale === "en" ? "Choose channel" : "指定渠道"}</DropdownMenuItem> : null}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <DropdownMenuSub>

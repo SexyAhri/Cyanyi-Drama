@@ -3,6 +3,8 @@ import type { LucideIcon } from "lucide-react";
 export type AgentComposerMode = "chat" | "image" | "video";
 
 export type AgentComposerOption = {
+  catalogModelId?: string | null;
+  catalogModel?: { name: string; enabled?: boolean } | null;
   description?: string;
   id: string;
   label: string;

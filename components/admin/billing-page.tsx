@@ -31,6 +31,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ModelPricePanel } from "./model-price-panel";
+import type { CatalogModelOption } from "./model-catalog-page";
+import type { PriceChannel } from "./model-price-plan";
 import { billingBreakdownLines } from "@/lib/billing/display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -72,7 +74,8 @@ type Transaction = {
 
 export function BillingPage() {
   const [prices, setPrices] = useState<Price[]>([]);
-  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channels, setChannels] = useState<PriceChannel[]>([]);
+  const [catalogModels, setCatalogModels] = useState<CatalogModelOption[]>([]);
   const [balances, setBalances] = useState<Balance[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -86,16 +89,18 @@ export function BillingPage() {
     setLoading(true);
     setError("");
     try {
-      const [billing, pricePayload, channelPayload] = await Promise.all([
+      const [billing, pricePayload, channelPayload, catalogPayload] = await Promise.all([
         readJson(await fetch("/api/admin/billing", { cache: "no-store" })),
         readJson(await fetch("/api/billing/prices", { cache: "no-store" })),
         readJson(await fetch("/api/channels", { cache: "no-store" })),
+        readJson(await fetch("/api/model-catalog", { cache: "no-store" })),
       ]);
       setBalances((billing.balances as Balance[]) ?? []);
       setTransactions((billing.transactions as Transaction[]) ?? []);
       setUsers((billing.users as User[]) ?? []);
       setPrices((pricePayload.prices as Price[]) ?? []);
       setChannels((channelPayload.channels as Channel[]) ?? []);
+      setCatalogModels((catalogPayload.models as CatalogModelOption[]) ?? []);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "扣费数据加载失败");
     } finally {
@@ -151,7 +156,7 @@ export function BillingPage() {
         </TabsList>
 
         <TabsContent className="mt-1 min-h-0 min-w-0 flex-1 overflow-hidden" value="prices">
-          {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载模型价格…</div> : error ? null : <ModelPricePanel channels={channels} prices={prices} onChange={setPrices} />}
+          {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载模型价格…</div> : error ? null : <ModelPricePanel channels={channels} prices={prices} onChange={setPrices} catalogModels={catalogModels} />}
         </TabsContent>
 
         <TabsContent className="mt-1 flex min-h-0 flex-1 flex-col overflow-hidden" value="balances">

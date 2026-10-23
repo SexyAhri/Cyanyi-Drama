@@ -121,6 +121,7 @@ export const productionCopy = {
     fallbackModel: "备用模型与渠道",
     fallbackHelp:
       "主模型仅在连接、限流或服务端故障且尚未输出内容时切换；鉴权、参数和内容校验错误不会触发备用模型。执行追踪会记录切换原因。",
+    singleAttemptFallbackHelp: "当前主模型协议采用单次请求；失败时不会自动重试或切换备用模型。请检查失败原因后再决定是否重新提交。",
     contextScopes: "允许读取的上下文",
     contextProjectMaterials: "项目资料、原著和制作规范",
     contextCurrentEpisode: "当前剧集与执行记录",
@@ -324,6 +325,7 @@ export const productionCopy = {
     templateEn: "English task template",
     model: "Model & channel",
     fallbackModel: "Fallback model & channel",
+    singleAttemptFallbackHelp: "The selected protocol makes one request per attempt. Failures do not automatically retry or switch to a fallback model. Review the failure before resubmitting.",
     fallbackHelp:
       "Fallback is used only for connection, rate-limit, or server errors before output begins. Authentication, parameter, and validation errors do not trigger fallback. The execution trace records why it switched.",
     contextScopes: "Allowed context",

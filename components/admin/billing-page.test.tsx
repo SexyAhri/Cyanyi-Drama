@@ -39,4 +39,13 @@ describe("conventional model pricing editor", () => {
     expect(lines[0]).toContain("800 Token");
     expect(lines[1]).toContain("缓存读取 200 Token");
   });
+  it("keeps specification prices separate while showing all linked channels", () => {
+    const catalog = { id: "shared", key: "shared", name: "Shared", capabilities: ["image"], enabled: true, version: 1 };
+    const channels = ["a", "b", "c"].map(id => ({ id, name: id, providerKey: id, models: [{ id, name: id, type: "image", catalogModelId: "shared" }] }));
+    const prices = ["default", "resolution=2k"].map((specKey, index) => ({ ...base, id: specKey, catalogModelId: "shared", capability: "image", unit: "image", specKey, unitPrice: String(index + 1), priceVersion: 1 }));
+    const plans = modelPricePlans(channels, prices, [catalog]);
+    expect(plans).toHaveLength(2);
+    expect(plans.map(plan => plan.specKey)).toEqual(["default", "resolution=2k"]);
+    expect(plans.every(plan => plan.channel === "a / b / c" && plan.prices.length === 1 && !plan.legacy)).toBe(true);
+  });
 });

@@ -18,6 +18,9 @@ export type ModelOption = {
   type?: "llm" | "image" | "video" | "audio" | "lipsync" | "voicedesign";
   capabilities?: ModelCapabilities;
   protocol?: ChannelProtocol;
+  catalogModelId?: string | null;
+  bindingVersion?: number;
+  catalogModel?: { id: string; key: string; name: string; enabled: boolean } | null;
 };
 
 export type RuntimeChannel = {

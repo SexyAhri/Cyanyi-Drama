@@ -1,7 +1,8 @@
 import { CAPABILITY_BILLING_UNITS, validatePricePlan, type ModelPriceEntry, type PriceRate } from "@/lib/billing/pricing-contract";
+import type { CatalogModelOption } from "./model-catalog-page";
 
-export type PriceChannel = { id: string; name: string; providerKey: string; models?: Array<{ id: string; modelId?: string; name: string; type?: string; selected?: boolean }> };
-export type ModelPricePlan = { key: string; provider: string; model: string; capability: string; label: string; channel: string; prices: ModelPriceEntry[]; legacy: boolean };
+export type PriceChannel = { id: string; name: string; providerKey: string; models?: Array<{ id: string; modelId?: string; name: string; type?: string; selected?: boolean; catalogModelId?: string | null; catalogModel?: { key: string; name: string } | null }> };
+export type ModelPricePlan = { key: string; provider: string; model: string; capability: string; label: string; channel: string; prices: ModelPriceEntry[]; legacy: boolean; catalogModelId?: string; priceVersion?: number; specKey?: string };
 export type PriceDraft = { mode: string; values: Record<string, string> };
 
 export const priceUnitLabels: Record<string, string> = {
@@ -10,23 +11,38 @@ export const priceUnitLabels: Record<string, string> = {
 };
 export const capabilityLabels: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", lipsync: "口型同步", voicedesign: "声音设计" };
 
-export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntry[]): ModelPricePlan[] {
+export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntry[], catalogModels: CatalogModelOption[] = []): ModelPricePlan[] {
   const plans = new Map<string, ModelPricePlan>();
-  const keyFor = (provider: string, model: string, capability: string) => JSON.stringify([provider, model, capability]);
+  const keyFor = (provider: string, model: string, capability: string, spec = "default") => JSON.stringify([provider, model, capability, spec]);
+  for (const model of catalogModels) for (const capability of model.capabilities) {
+    const specs = new Set(["default", ...model.priceSchemes?.filter(value => value.capability === capability).map(value => value.specKey) ?? []]);
+    const channel = channels.filter(channel => channel.models?.some(binding => binding.catalogModelId === model.id && binding.selected !== false)).map(channel => channel.name).join(" / ");
+    for (const specKey of specs) {
+      const scheme = model.priceSchemes?.find(value => value.capability === capability && value.specKey === specKey);
+      const key = keyFor("catalog", model.id, capability, specKey);
+      plans.set(key, { key, provider: "catalog", model: model.key, capability, label: model.name, channel, prices: [], legacy: false,
+        catalogModelId: model.id, priceVersion: scheme?.version ?? 0, specKey });
+    }
+  }
   for (const channel of channels) for (const model of channel.models ?? []) {
     if (model.selected === false) continue;
     const capability = model.type === "llm" ? "text" : model.type ?? "image";
     if (!CAPABILITY_BILLING_UNITS[capability]) continue;
-    const id = model.modelId || model.id, key = keyFor(channel.providerKey, id, capability);
+    const id = model.modelId || model.id, key = keyFor(model.catalogModelId ? "catalog" : channel.providerKey, model.catalogModelId || id, capability);
     const existing = plans.get(key);
-    if (existing) { existing.channel += ` / ${channel.name}`; continue; }
-    const suffix = ` · ${channel.name}`;
-    plans.set(key, { key, provider: channel.providerKey, model: id, capability, label: model.name.endsWith(suffix) ? model.name.slice(0, -suffix.length) : model.name, channel: channel.name, prices: [], legacy: false });
+    if (existing) { if (!existing.catalogModelId) existing.channel = [existing.channel, channel.name].filter(Boolean).join(" / "); continue; }
+    const suffix = " · " + channel.name;
+    plans.set(key, { key, provider: model.catalogModelId ? "catalog" : channel.providerKey, model: model.catalogModel?.key ?? id, capability, label: model.catalogModel?.name ?? (model.name.endsWith(suffix) ? model.name.slice(0, -suffix.length) : model.name), channel: channel.name, prices: [], legacy: false,
+      ...(model.catalogModelId ? { catalogModelId: model.catalogModelId, priceVersion: 0, specKey: "default" } : {}) });
   }
-  for (const price of prices.filter(price => price.active)) {
-    const key = keyFor(price.provider, price.model, price.capability);
-    const plan = plans.get(key) ?? { key, provider: price.provider, model: price.model, capability: price.capability, label: price.model, channel: price.provider, prices: [], legacy: false };
-    plan.prices.push(price); plans.set(key, plan);
+  for (const price of prices) {
+    if (!price.catalogModelId && channels.some(channel => channel.providerKey === price.provider && channel.models?.some(model => model.catalogModelId && (model.modelId || model.id) === price.model))) continue;
+    const key = keyFor(price.catalogModelId ? "catalog" : price.provider, price.catalogModelId || price.model, price.capability, price.specKey);
+    const base = plans.get(keyFor("catalog", price.catalogModelId ?? "", price.capability));
+    const plan: ModelPricePlan = plans.get(key) ?? { key, provider: price.provider, model: price.model, capability: price.capability, label: base?.label ?? price.model, channel: base?.channel ?? price.provider, prices: [], legacy: false };
+    if (price.catalogModelId) { plan.catalogModelId = price.catalogModelId; plan.priceVersion = price.priceVersion; plan.specKey = price.specKey; }
+    if (price.active) plan.prices.push(price);
+    if (price.active || price.catalogModelId) plans.set(key, plan);
   }
   for (const plan of plans.values()) {
     if (!plan.prices.length) continue;

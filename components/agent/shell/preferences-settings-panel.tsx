@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { Label } from "@/components/ui/label";
@@ -20,6 +20,7 @@ import type { ShellSettings } from "./shell-settings";
 import type { ModelOption } from "./chat-shell-types";
 import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
 import { ProjectArtStylePicker } from "@/components/projects/project-art-style-picker";
+import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
 type PreferencesSettingsPanelProps = {
   copy: ShellCopy;
@@ -258,9 +259,9 @@ function ModelField({
   onChange: (value: string) => void;
   value: string;
 }) {
-  const options = useMemo(() => {
-    return models;
-  }, [models]);
+  const [showChannels, setShowChannels] = useState(false);
+  const grouped = groupCatalogChoices(models, value);
+  const options = showChannels ? models : grouped;
   const selectedModel = options.find((model) => model.id === value);
   const selectedValue = selectedModel ? selectedModel.id : "";
 
@@ -269,6 +270,7 @@ function ModelField({
       <Label className="truncate text-xs" title={label}>
         {label}
       </Label>
+      {grouped.length < models.length ? <Button size="sm" variant="ghost" onClick={() => setShowChannels(current => !current)}>{showChannels ? "按模型聚合" : "指定渠道"}</Button> : null}
       <Select onValueChange={(next) => next && onChange(next)} value={selectedValue}>
         <SelectTrigger className="h-9 w-full text-sm">
           <SelectValue>
@@ -294,6 +296,7 @@ function ModelField({
 }
 
 function getModelDisplayName(model: ModelOption) {
+  if (model.catalogModel?.name) return model.catalogModel.name;
   const modelId = model.modelId?.trim();
   if (modelId) {
     const separator = modelId.lastIndexOf("::");

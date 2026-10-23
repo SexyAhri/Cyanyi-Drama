@@ -209,6 +209,8 @@ export async function loadStudioModels(signal?: AbortSignal) {
       id: string;
       name: string;
       models: Array<{
+        catalogModelId?: string | null;
+        catalogModel?: { name: string; key: string; enabled: boolean } | null;
         id: string;
         modelId: string;
         name: string;
@@ -232,6 +234,8 @@ export async function loadStudioModels(signal?: AbortSignal) {
               channelId: channel.id,
               channelName: channel.name,
               modelId: model.modelId || model.id,
+              catalogModelId: model.catalogModelId,
+              catalogModel: model.catalogModel,
               name: model.name,
               type: model.type,
               modalities: model.capabilities?.modalities ?? [],

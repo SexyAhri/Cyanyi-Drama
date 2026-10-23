@@ -34,6 +34,7 @@ const navigationGroups = [
   {
     label: "模型服务",
     items: [
+      { href: "/admin/models", label: "模型目录", icon: SlidersHorizontal },
       { href: "/admin/channels", label: "模型渠道", icon: SlidersHorizontal },
       { href: "/admin/usage", label: "用量记录", icon: Activity },
     ],

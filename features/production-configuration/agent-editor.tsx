@@ -1,4 +1,6 @@
 "use client";
+import { isProductionTextProtocol, usesSingleAttemptTextProtocol } from "@/lib/llm/text-protocol";
+
 import { useRef, useState, type ReactNode } from "react";
 import { Bot, Search } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,6 +28,7 @@ import {
 } from "@/lib/production-configuration/template-variables";
 import { AgentTestRunner } from "./agent-test-runner";
 import type { ConfigurationScope } from "@/lib/production-configuration/contract";
+import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 export type ConfigurationAgent = ReturnType<
   typeof getConfigurationAgentCatalog
 >[number];
@@ -53,6 +56,7 @@ export function AgentEditor({
     PROMPT_IDS.STUDIO_WORKFLOW_AGENT,
   );
   const [query, setQuery] = useState("");
+  const [showChannels, setShowChannels] = useState(false);
   const templateRefs = useRef<
     Partial<Record<"templateZh" | "templateEn", HTMLTextAreaElement | null>>
   >({});
@@ -105,7 +109,7 @@ export function AgentEditor({
         model.capabilities?.modalities.includes("text")) &&
       model.channelId &&
       model.modelId &&
-      ["openai-compatible", "volcengine-ark"].includes(model.protocol ?? ""),
+      isProductionTextProtocol(model.protocol),
   );
   const contextOptions: Array<[StudioAgentContextScope, string]> = [
     ["project_materials", copy.contextProjectMaterials],
@@ -114,6 +118,12 @@ export function AgentEditor({
     ["selected_shot", copy.contextSelectedShot],
   ];
   const english = copy.testRunLocale === "en";
+  const primaryId = textModels.find(model => model.channelId === agent.channelId && model.modelId === agent.model)?.id;
+  const singleAttempt = usesSingleAttemptTextProtocol(textModels.find(model => model.id === primaryId)?.protocol);
+  const fallbackId = textModels.find(model => model.channelId === agent.fallbackChannelId && model.modelId === agent.fallbackModel)?.id;
+  const primaryChoices = showChannels ? textModels : groupCatalogChoices(textModels, primaryId);
+  const fallbackCandidates = textModels.filter(model => model.channelId !== agent.channelId || model.modelId !== agent.model);
+  const fallbackChoices = showChannels ? fallbackCandidates : groupCatalogChoices(fallbackCandidates, fallbackId);
   const displayName = (item: ConfigurationAgent) =>
     agents[item.id]?.name || agentDisplayName(item.id, item.name, english);
   const ordered = [...catalog].sort(
@@ -519,6 +529,7 @@ export function AgentEditor({
             {card(
               copy.agentRuntimeSection,
               <div className="space-y-4">
+                {groupCatalogChoices(textModels).length < textModels.length ? <Button size="sm" variant="outline" onClick={() => setShowChannels(current => !current)}>{showChannels ? english ? "Group models" : "按模型聚合" : english ? "Choose channel" : "指定渠道"}</Button> : null}
                 <ConfigurationField
                   label={copy.model}
                   copy={copy}
@@ -562,12 +573,12 @@ export function AgentEditor({
                           {agent.model} ({agent.channelId})
                         </option>
                       )}
-                    {textModels.map((model) => (
+                    {primaryChoices.map((model) => (
                       <option
                         key={model.id}
                         value={`${model.channelId}::${model.modelId}`}
                       >
-                        {model.channelName} · {model.name}
+                        {showChannels ? `${model.channelName} · ${model.name}` : model.catalogModel?.name ?? model.name}
                       </option>
                     ))}
                   </NativeSelect>
@@ -619,23 +630,17 @@ export function AgentEditor({
                             {agent.fallbackModel} ({agent.fallbackChannelId})
                           </option>
                         )}
-                      {textModels
-                        .filter(
-                          (model) =>
-                            model.channelId !== agent.channelId ||
-                            model.modelId !== agent.model,
-                        )
-                        .map((model) => (
+                      {fallbackChoices.map((model) => (
                           <option
                             key={model.id}
                             value={`${model.channelId}::${model.modelId}`}
                           >
-                            {model.channelName} · {model.name}
+                            {showChannels ? `${model.channelName} · ${model.name}` : model.catalogModel?.name ?? model.name}
                           </option>
                         ))}
                     </NativeSelect>
                     <p className="text-xs text-muted-foreground">
-                      {copy.fallbackHelp}
+                      {singleAttempt ? copy.singleAttemptFallbackHelp : copy.fallbackHelp}
                     </p>
                   </div>,
                 )}

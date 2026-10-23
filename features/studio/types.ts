@@ -80,6 +80,8 @@ export type WorkspaceSnapshot = {
 };
 
 export type StudioModelOption = {
+  catalogModelId?: string | null;
+  catalogModel?: { name: string; key: string; enabled: boolean } | null;
   id: string;
   channelId: string;
   channelName: string;

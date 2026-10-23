@@ -31,6 +31,8 @@ import {
 } from "@/lib/agent/provider-types";
 
 type RuntimeModelOption = {
+  catalogModelId?: string | null;
+  catalogModel?: { name: string; enabled?: boolean } | null;
   id: string;
   name: string;
   modelId?: string;
@@ -477,7 +479,8 @@ function getComposerModelOptionsByKeywords(
       .filter((model) => matchesModelKeywords(model, keywords))
       .map((model) => ({
         id: model.id,
-        label: model.name,
+        label: model.catalogModel?.name ?? model.name,
+        ...(model.catalogModelId ? { catalogModelId: model.catalogModelId, catalogModel: model.catalogModel, description: model.name } : {}),
         icon: Sparkles,
       })),
   );

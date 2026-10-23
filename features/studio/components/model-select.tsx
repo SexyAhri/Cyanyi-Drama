@@ -8,6 +8,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
 import type { StudioModelOption } from "../types";
 
@@ -32,11 +35,14 @@ export function ModelSelect({
   size?: "sm" | "default";
   value: string;
 }) {
+  const [fixedChannel, setFixedChannel] = useState(false);
+  const grouped = groupCatalogChoices(models, value);
+  const choices = fixedChannel ? models : grouped;
   const selected = models.find((model) => model.id === value);
   const selectedName = selected ? getStudioModelName(selected) : "";
   const selectedChannel = selected?.channelName.trim() ?? "";
   return (
-    <Select
+    <div className={cn("flex min-w-0 w-full items-center gap-1", className)}><Select
       disabled={disabled || models.length === 0}
       onValueChange={(next) => next && onChange(next)}
       value={value || null}
@@ -59,7 +65,7 @@ export function ModelSelect({
         </SelectValue>
       </SelectTrigger>
       <SelectContent align="start">
-        {models.map((model) => (
+        {choices.map((model) => (
           <SelectItem key={model.id} value={model.id}>
             <span className="min-w-0 flex-1 truncate">
               {getStudioModelName(model)}
@@ -70,11 +76,12 @@ export function ModelSelect({
           </SelectItem>
         ))}
       </SelectContent>
-    </Select>
+    </Select>{grouped.length < models.length ? <Button type="button" size="sm" variant="ghost" aria-pressed={fixedChannel} onClick={() => setFixedChannel(current => !current)} title={fixedChannel ? "按统一模型聚合" : "显示全部渠道以固定选择"}>{fixedChannel ? "按模型" : "指定渠道"}</Button> : null}</div>
   );
 }
 
 export function getStudioModelName(model: StudioModelOption) {
+  if (model.catalogModel?.name) return model.catalogModel.name;
   const name = model.name.trim();
   const channelName = model.channelName.trim();
   const suffix = channelName ? ` · ${channelName}` : "";
