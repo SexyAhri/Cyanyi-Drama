@@ -1,7 +1,10 @@
+import { createToolExecutionGuard } from "@/lib/agent/tool-execution";
+import { imageToolInputSchema, videoToolInputSchema, imageToolOutputSchema, videoToolOutputSchema } from "@/lib/agent/media-tool-contract";
+import { createResponsesLanguageModel } from "@/lib/llm/responses-model";
 import { Buffer } from "node:buffer";
 
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createAnthropicLanguageModel } from "@/lib/llm/anthropic-text";
+import { createGeminiLanguageModel } from "@/lib/llm/gemini-model";
 import {
   createOpenAICompatible,
   type OpenAICompatibleProvider,
@@ -9,7 +12,6 @@ import {
 import {
   gateway,
   isStepCount,
-  jsonSchema,
   streamText,
   tool,
   type TextStreamPart,
@@ -105,6 +107,7 @@ type ProviderRuntime = {
 
 type ChannelProtocol =
   | "openai-compatible"
+  | "openai-responses"
   | "anthropic"
   | "google-gemini"
   | "volcengine-ark";
@@ -333,23 +336,24 @@ async function resolveLanguageModel(
   const channelId = route?.channelId || body.metadata?.channelId;
   const { billedLanguageModel } = await import("@/lib/billing/language-model");
   const identity = { userId: user.id, projectId: body.projectId?.trim() || undefined, episodeId: body.episodeId };
-  if (channelId) {
-    const channel = await resolveChannelRuntime(user.id, channelId, model);
+  if (channelId || model.startsWith("catalog:")) {
+    const channel = await resolveChannelRuntime(user.id, channelId ?? "", model);
     const protocol = normalizeChannelProtocol(channel.protocol);
     return {
       languageModel: billedLanguageModel(createLanguageModel(
         protocol,
         channel.apiKey,
         channel.baseUrl,
-        model,
-      ), { ...identity, channelId, provider: channel.providerKey }, model),
-      model,
+        channel.model ?? model,
+      ), { ...identity, channelId: channel.channelId, provider: channel.providerKey,
+        ...(channel.billingSnapshot ? { billingSnapshots: { schemaVersion: 1, models: [channel.billingSnapshot] } as const } : {}) }, channel.model ?? model),
+      model: channel.model ?? model,
       runtime: protocol,
       providerRuntime: {
         apiKey: channel.apiKey,
         baseUrl: channel.baseUrl,
         protocol,
-        channelId,
+        channelId: channel.channelId,
       },
       hasCredentials: true,
     };
@@ -391,26 +395,13 @@ function createLanguageModel(
   baseUrl: string,
   model: string,
 ) {
+  if (protocol === "openai-responses") return createResponsesLanguageModel({ apiKey, baseUrl, model });
   if (protocol === "anthropic") {
-    return createAnthropic({
-      apiKey,
-      baseURL: normalizeProviderBaseUrl(
-        baseUrl,
-        "https://api.anthropic.com/v1",
-      ),
-      name: "agent-ui-anthropic",
-    }).messages(model);
+    return createAnthropicLanguageModel({ apiKey, baseUrl, model });
   }
 
   if (protocol === "google-gemini") {
-    return createGoogleGenerativeAI({
-      apiKey,
-      baseURL: normalizeProviderBaseUrl(
-        baseUrl,
-        "https://generativelanguage.googleapis.com/v1beta",
-      ),
-      name: "agent-ui-google",
-    }).languageModel(model);
+    return createGeminiLanguageModel({ apiKey, baseUrl, model });
   }
 
   // Ark exposes an OpenAI-compatible chat endpoint for text models. Its
@@ -421,14 +412,6 @@ function createLanguageModel(
     name: "agent-ui-runtime",
   });
   return provider(model);
-}
-
-function normalizeProviderBaseUrl(baseUrl: string, fallback: string) {
-  const normalized = baseUrl.replace(/\/+$/, "");
-  if (/\/v1(?:beta)?$/i.test(normalized)) {
-    return normalized;
-  }
-  return `${normalized || fallback}/${fallback.endsWith("v1beta") ? "v1beta" : "v1"}`;
 }
 
 function resolveModelRoute(
@@ -638,6 +621,7 @@ function createAiSdkTools({
   }
 
   const tools: ToolSet = {};
+  const executionGuard = createToolExecutionGuard();
   const safetyRetryStates: Record<
     "image" | "video",
     { used?: boolean; exhaustedError?: unknown }
@@ -650,46 +634,10 @@ function createAiSdkTools({
     tools.image_generation = tool({
       description:
         "Generate or edit images with the app-configured image provider. Reference images from the current composer are attached automatically.",
-      inputSchema: jsonSchema<ImageGenerationToolInput>({
-        type: "object",
-        properties: {
-          prompt: {
-            type: "string",
-            description:
-              "Complete image prompt with subject, style, composition, and desired output.",
-          },
-          ratio: {
-            type: "string",
-            description:
-              "Optional aspect ratio such as 1:1, 3:2, 16:9, or 9:16.",
-          },
-          resolution: {
-            type: "string",
-            description:
-              "Optional resolution label such as 720p, 1080p, 2k, or 4k.",
-          },
-          format: {
-            type: "string",
-            description: "Optional image format such as png, jpeg, or webp.",
-          },
-          count: {
-            type: "number",
-            description: "Optional image count from 1 to 4.",
-          },
-          quality: {
-            type: "string",
-            description: "Optional image quality such as auto or high.",
-          },
-          style: {
-            type: "string",
-            description:
-              "Optional visual style such as auto, photo, illustration, or product.",
-          },
-        },
-        required: ["prompt"],
-        additionalProperties: false,
-      }),
-      execute: async ({ count, format, prompt, quality, ratio, resolution, style }) => {
+      inputSchema: imageToolInputSchema,
+      execute: async (input, options) => {
+        const validated = imageToolInputSchema.parse(input);
+        const { count, format, prompt, quality, ratio, resolution, style } = validated;
         const imageRoute = resolveModelRoute(
           composer?.imageModel,
           modelRoutes,
@@ -702,23 +650,27 @@ function createAiSdkTools({
           imageRoute.runtime,
         ) as ResolvedImageGenerationToolInput;
 
-        return enqueueMediaWithSafetyRetry({
-          kind: "image",
-          runtime: imageRoute.runtime,
-          model: imageRoute.model,
-          languageModel,
-          retryState: safetyRetryStates.image,
-          request: {
-            prompt: finalArgs.prompt,
-            ratio: finalArgs.ratio,
-            resolution: finalArgs.resolution,
-            format: finalArgs.format,
-            style: finalArgs.style,
-            count: finalArgs.count,
-            n: finalArgs.count,
-            quality: finalArgs.quality,
-            referenceImages: finalArgs.referenceImages,
-          },
+        return executionGuard.run("image_generation", { channelId: imageRoute.runtime.channelId, model: imageRoute.model, args: finalArgs }, options.toolCallId, async () => {
+          options.abortSignal?.throwIfAborted();
+          const result = await enqueueMediaWithSafetyRetry({
+            kind: "image",
+            runtime: imageRoute.runtime,
+            model: imageRoute.model,
+            languageModel,
+            retryState: safetyRetryStates.image,
+            request: {
+              prompt: finalArgs.prompt,
+              ratio: finalArgs.ratio,
+              resolution: finalArgs.resolution,
+              format: finalArgs.format,
+              style: finalArgs.style,
+              count: finalArgs.count,
+              n: finalArgs.count,
+              quality: finalArgs.quality,
+              referenceImages: finalArgs.referenceImages,
+            },
+          });
+          return imageToolOutputSchema.parse(result);
         });
       },
     });
@@ -728,36 +680,10 @@ function createAiSdkTools({
     tools.video_generation = tool({
       description:
         "Generate a single video with the app-configured video provider.",
-      inputSchema: jsonSchema<VideoGenerationToolInput>({
-        type: "object",
-        properties: {
-          prompt: {
-            type: "string",
-            description:
-              "Complete video prompt with scene, motion, camera, style, and pacing.",
-          },
-          duration: {
-            type: "string",
-            description: "Optional duration such as 5, 8, or 10 seconds.",
-          },
-          ratio: {
-            type: "string",
-            description: "Optional aspect ratio such as 16:9 or 9:16.",
-          },
-          resolution: {
-            type: "string",
-            description:
-              "Optional resolution label such as 720p, 1080p, 2k, or 4k.",
-          },
-          format: {
-            type: "string",
-            description: "Optional video format such as mp4, webm, or mov.",
-          },
-        },
-        required: ["prompt"],
-        additionalProperties: false,
-      }),
-      execute: async ({ duration, format, prompt, ratio, resolution }) => {
+      inputSchema: videoToolInputSchema,
+      execute: async (input, options) => {
+        const validated = videoToolInputSchema.parse(input);
+        const { duration, format, prompt, ratio, resolution } = validated;
         const videoRoute = resolveModelRoute(
           composer?.videoModel,
           modelRoutes,
@@ -770,20 +696,24 @@ function createAiSdkTools({
           videoRoute.runtime,
         ) as ResolvedVideoGenerationToolInput;
 
-        return enqueueMediaWithSafetyRetry({
-          kind: "video",
-          runtime: videoRoute.runtime,
-          model: videoRoute.model,
-          languageModel,
-          retryState: safetyRetryStates.video,
-          request: {
-            prompt: finalArgs.prompt,
-            ratio: finalArgs.ratio,
-            resolution: finalArgs.resolution,
-            format: finalArgs.format,
-            duration: finalArgs.duration,
-            referenceImages: finalArgs.referenceImages,
-          },
+        return executionGuard.run("video_generation", { channelId: videoRoute.runtime.channelId, model: videoRoute.model, args: finalArgs }, options.toolCallId, async () => {
+          options.abortSignal?.throwIfAborted();
+          const result = await enqueueMediaWithSafetyRetry({
+            kind: "video",
+            runtime: videoRoute.runtime,
+            model: videoRoute.model,
+            languageModel,
+            retryState: safetyRetryStates.video,
+            request: {
+              prompt: finalArgs.prompt,
+              ratio: finalArgs.ratio,
+              resolution: finalArgs.resolution,
+              format: finalArgs.format,
+              duration: finalArgs.duration,
+              referenceImages: finalArgs.referenceImages,
+            },
+          });
+          return videoToolOutputSchema.parse(result);
         });
       },
     });
@@ -911,7 +841,7 @@ async function* createMediaGenerationEvents({
   const isVideo = composer.mode === "video";
   if (!runtime.userId || !runtime.channelId) throw new Error("MEDIA_TASK_CHANNEL_REQUIRED");
   const selectedModel = (isVideo ? composer.videoModel : composer.imageModel) ?? "";
-  const channel = await resolveChannelRuntime(runtime.userId, runtime.channelId, selectedModel);
+  const channel = await resolveChannelRuntime(runtime.userId, runtime.channelId, selectedModel, isVideo ? "video" : "image");
   const taskStore = createDatabaseMediaTaskStore(runtime.userId);
   const mediaTaskId = createId("media_task");
   const mediaTaskKind = isVideo ? "video" : "image";
@@ -1227,7 +1157,7 @@ async function enqueueAndWaitMediaGeneration({
   if (!runtime.userId || !runtime.channelId) {
     throw new Error("MEDIA_TASK_CHANNEL_REQUIRED");
   }
-  const channel = await resolveChannelRuntime(runtime.userId, runtime.channelId, model);
+  const channel = await resolveChannelRuntime(runtime.userId, runtime.channelId, model, kind);
   const store = createDatabaseMediaTaskStore(runtime.userId);
   const task = createMediaTask({
     id: createId("media_task"),
@@ -3824,6 +3754,7 @@ function isMediaToolName(toolName: string) {
 }
 
 async function* createAiSdkEvents({
+  abortSignal,
   composer,
   mediaToolIntent,
   modelRoutes,
@@ -3833,6 +3764,7 @@ async function* createAiSdkEvents({
   providerRuntime,
   runtime,
 }: {
+  abortSignal?: AbortSignal;
   composer?: AgentComposerMetadata;
   mediaToolIntent: ChatMediaToolIntent;
   modelRoutes?: Record<string, ModelRoute>;
@@ -3874,6 +3806,8 @@ async function* createAiSdkEvents({
     });
     const result = streamText({
       model: languageModel,
+      abortSignal,
+      maxRetries: 0,
       messages,
       tools,
       stopWhen: isStepCount(4),
@@ -4302,6 +4236,7 @@ export async function POST(request: Request) {
     return attachSessionCookie(
       createAgentEventStreamResponse(
         createAiSdkEvents({
+          abortSignal: request.signal,
           composer,
           mediaToolIntent,
           modelRoutes,
@@ -4326,6 +4261,7 @@ export async function POST(request: Request) {
 
 function normalizeChannelProtocol(value: string): ChannelProtocol {
   if (
+    value === "openai-responses" ||
     value === "anthropic" ||
     value === "google-gemini" ||
     value === "volcengine-ark"
