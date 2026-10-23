@@ -25,6 +25,7 @@ vi.mock("@/lib/server/prisma", () => ({
   },
 }));
 vi.mock("@/lib/server/channel-access", () => ({ accessibleChannelWhere: vi.fn(() => ({})) }));
+vi.mock("@/lib/model-catalog/resolver", () => ({ billingRates: async (input: { provider: string; model: string; capability: string }) => mocks.priceFindMany({ where: { provider: input.provider, model: input.model, capability: input.capability, active: true }, select: { unit: true, unitPrice: true } }) }));
 vi.mock("@/lib/providers/media/registry", () => ({ isMediaChannelProtocol: vi.fn(() => true) }));
 vi.mock("@/lib/billing/media-budget", () => ({ getMediaBudgetSummary: vi.fn(async () => ({ configured: false, limit: null, unit: "credit", actual: "0", reserved: "0", remaining: null, exceeded: false })) }));
 

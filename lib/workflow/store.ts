@@ -20,6 +20,7 @@ import {
   workflowRetryStepKeys,
 } from "./retry-scope";
 import { getWorkflowTemplate } from "./registry";
+import { captureBillingSnapshotSet } from "@/lib/model-catalog/resolver";
 
 const include = {
   steps: { orderBy: { stepIndex: "asc" as const } },
@@ -156,6 +157,7 @@ export async function createOrReuseWorkflowRun(
   const concurrency = typeof requestedConcurrency === "number" && Number.isFinite(requestedConcurrency)
     ? Math.max(1, Math.min(8, Math.floor(requestedConcurrency)))
     : productionConfiguration.workflow.concurrency;
+  const billingSnapshots = await captureBillingSnapshotSet(definition.userId);
   const runTrace = createWorkflowTraceContext(definition.id);
 
   try {
@@ -176,6 +178,7 @@ export async function createOrReuseWorkflowRun(
           ...workflowInput,
           concurrency,
           productionConfiguration,
+          billingSnapshots,
           ...(orchestrationSnapshot ? { orchestrationSnapshot } : {}),
         }),
         steps: {

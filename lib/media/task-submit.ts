@@ -20,6 +20,7 @@ export async function enqueuePersistedMediaTask(
     const queued = { ...task, executionPhase: "queued" as const, queueJobId: task.id };
     await store.update(queued);
     await enqueueMediaJob({
+      ...(task.request.billingSnapshot !== undefined ? { billingSnapshotVersion: 1 as const } : {}),
       taskId: task.id,
       userId,
       projectId: task.projectId,

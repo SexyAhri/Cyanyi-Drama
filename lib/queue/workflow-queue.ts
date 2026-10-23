@@ -5,22 +5,26 @@ import { getRedisConnection } from "./connection";
 import { prisma } from "@/lib/server/prisma";
 
 export const WORKFLOW_QUEUE_NAME = "cyanyi-workflow";
+export const CATALOG_WORKFLOW_QUEUE_NAME = "cyanyi-workflow-catalog-v1";
 export type WorkflowJob = {
   runId: string;
   userId: string;
   projectId: string;
   maxAttempts?: number;
 };
-let queue: Queue<WorkflowJob> | null = null;
-export function getWorkflowQueue() {
-  queue ??= new Queue<WorkflowJob>(WORKFLOW_QUEUE_NAME, {
-    connection: getRedisConnection(),
-  });
+const queues = new Map<string, Queue<WorkflowJob>>();
+export function getWorkflowQueue(snapshotVersion?: 1) {
+  const name = snapshotVersion === 1 ? CATALOG_WORKFLOW_QUEUE_NAME : WORKFLOW_QUEUE_NAME;
+  let queue = queues.get(name);
+  if (!queue) { queue = new Queue<WorkflowJob>(name, { connection: getRedisConnection() }); queues.set(name, queue); }
   return queue;
 }
 export async function enqueueWorkflowJob(job: WorkflowJob) {
   try {
-    const queued = await getWorkflowQueue().add("workflow", job, {
+    const run = await prisma.workflowRun.findFirst({ where: { id: job.runId, userId: job.userId }, select: { input: true } });
+    if (!run) throw new Error("WORKFLOW_NOT_FOUND");
+    const version = (run.input as { billingSnapshots?: unknown } | null)?.billingSnapshots !== undefined ? 1 : undefined;
+    const queued = await getWorkflowQueue(version).add("workflow", job, {
       jobId: `${job.runId}_${randomUUID()}`,
       attempts: Math.max(1, job.maxAttempts ?? 1),
       backoff: { type: "exponential", delay: 1000 },

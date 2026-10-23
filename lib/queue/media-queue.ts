@@ -4,8 +4,10 @@ import { getRedisConnection } from "./connection";
 import { releaseMediaQueuePriority, reserveMediaQueuePriority, type MediaQueuePriorityClass } from "./media-fairness";
 
 export const MEDIA_QUEUE_NAME = "cyanyi-media";
+export const CATALOG_MEDIA_QUEUE_NAME = "cyanyi-media-catalog-v1";
 
 export type MediaJob = {
+  billingSnapshotVersion?: 1;
   taskId: string;
   queueJobId?: string;
   userId: string;
@@ -17,17 +19,17 @@ export type MediaJob = {
   maxAttempts?: number;
 };
 
-let queue: Queue<MediaJob> | null = null;
+const queues = new Map<string, Queue<MediaJob>>();
 
-export function getMediaQueue() {
-  queue ??= new Queue<MediaJob>(MEDIA_QUEUE_NAME, {
-    connection: getRedisConnection(),
-  });
+export function getMediaQueue(snapshotVersion?: 1) {
+  const name = snapshotVersion === 1 ? CATALOG_MEDIA_QUEUE_NAME : MEDIA_QUEUE_NAME;
+  let queue = queues.get(name);
+  if (!queue) { queue = new Queue<MediaJob>(name, { connection: getRedisConnection() }); queues.set(name, queue); }
   return queue;
 }
 
 export async function enqueueMediaJob(job: MediaJob) {
-  const queue = getMediaQueue();
+  const queue = getMediaQueue(job.billingSnapshotVersion);
   const jobId = job.queueJobId ?? job.taskId;
   const existing = await queue.getJob(jobId);
   if (existing) return existing;
@@ -52,7 +54,7 @@ export async function enqueueMediaJob(job: MediaJob) {
 }
 
 export async function cancelMediaJob(taskId: string) {
-  const job = await getMediaQueue().getJob(taskId);
+  const job = await getMediaQueue().getJob(taskId) ?? await getMediaQueue(1).getJob(taskId);
   if (!job) return false;
   await job.remove();
   await releaseMediaQueuePriority({ jobId: job.id ?? taskId }).catch(() => false);

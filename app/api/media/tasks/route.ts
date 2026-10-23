@@ -11,6 +11,7 @@ import { soundPolicyAudioMode } from "@/lib/production-configuration/contract";
 import { lockVideoAudioPerformance } from "@/lib/media/director-prompt-locks";
 import { resolveVideoProductionCapabilities, videoProductionIssues, normalizeVideoProductionParameters } from "@/lib/media/video-production-capabilities";
 import { resolveVideoVoiceReferences } from "@/lib/media/video-voice-references";
+import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 const taskKinds = new Set<MediaTaskKind>([
   "image",
@@ -26,8 +27,18 @@ export async function POST(request: Request) {
     typeof body.kind === "string" && taskKinds.has(body.kind as MediaTaskKind)
       ? (body.kind as MediaTaskKind)
       : null;
-  const channelId =
+  let channelId =
     typeof body.channelId === "string" ? body.channelId.trim() : "";
+  let model = typeof body.model === "string" ? body.model.trim() : "";
+  if (kind && model.startsWith("catalog:")) {
+    try {
+      const resolved = await resolveBillingModel({ userId: user.id, channelId: channelId || undefined, model, capability: kind, allowMissing: true });
+      channelId = resolved.channelId ?? "";
+      model = resolved.upstreamModel;
+    } catch (error) {
+      return attachSessionCookie(Response.json({ message: error instanceof Error ? error.message : "模型不可用" }, { status: error instanceof BillingError ? error.status : 500 }), sessionId);
+    }
+  }
   if (
     !kind ||
     !channelId ||
@@ -55,7 +66,6 @@ export async function POST(request: Request) {
       Response.json({ message: "媒体渠道不存在或协议不受支持" }, { status: 400 }),
       sessionId,
     );
-  const model = body.model.trim();
   const configuredModel = await prisma.providerModel.count({
     where: {
       channelId,
@@ -157,8 +167,8 @@ export async function POST(request: Request) {
     request: { ...requestPayload, productionConfiguration },
     maxRetries: typeof body.maxRetries === "number" ? body.maxRetries : 0,
   });
-  await store.create(task);
   try {
+    await store.create(task);
     const queued = await enqueuePersistedMediaTask(user.id, task);
     return attachSessionCookie(
       Response.json({ task: queued }, { status: 202 }),

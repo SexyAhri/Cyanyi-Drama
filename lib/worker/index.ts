@@ -5,9 +5,10 @@ config({ path: ".env.local" });
 import { Worker } from "bullmq";
 
 import { getRedisConnection } from "@/lib/queue/connection";
-import { MEDIA_QUEUE_NAME, type MediaJob } from "@/lib/queue/media-queue";
+import { MEDIA_QUEUE_NAME, CATALOG_MEDIA_QUEUE_NAME, type MediaJob } from "@/lib/queue/media-queue";
 import {
   WORKFLOW_QUEUE_NAME,
+  CATALOG_WORKFLOW_QUEUE_NAME,
   type WorkflowJob,
 } from "@/lib/queue/workflow-queue";
 import { prisma } from "@/lib/server/prisma";
@@ -22,13 +23,16 @@ import { isMediaTaskCancellation } from "@/lib/media/cancellation";
 import { finalizeMediaTaskCancellation } from "@/lib/queue/media-task-cancellation";
 import { notifyMediaTaskTerminal, notifyWorkflowTerminal } from "@/lib/notifications/execution-notifications";
 import { releaseMediaQueuePriority } from "@/lib/queue/media-fairness";
+import { createWorkerGate } from "@/lib/queue/worker-concurrency";
 
 assertPromptCanaries();
 const stopWatchdog = startWorkWatchdog();
+const mediaSlot = createWorkerGate(Number(process.env.MEDIA_WORKER_CONCURRENCY || 2));
+const workflowSlot = createWorkerGate(Number(process.env.WORKFLOW_WORKER_CONCURRENCY || 2));
 
-const worker = new Worker<MediaJob>(
-  MEDIA_QUEUE_NAME,
-  async (job) => {
+const workers = [MEDIA_QUEUE_NAME, CATALOG_MEDIA_QUEUE_NAME].map(queueName => new Worker<MediaJob>(
+  queueName,
+  async (job) => mediaSlot(async () => {
     await releaseMediaQueuePriority({ jobId: job.id }).catch(() => false);
     const task = await prisma.mediaTask.findFirst({
       where: { id: job.data.taskId, userId: job.data.userId },
@@ -98,12 +102,12 @@ const worker = new Worker<MediaJob>(
       stopHeartbeat();
       stopCancellationWatch();
     }
-  },
+  }),
   {
     connection: getRedisConnection(),
     concurrency: Number(process.env.MEDIA_WORKER_CONCURRENCY || 2),
   },
-);
+));
 
 function startMediaTaskHeartbeat(taskId: string) {
   const timer = setInterval(() => {
@@ -139,18 +143,18 @@ function startMediaTaskCancellationWatch(
   return () => clearInterval(timer);
 }
 
-const workflowWorker = new Worker<WorkflowJob>(
-  WORKFLOW_QUEUE_NAME,
-  async (job) => {
+const workflowWorkers = [WORKFLOW_QUEUE_NAME, CATALOG_WORKFLOW_QUEUE_NAME].map(queueName => new Worker<WorkflowJob>(
+  queueName,
+  async (job) => workflowSlot(async () => {
     await processWorkflowJob(job.data.runId, job.data.userId);
-  },
+  }),
   {
     connection: getRedisConnection(),
     concurrency: Number(process.env.WORKFLOW_WORKER_CONCURRENCY || 2),
   },
-);
+));
 
-workflowWorker.on("failed", async (job, error) => {
+workflowWorkers.forEach(workflowWorker => workflowWorker.on("failed", async (job, error) => {
   if (!job) return;
   const now = new Date();
   const updated = await prisma.workflowRun.updateMany({
@@ -187,9 +191,9 @@ workflowWorker.on("failed", async (job, error) => {
     });
     await notifyWorkflowTerminal({ userId: job.data.userId, runId: job.data.runId, status: "failed" });
   }
-});
+}));
 
-worker.on("failed", async (job, error) => {
+workers.forEach(worker => worker.on("failed", async (job, error) => {
   if (!job) return;
   const retryable = isMediaFailureRetryable(error.message, job.attemptsMade, job.opts.attempts ?? 1);
   const now = new Date();
@@ -247,7 +251,7 @@ worker.on("failed", async (job, error) => {
     await notifyMediaTaskTerminal({ userId: job.data.userId, taskId: job.data.taskId, status: "failed", retryCount: job.attemptsMade });
   if (!retryable)
     await settleChargeSafely(job.data.userId, job.data.taskId, false);
-});
+}));
 
 async function settleChargeSafely(
   userId: string,
@@ -269,13 +273,11 @@ async function settleChargeSafely(
 
 process.once("SIGTERM", async () => {
   stopWatchdog();
-  await worker.close();
-  await workflowWorker.close();
+  await Promise.all([...workers, ...workflowWorkers].map(worker => worker.close()));
   process.exit(0);
 });
 process.once("SIGINT", async () => {
   stopWatchdog();
-  await worker.close();
-  await workflowWorker.close();
+  await Promise.all([...workers, ...workflowWorkers].map(worker => worker.close()));
   process.exit(0);
 });

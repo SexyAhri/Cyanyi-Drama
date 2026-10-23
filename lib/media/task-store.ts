@@ -9,6 +9,7 @@ import { resolveProductionRequestConfiguration } from "@/lib/production-configur
 import { configurationSnapshotSchema } from "@/lib/production-configuration/contract";
 import { assertConfigurationScope, resolveProductionConfiguration, ConfigurationError } from "@/lib/production-configuration/store";
 import { captureMediaTargetSourceRevision } from "./target-source-revision";
+import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 async function attachTaskConfiguration(userId: string, task: { projectId?: string | null; episodeId?: string | null; targetType?: string | null; targetId?: string | null }, request: Record<string, unknown>) {
   let projectId = task.projectId ?? undefined;
@@ -101,6 +102,16 @@ export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
   return {
     async create(task) {
       task.request = await attachTaskConfiguration(userId, task, task.request);
+      if (!["merge_episode_audio", "render_timeline"].includes(String(task.request.operation))) {
+        // Never trust a snapshot supplied by an API caller. Resolve and replace it on the server.
+        const billingSnapshot = await resolveBillingModel({ userId, channelId: task.channelId, provider: task.provider, model: task.model, capability: task.kind, parameters: task.request });
+        task.channelId = billingSnapshot.channelId ?? task.channelId;
+        task.model = billingSnapshot.upstreamModel;
+        task.provider = billingSnapshot.provider;
+        task.request = { ...task.request, billingSnapshot };
+      } else {
+        delete task.request.billingSnapshot;
+      }
       await prisma.mediaTask.create({ data: toCreateData(userId, task) });
       await this.appendEvent({
         taskId: task.id,
@@ -130,6 +141,7 @@ export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
     async update(task) {
       const persisted = await prisma.mediaTask.findFirst({ where: { id: task.id, userId }, select: { payload: true } });
       const savedRequest = (persisted?.payload as { request?: Record<string, unknown> } | undefined)?.request;
+      if (savedRequest?.billingSnapshot) task.request = { ...task.request, billingSnapshot: savedRequest.billingSnapshot };
       if (savedRequest?.productionConfiguration) task.request = { ...task.request, productionConfiguration: savedRequest.productionConfiguration, ...(savedRequest.panelSoundConfigurations ? { panelSoundConfigurations: savedRequest.panelSoundConfigurations } : {}) };
       await prisma.mediaTask.updateMany({
         where: { id: task.id, userId },
@@ -152,6 +164,9 @@ export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
         select: { payload: true },
       });
       if (!persisted) return false;
+      const savedRequest = (persisted.payload as { request?: Record<string, unknown> } | undefined)?.request;
+      if (savedRequest?.billingSnapshot) task.request = { ...task.request, billingSnapshot: savedRequest.billingSnapshot };
+      if (savedRequest?.productionConfiguration) task.request = { ...task.request, productionConfiguration: savedRequest.productionConfiguration };
       const result = await prisma.mediaTask.updateMany({
         where: {
           id: task.id,

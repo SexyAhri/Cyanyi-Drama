@@ -5,6 +5,7 @@ import { quantityForBillingUnit } from "@/lib/billing/service";
 import { getMediaBudgetSummary } from "@/lib/billing/media-budget";
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
+import { billingRates } from "@/lib/model-catalog/resolver";
 import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
 import type { MediaGenerationDefaults } from "@/lib/settings/runtime-contract";
 
@@ -146,27 +147,27 @@ export async function preflightStoryboardBatch(input: {
     if (!preview || item.issues.some((issue) => issue.blocking)) continue;
     if (input.kind === "video") {
       billableRequests.push(...(preview.segments?.length ? preview.segments : [{ durationSeconds: 5, prompt: preview.finalPrompt }]).map((segment) => ({
+        ...preview.parameters,
         prompt: segment.prompt,
         duration: `${segment.durationSeconds}s`,
       })));
     } else {
-      billableRequests.push({ prompt: preview.finalPrompt, count: input.mediaDefaults.imageGenerationCount ?? 1 });
+      billableRequests.push({ ...preview.parameters, prompt: preview.finalPrompt, count: input.mediaDefaults.imageGenerationCount ?? 1 });
     }
   }
-  const prices = channel && billableRequests.length
-    ? await prisma.modelPrice.findMany({
-        where: { provider: channel.providerKey, model: input.model, capability: input.kind, active: true },
-        select: { unit: true, unitPrice: true },
-      })
-    : [];
-  const balance = prices.length ? await prisma.userBalance.findUnique({
+  const estimates = await Promise.all(billableRequests.map(async parameters => {
+    const prices = channel ? await billingRates({ userId: input.userId, channelId: input.channelId, provider: channel.providerKey, model: input.model, capability: input.kind, parameters }) : [];
+    return estimateMediaBatchCharge(prices, [parameters]);
+  }));
+  const hasPrices = estimates.length > 0 && estimates.every(value => value !== null);
+  const balance = hasPrices ? await prisma.userBalance.findUnique({
     where: { userId: input.userId },
     select: { balance: true, frozenAmount: true },
   }) : null;
-  const estimated = estimateMediaBatchCharge(prices, billableRequests);
+  const estimated = hasPrices ? estimates.reduce<Prisma.Decimal>((total, value) => total.add(value!), new Prisma.Decimal(0)) : null;
   const available = balance
     ? balance.balance.sub(balance.frozenAmount)
-    : prices.length ? new Prisma.Decimal(0) : null;
+    : hasPrices ? new Prisma.Decimal(0) : null;
   const quotaStatus = estimated === null || available === null
     ? "unknown"
     : available.lt(estimated) ? "insufficient" : "sufficient";

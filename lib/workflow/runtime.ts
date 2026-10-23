@@ -34,6 +34,7 @@ import {
 } from "@/lib/novel/staged-screenplay-runtime";
 import { prisma } from "@/lib/server/prisma";
 import { withModelBilling } from "@/lib/billing/context";
+import { billingSnapshotSetSchema } from "@/lib/model-catalog/contract";
 import type { WorkflowRequestUpdate } from "./request-events";
 import {
   resolveFailedDependencyBlockers,
@@ -473,7 +474,10 @@ async function processClaimedWorkflowJob(
       if (!frozen.count) throw new WorkflowControlError("lease_lost", runId);
       run.input = toInputJson(frozenInput) as Prisma.JsonValue;
     }
+    const rawBillingSnapshots = isRecord(run.input) ? run.input.billingSnapshots : undefined;
+    const billingSnapshots = rawBillingSnapshots === undefined ? undefined : billingSnapshotSetSchema.parse(rawBillingSnapshots);
     const output = await withModelBilling({ userId, projectId: run.projectId, episodeId: run.episodeId ?? undefined,
+      billingSnapshots, legacyPricing: rawBillingSnapshots === undefined,
       sourceType: "workflow_step_attempt", sourceId: workflowAttemptId }, () =>
       withProductionConfiguration(userId, productionConfiguration, () => runStep(userId, run, step, {
       attempt: attemptNumber,

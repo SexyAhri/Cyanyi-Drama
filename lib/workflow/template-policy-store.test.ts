@@ -18,6 +18,7 @@ vi.mock("@/lib/server/prisma", () => ({ prisma: {
 } }));
 vi.mock("@/lib/production-configuration/store", () => ({ resolveProductionConfiguration: mocks.resolveConfiguration }));
 vi.mock("@/lib/production-configuration/execution", () => ({ assertPreviewConfiguration: mocks.assertPreview }));
+vi.mock("@/lib/model-catalog/resolver", () => ({ captureBillingSnapshotSet: vi.fn(async () => ({ schemaVersion: 1, models: [] })) }));
 vi.mock("@/lib/media/storyboard-prompt-design", () => ({ captureStoryboardPromptContext: mocks.captureContext }));
 vi.mock("@/lib/production/story-package-generation", () => ({ captureStoryPackageProject: mocks.captureProject }));
 
