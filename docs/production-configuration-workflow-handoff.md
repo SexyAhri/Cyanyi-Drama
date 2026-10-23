@@ -1,5 +1,115 @@
 # 制作配置与工作流优化交接
 
+## 最新接手：提交文件整理与复验（2026-10-23）
+
+- 用户授权检查可提交文件、完善忽略规则，并按模块提交 Web 端代码；提交说明沿用 `feat(模块): 中文说明` 配合中文条目。范围包含本仓库 Web 应用、API、Worker、数据库迁移、测试与文档。
+- `.env.local`、`.backups/`、`.media/`、`artifacts/`、Next 生成目录、依赖及 TypeScript 缓存继续忽略；补充通用日志、轮转日志、浏览器测试报告及 ESLint 缓存规则。未发现追踪文件误命中忽略规则或候选文件包含真实凭据，扫描命中为 `fixture-only` / `original-key` 测试夹具；配置示例、锁文件、测试与迁移保留提交。`tsconfig.json` 的纯换行改动已清理。
+- 提交前全量首次出现 3 项媒体队列单测连接本机 PostgreSQL 失败：新增的 `mediaExecutionRetryBlocker` 未被该测试 mock。仅补齐测试边界，生产逻辑未变；定向 3 文件/32 项与最终全量 265 文件/1483 项通过，最终 TypeScript 和该测试文件 lint 通过，全仓 lint 为 0 错误/13 条既有 Canvas 警告。失败与成功日志分别保留为 `git-submit-20261023-tests.log`、`git-submit-20261023-final-tests.log`，另有 `targeted`、`types`、`final-types`、`lint`、`final-test-lint` 记录，均在 `artifacts/model-catalog-20261016/`。
+- 拆分九个模块：开发验证配置、统一模型目录与共价、文本协议、工作流快照与队列、后台界面、Agent 工具、媒体恢复与提交保护、隔离联验脚本、实施文档。两项 schema 变更随各自迁移提交，统一目录部分单独通过 Prisma schema 验证；除上述单测隔离修复外，工作区原有源码改动保留，未重写历史。
+- 前八项提交依次为 `81960fb`、`2103590`、`a2e08c9`、`14e5ecd`、`c188156`、`fdb27e3`、`f802844`、`b307685`；本交接与实施文档由最后一项文档提交保存。用户追加授权完成后推送 `origin/main`。首次 fetch 被连接重置，按命令使用 HTTP/1.1 重试成功，远端没有新增分叉；不更改仓库网络配置或使用强制推送。
+- 本轮仅做文件整理、测试隔离修复和提交前验证，没有启动/停止业务服务、执行数据库迁移、回填模型或改价。2026-10-19 的服务 PID、数据库状态、浏览器与构建证据仍是历史记录，不能当作 2026-10-23 的实时状态。P3 后续边界、P4/P5 与真实供应商/发布回退按原未完成清单继续。
+
+## 最新接手：P3 提交保护与凭据引用（2026-10-19，单模块完成）
+
+- 新增`lib/media/provider-execution.ts`和`MediaProviderExecution`表。标准图片/视频/音频Worker首次准备执行时固化渠道范围HMAC凭据指纹及加密协议/端点/上游名/模板，不复制原始渠道Key、不放入task payload/API。原Key仍在当前配置才允许使用；换顺序保持原Key，移除原Key阻断，不猜测替代账户。旧已有上游ID但无凭据记录明确报恢复受阻，不自动回填历史身份。
+- 提交前原子写入`submissionStartedAt`，并发只有一方获准调用适配器；没有可恢复ID或产物时该标记永不因错误自动清空。预览和`controlMediaTask`共用阻断服务，409返回明确code；页面禁用确认并解释未知提交/凭据阻断，不再误报缺价。传输前和容量等待后的恢复查询都再次校验当前授权/Key。通用兼容图片JSON/multipart/Agnes的显式3次内部尝试改为1次。
+- 边界：保守标记在调用适配器前写入，进程可能在真正发包前退出；此时也不擅自重放。明确HTTP拒绝和未发送状态仍待细分。未知请求没有可信成功产物时不伪造平台扣费，但不能证明上游未收费。专用lip-sync、本地合成不走新增提交记录；跨聊天HTTP工具执行账本、同账户新Key兼容映射和P4总预算尚未完成。
+- 验证入口`scripts/verify-media-recovery.ts --run --execution`需隔离PG55432/Redis56379/Web3016，执行模式会检查没有其他隔离Worker，再自行启动/终止所持有的Worker子进程。最终12项通过、4次创建/16次本地HTTP，包含原Key移除/重排、接受后断连后API拒绝重发、原价/模板恢复、已付费下载失败只交付、三并发准备一条记录/一个提交权、API不外泄执行记录、幂等账务及真正SIGKILL。
+- 真进程测试在上游查询未返回时终止自有Worker，新进程启动watchdog恢复原ID；仅把DB心跳改为过期以免等待15分钟，原并发租约2分钟自然到期，不人为绕过。等待期间再次移除原Key，恢复查询被阻止；恢复原Key后手动继续原ID，成功落盘且只结算一次。原未知任务跨进程仍409。首次脚本只等待30秒而超时，失败日志保留；改为150秒后通过，随后又完成等待期间撤销的最终复核。
+- 浏览器4项通过：未知提交说明与禁用按钮、刷新保持、390px无文档横向溢出、直接API409；桌面/手机截图已查看，无pageerror。实际项目/任务/预览来自隔离API，未模拟响应。PNG仍为1像素fixture，外部模型调用0。驱动`.backups/catalog-runtime/p3-execution-browser.cjs`通过`P3_BLOCKED_BROWSER_DRIVER`接入；临时token在finally清空。
+- 全量265文件1483项通过；之后补等待后再次校验，最终49项定向、12项联验、TypeScript、修改lint/diff和生产构建通过。首轮构建因跨try作用域的output闭包类型收窄失败，改为在事务前固定completedOutput后通过；Windows生成Prisma客户端曾因原进程DLL占用EPERM，确认原队列空闲后短暂停服务、生成/迁移、恢复服务。两类初始失败日志保留，不计为成功。
+- 增量迁移`20261019050000_media_provider_execution`已应用于隔离和原库；重复隔离deploy无待应用项。原库27项本地迁移及3条旧历史记录保留，不reset；无模型映射/回填/价格变更。原表行数和账务hash不变，新执行表0行。旧Worker不识别新提交保护，不得混跑或回退消费这些任务；回退Web须保留新版Worker及执行记录，整体发布回退未验收。
+- 12:37（上海）原Web3000 HTTP200（wrapper41636）、四队列各1Worker且全部空闲，最终原Worker wrapper60932已加载最新代码，脚本`.backups/catalog-runtime/p3-execution-original-worker.ps1`。原账务行数1/22/24/22/4、hash仍`2bee9605263cbc3cc8c1d1b07d176857cdda23fda60a83d60daedb54af43e257`，目录/绑定0、执行记录0。隔离测试账号/目录/任务/执行记录/token/作业清理，测试Worker退出、Web3016已停；PG55432/Redis56379与原服务保留。
+- 证据位于`artifacts/model-catalog-20261016/p3-execution-*`：最终`integration.json`与`recheck-integration.log`、`browser.json`/desktop/mobile截图、`all-tests.log`、`final-targeted.log`、`final-typecheck.log`、`final-lint.log`、`recheck-build.log`、迁移记录及`original-final.json`/`isolated-final-state.json`。旧`integration-final.log`是等待后再次校验前的成功记录，最新以`recheck-integration.log`为准；首次失败`integration.log`与`build.log`保留。
+- [x] 本模块代码、数据库、验证、配置、实施计划及交接完成。
+- [ ] 下一步继续P3明确终态/未知结果对账、全媒体计量及产物保存后关联恢复；P4多Key/总预算、P5运营审计、真实供应商和完整发布回退仍未完成。
+
+## 最新接手：P3 媒体恢复第一模块（2026-10-19，单模块完成）
+
+- 修复手动重试重置queued导致已有providerTaskId被忽略、重新生成的问题；`mediaTaskRecoveryMode`识别queued/connecting/waiting_quota/request_sent等活动阶段，有ID但无法恢复时明确报错。原生OpenAI Compatible/Ark恢复增加媒体类型边界，不把图片/音频发给视频查询接口。
+- `resumeOpenAiCompatibleMediaTemplate`与提交共用轮询，恢复只调用冻结模板的status/content，保留原ID/字段映射/终态，不再走默认视频路径；取消中断等待。Worker恢复不重新加载生成参考输入；无效产物检查点报错，阶段计时器在finally清理。
+- Watchdog对完整产物优先排队downloading，即使无providerTaskId也能恢复；条件更新排除取消，竞争只有一次入队，Redis失败保留payload。重试队列期限改用本次updatedAt，避免旧任务新入队立即过期。已有任务查询预览新增生成0，同时展示未结算结果的原价预留；复用付费产物不另建生成费。
+- 全量264文件1468项通过（`p3-all-tests.log`）；首轮9文件72项定向通过，随后新增的预览/阶段计时验证包含在全量。生产构建、最终TypeScript、修改lint及diff通过。新增验证脚本的UUID数组推断曾导致单独tsc失败，改用逐项相等比较后通过，`p3-typecheck.log`/`p3-final-typecheck.log`保留前后结果；应用构建与运行验证未因此失败。
+- `scripts/verify-media-recovery.ts --run`只接受隔离PG55432/Redis56379、Web3016；7项API/数据库/真实Worker检查通过，2次本地异步图片创建、11次localhostHTTP。覆盖首次查询失败保存ID、越权404、改端点/别名/模板/价格后原快照继续、已付费产物下载失败仅保存、并发重复结算无重复账、持久化过期心跳/产物恢复、最终无pending。产物是本地1像素PNG，不是实际模型生图。
+- 浏览器4项通过，实际任务面板打开重试、显示0次新生成与原价0.25、390px无横向溢出、真实按钮202后Worker成功。未注入或模拟API响应，桌面/手机截图已查看。驱动位于忽略目录`.backups/catalog-runtime/p3-browser.cjs`；联验可用`P3_BROWSER_DRIVER`接入该驱动，临时token在finally清空。
+- 证据：`artifacts/model-catalog-20261016/p3-{integration.json,integration.log,browser.json,retry-desktop.png,retry-mobile.png,all-tests.log,build.log,final-typecheck.log,lint.log,original-final.json,isolated-final-state.json}`。隔离随机用户/任务/价格/目录/队列作业/新增媒体字节已清理，其他账务hash不变；隔离Web3016/Worker已停，PG55432/Redis56379保留。
+- 12:13（上海）复核原Web3000 HTTP200、四队列各1个Worker且空闲，原Worker已从旧wrapper24188重启至wrapper27932，加载本模块；脚本`.backups/catalog-runtime/p3-original-worker.ps1`，日志`p3-original-worker.log`。原账务行数1/22/24/22/4、hash仍`2bee9605263cbc3cc8c1d1b07d176857cdda23fda60a83d60daedb54af43e257`，目录/绑定0；26项本地迁移与3条历史记录保留，无本轮迁移/回填/合并/改价。
+- [x] 本模块代码、验证、配置、实施计划和交接完成。
+- [ ] 下一步P3未知提交窗口/持久凭据引用/真正进程终止恢复、全媒体计量及保存后目标关联恢复；P4多Key/总尝试预算、P5与真实供应商/发布回退仍未完成。本轮心跳联验通过写入旧心跳模拟进程中断，没有宣称真正kill/restart验收；现有API Key更换后原账户查询能力也未实现。完整规则见 [媒体恢复合同](model-media-recovery-contract.md)。
+
+## 最新接手：P2 工具执行（2026-10-19，单模块完成）
+
+- `billedLanguageModel` 原来在验证整段终态/计费前即可向SDK暴露tool-call；现在只流式透传普通正文，缓冲工具事件和finish，到EOF且计费成功后按原顺序释放。错误尾事件、缺终态、截断、重复调用ID、取消和结算失败不放行工具。缓冲上限2MiB/10000事件/32调用，保留providerMetadata/thoughtSignature。
+- 新增 `lib/agent/media-tool-contract.ts` 和 `tool-execution.ts`；chat图片/视频工具由Zod校验输入和真实产物，按补齐默认值的实际参数去重。同轮相同ID/不同ID同参共享pending/result/error，冲突ID拒绝；串行副作用，失败后不自动换参数再创建任务。请求取消信号传入SDK，执行前再次检查。现有明确安全拒绝后的一次提示词修订机制保留；不把工具单轮保护等同于跨请求幂等。
+- 四协议HTTP36项，守卫/校验10项，计费18项共64项最终定向通过；全量262文件1448项后又补1项未完成参数流检查，包含在最终64项中，不虚报1449项全量。最终构建含TypeScript、修改lint及diff通过。初轮HTTP测试没捕获SDK抛错且Responses fixture缺status，修正测试后通过，失败日志保留；最后据此补齐“有效终态但工具参数流未完成”的拒绝保护。
+- `scripts/verify-model-catalog.ts --run --tools` 14项真实隔离API/PG/Redis/Worker检查通过（17次本地HTTP、0外部）。实际 `/api/chat` 重复发工具指令（省略count/显式count=1）只创建1个已保存PNG任务、2笔文本费+1笔图片费；第三步429后不重放，成功产物保留。缺终态/非法参数均无媒体任务与图片费，无pending预留。
+- 浏览器4项通过，实际页面输入/发送，成功产物在总结失败后保留、1像素本地PNG加载、390px无横向溢出；已查看桌面/手机截图，无页面错误。仅在请求中注入隔离渠道/模型选择，响应、服务器权限/计费/Worker均真实执行，未验证模型选择器交互或模型画面质量。UI驱动另完成14项联验/17次localhost请求；不把1像素图片当真实生图证据。
+- 证据在 `artifacts/model-catalog-20261016/`：`tools-final-targeted.log`、`tools-final-all-tests.log`、`tools-final-build.log`、`tools-final-lint.log`、`tools-integration.json`、`tools-ui-integration.json`、`tools-browser.json`、截图及同名日志。UI驱动位于忽略目录 `.backups/catalog-runtime/tools-{verify-ui.ts,browser.cjs}`，运行结束删去临时token。
+- 11:53（上海）最终复核原Web3000 HTTP200（listener26708）、四队列各1个Worker且空闲；原Worker已重启载入最终实现，wrapper24188，脚本 `.backups/catalog-runtime/tools-original-worker.ps1`，日志 `tools-original-worker.log`。原账务行数1/22/24/22/4、摘要仍 `2bee9605263cbc3cc8c1d1b07d176857cdda23fda60a83d60daedb54af43e257`，目录/映射0，无新增迁移、回填、合并或改价；见 `tools-original-final.json`。
+- 隔离任务/工作流/目录/价格/随机用户均清理，临时token移除，`tools-isolated-final-state.json` 为清理后停机前记录；已停止隔离Web3016/Worker，保留PG55432/Redis56379和原服务。浏览器产物来自清理前的随机任务，旧图片链接清理后失效是预期，不重建真实业务数据。
+- [x] 本轮单模块实现、验证、配置/计划/交接已完成。
+- [ ] 下一模块为P3媒体提交/查询/恢复/计量合同；跨请求持久工具执行账本、进程崩溃恢复、多层尝试预算（P4）、P5、真实供应商和发布回退仍待实现或验收。单轮执行守卫不能宣传成跨请求Exactly Once。
+
+## 最新接手：P2 Gemini（2026-10-19，单模块完成）
+
+- 新增 `gemini-model.ts`、`gemini-images.ts`、`gemini-text.ts`，生产和对话共用现有 `@ai-sdk/google@4.0.50`；无依赖升级或迁移。统一生产协议列表与 Agent 校验支持 Gemini；渠道禁止配置媒体生成能力。
+- 原生 JSON/流、结构化格式、带签名图片内联、缓存/推理计量和工具 thoughtSignature 往返已实现；对缺终态、损坏事件、终态后错误/正文、多候选、意外媒体输出明确失败。缺输入或输出用量保持未知，不能被 SDK 的补零当成实耗。
+- Gemini35项 HTTP 合同、Anthropic22项、Responses15项定向通过；全量260文件1395项、最终生产构建含TypeScript、修改文件lint及diff通过。首次fork异常日志 `gemini-all-tests.log` 保留；单线程重跑 `gemini-all-tests-threads.log` 通过。1.5GB堆限制下独立类型检查OOM、首次构建子进程异常，保留 `gemini-final-typecheck.log` / `gemini-build.log`；3GB堆和2个隔离构建Worker的 `gemini-final-build.log` 完整通过，未跳过类型检查。`next.config.ts` 的并发限制仅作用于隔离运行。
+- `scripts/verify-model-catalog.ts --run --gemini`：12项隔离API/PostgreSQL/Redis/Worker通过，12次本地HTTP、0外部。三provider共价、上游别名和两步工作流在改协议/映射/售价后保持快照。新增真实Token计价检查：JSON/SSE缺输出用量都失败，钱包余额/冻结量不变、无新UsageCost、无遗留pending预留。日志中的序列化冲突和缺钱包错误为故障注入，后续恢复通过。
+- 浏览器5项通过：渠道协议保存/刷新、统一绑定保留、拒绝媒体生成能力、390px深浅/Escape、Agent选模/单次请求提示/保存/发布/刷新。已查看截图，无页面错误。证据为 `gemini-integration.json`、`gemini-browser.json` 和同名日志/截图，全部位于 `artifacts/model-catalog-20261016/`。
+- 11:30（上海）原Web3000 HTTP200、四队列各1个Worker且空闲；原Worker已重启加载本模块，wrapper50096，脚本 `.backups/catalog-runtime/gemini-original-worker.ps1`、日志 `gemini-original-worker.log`。原账务仍1/22/24/22/4行，摘要不变，目录/映射均0，无迁移/回填/改价；证据 `gemini-original-final.json`。Web继续沿用原开发进程，未改原密钥或用户配置。
+- 隔离API/队列/页面数据按随机ID清理，临时会话token移除，任务/工作流/目录/测试价格均0；`gemini-isolated-final-state.json` 是清理后、停机前记录。随后停止隔离Web3016/Worker进程树，保留隔离PG55432/Redis56379和原服务。一次PowerShell清理进程异常退出，改用系统Windows PowerShell完成清理，未把失败算成功。
+- [x] Gemini 单模块本地验收与配置/计划/交接更新完成。
+- [ ] 下一项：全协议工具参数/结果、副作用与恢复合同；真实供应商、P3–P5、原模型显式映射和发布回退继续未完成。当前基于SDK与本地合同，不宣称最新线上协议或模型质量已经验证。
+
+## 最新接手：P2 Anthropic（2026-10-19）
+
+- Anthropic 已接入生产文本/结构化执行及 Agent 管理，和对话共用 `lib/llm/anthropic-text.ts` 的 `/messages` 工厂。新增 `sdk-text.ts` 供 Responses/Anthropic 共用消息、图片、流和实际计量读取；生产入口、Agent选择器及服务端发布校验改用 `text-protocol.ts`。沿用已安装 `@ai-sdk/anthropic@4.0.41`，本模块没有新增依赖或数据库迁移。
+- 渠道选择 **Anthropic 官方**，基础地址通常以 `/v1` 结尾。模型支持原生结构化输出时配置 JSON Schema，发送 `output_config.format`；JSON 对象模式使用 SDK 的单个 `json` 数据工具，不执行应用操作，结果仍经过本地 schema/语义校验。未声明原生结构化能力的模型不会按名称猜测切换原生格式；缺少对应上游能力会失败，不自动换协议。
+- 输入 Token 总量包含未缓存输入、缓存读取和缓存写入；输出总量含推理 Token，不重复相加。鉴权/参数/限流/服务异常、流中断、缺终态、缺用量和空结果均明确失败。截断保留真实用量结算后报告不完整。Anthropic/Responses 内部单次尝试；修复外层根据包装错误 cause 重试 Responses 的漏洞。Agent 页面按主模型协议说明是否自动切换备用模型。
+- 证据：全量259文件1359项；随后补空结果测试，Anthropic22项/Responses15项及最终定向通过；生产构建含TypeScript、修改文件lint通过。`scripts/verify-model-catalog.ts --run --anthropic` 的11项隔离API/PostgreSQL/Redis/Worker验证通过（10次本地HTTP，0外部），三provider共价、改协议/价格后旧请求及两步工作流保持冻结`/messages`/别名/售价，迁移和故障恢复通过。
+- 浏览器5项通过：渠道协议保存/刷新、统一模型绑定保留、服务端拒绝媒体能力、390px深浅主题/Escape、Agent选择/单次请求提示/保存/发布/刷新。沿用既有UI组件与验证方法；脚本先后误用协议显示名和原生select定位，已按实际组件修正，失败日志保留，不算功能验收通过。
+- 证据目录 `artifacts/model-catalog-20261016/`：`anthropic-all-tests.log`、`anthropic-final-targeted.log`、`anthropic-typecheck.log`、`anthropic-lint.log`、`anthropic-final-build.log`、`anthropic-integration.json`、`anthropic-browser.json`、`anthropic-final-browser.log` 及截图。联验里的序列化冲突和缺钱包错误为有意故障注入，后续恢复通过；HTTP合同的钱包为mock，真实账务证据另来自隔离联验。
+- 最终定向8文件100项、最终构建含TypeScript、修改文件lint和diff通过。11:07（上海）原Web3000 HTTP200（listener50732），原四队列各1个Worker且无活动/等待/延迟任务；Worker已重启加载此模块，wrapper14720，启动脚本 `.backups/catalog-runtime/anthropic-original-worker.ps1`，日志 `anthropic-original-worker.log`。原账务行数仍为1/22/24/22/4，摘要与10月16日一致，无迁移/回填/改价，目录/映射均0；见 `anthropic-original-final.json`。
+- 隔离联验和UI数据按随机ID清理，临时会话令牌移除；`anthropic-isolated-final-state.json`记录任务/工作流/目录/测试价格均0，Worker已停止。随后停止最后的隔离Web3016，保留原Web/Worker及两套数据库/Redis，释放测试运行资源；不要把清理JSON中的Web200解释为3016仍在运行。
+- [x] Anthropic 单模块生产接入与本地验收完成；配置清单已同步。
+- [ ] 下一项为 Gemini 原生生产协议及其请求/终态/缓存/多模态合同；全协议工具副作用恢复、真实供应商、P3–P5、原模型显式映射和发布/回退仍未验收。本轮官方检索未取得可引用内容，依据已安装SDK与本地HTTP合同，不宣称最新线上协议或模型质量已验证。
+
+## 最新接手：P2 Responses（2026-10-19）
+
+- 本模块已实现并完成本地验收。渠道编辑选择 **OpenAI Responses**，接口地址填写服务根路径（通常包含 `/v1`，不填写 `/responses` 后缀）；上游模型仍可绑定统一目录，与 Chat 渠道共用售价。生产文本支持文本/图片输入及结构化输出；对话支持 SDK 工具往返；不支持通过本协议配置媒体生成。
+- 新增 `lib/llm/responses-model.ts`、`responses-text.ts`、`text-protocol.ts`；固定 `@ai-sdk/openai` 为 `4.0.43`，与现有 SDK 类型兼容，无全量依赖升级。服务端显式分派协议，强制 `store=false`，Responses 无内部重试/协议降级；对话关闭 SDK 自动重试。原著解析此前遗漏冻结解析，本次补齐，其他生产入口传递协议。
+- 实际证据：14 项本地 HTTP 合同（工具往返使请求数为 15）；全量 258 文件/1335 项后新增两项测试，最终定向 8 文件/84 项通过；最终构建含 TypeScript、修改文件 lint、diff 通过。`scripts/verify-model-catalog.ts --run --responses` 的隔离 API/数据库/Redis/Worker 11 项、10 次本地请求通过，三个 provider 共价且改渠道协议后旧请求仍发送 `/responses`。浏览器 4 项、桌面/390px 深浅主题截图通过；没有外部模型调用。
+- 证据目录 `artifacts/model-catalog-20261016/`：`responses-all-tests.log`、`responses-final-targeted.log`、`responses-build.log`、`responses-lint.log`、`responses-integration.json`、`responses-browser.json` 及同名日志/三张截图。浏览器首次发现刷新后露出协议内部标识，修复后复验通过；服务启动时一次连接拒绝也保留日志，不算通过。
+- 续接时发现原 Web/Worker 与隔离服务均退出，Docker 正常，原因未确认；已隐藏重启。10:41（上海）复核原 Web3000 HTTP200（wrapper57480/listener50732）、Worker wrapper9008，四队列各1个执行器且活动/等待/延迟任务均0。原余额/冻结/交易/用量/价格仍为1/22/24/22/4行，摘要 `2bee9605263cbc3cc8c1d1b07d176857cdda23fda60a83d60daedb54af43e257` 不变；目录/映射仍0，无本轮迁移、回填或改价。证据 `responses-original-final.json`。
+- 隔离 PostgreSQL55432（PID8900）、Redis56379（PID39512）、生产 Web3016（wrapper1544/listener59564）、Worker wrapper28016 曾在清理时共同运行；四队列各1个执行器且空闲。按随机 ID 清理 UI 用户/会话/渠道/目录，任务、工作流、目录和测试价格均0，临时令牌从忽略文件移除；证据 `responses-isolated-final-state.json`。随后主机报告虚拟内存不足，最后检查进程未启动；为释放资源已停止这两个隔离 Web/Worker 进程树，保留隔离数据库与 Redis、原 Web3000 和原 Worker，改用串行检查。清理证据中的3016/Worker状态是停机前记录。上轮恢复隔离 PG 时曾短暂误用5432，已停止该隔离实例并固定55432；最终原账务摘要校验一致。
+- 启动脚本位于忽略目录 `.backups/catalog-runtime/{original,isolated}-{web,worker}.ps1`；日志为 `responses-{original,isolated}-{web,worker}.log`。隔离密钥仅保存于忽略文件，不复制到原环境。下方旧 session/PID 是历史；每次接手先检查实际端口和 Worker，尚未证明跨会话长期驻留。
+- [x] Responses 单模块代码、配置说明、隔离联验及页面验证完成。
+- [ ] 下一项仍为 P2 的全协议工具/结构化合同与 Anthropic/Gemini 生产执行器。真实供应商、P3–P5、原环境显式模型映射、分批发布和完整回退仍未验收；本地 fixture 不是实际模型产物。官方网页本轮获取失败，协议依据已安装 SDK 与合同测试，不宣称核实了最新线上文档。
+
+## P2 文本终态与服务恢复（2026-10-19，单模块完成）
+
+- [x] 原 Docker 恢复后启动 Web3000 和新版 Worker；四队列各1个执行器，启动前后无活动/待执行任务，原账务摘要不变。原 Worker 已重新加载本轮修复（session74545），Web session86811。
+- [x] 生产文本不再以有效 JSON 代替流式终态；SDK 缺少终态/未知终态明确失败，损坏事件拒绝，已输出后的内部传输重试停止。长度截断等可计量响应保留真实用量结算，但不交付为完整任务结果。
+- [x] 本地 HTTP 9 场景、定向3文件40项、全量257文件1323项、TypeScript、修改文件ESLint及隔离生产构建通过；API/数据库/新版Worker的11项回归通过，10次本地fixture调用，0外部调用。
+- [ ] P2 其余协议、工具/结构化合同、逐协议用量与实际供应商验证仍未完成；P3–P5及分批发布/回退保持未完成。边界、入口及证据见 [文本协议分模块记录](model-text-protocol-contract.md)。
+
+## 统一模型与跨渠道共价（2026-10-19，进行中）
+
+- [x] 统一目录、管理员显式绑定、价格历史版本/CAS、冻结计费与执行参数已实现；隔离 HTTP/PostgreSQL/Worker 11 项验证通过，含三供应商共价、别名、改价后冻结、零价/缺价、重复结算、恢复和幂等回填。证据：artifacts/model-catalog-20261016/integration.json，全部请求为本地 fixture，不代表外部模型验收。
+- [x] 原库仅应用增量结构迁移，未回填、合并或改价；2026-10-16 原余额、冻结、交易、用量和价格摘要不变。保留三条本地缺失的历史迁移记录，不做重置。
+- [x] 管理页面 7 项浏览器检查通过：目录新建、未保存保护、刷新、目录/价格 409、试算、三渠道展示与绑定、规格独立保存/停用、390px 深浅主题、Escape；证据 browser.json 和截图。
+- [x] 新 Worker 同时消费新旧队列，旧任务沿用旧价；两步工作流在提交后改价/改绑定仍按原别名和价格版本执行；媒体规格改价后旧任务保持原价，停用规格拒绝对应新请求。
+- [x] P0/P1 核心实现综合验证：全量 256 文件/1309 项通过；收尾定向 16 文件/77 项、TypeScript、生产构建、全仓 lint（0 错误/13 条既有 Canvas 警告）、26 项隔离迁移状态、diff 检查通过。浏览器 7 项、隔离联验 11 项（10 次本地 HTTP fixture 调用）通过。
+- [ ] P0/P1 发布验收仍待分批切换/回退演练；原 Docker、Web3000 和 Worker 已恢复，不把服务启动记成完整发布验收。配置清单和协议入口盘点见 [配置与交接说明](model-catalog-configuration.md)。
+- [ ] P2 文本终态模块已完成，其余文本协议、P3–P5 媒体合同、多 Key/可靠性与整体发布，按独立实施计划继续，未提前完成。
+
+配置顺序：管理员建立统一模型 → 配置该模型能力的默认售价和必要媒体规格 → 在各渠道显式绑定上游模型 → 选择统一模型或指定渠道。规格支持 resolution、quality、ratio、videoMode、audioMode 的精确条件及组合，服务端按键排序去重；更具体条件优先，停用的匹配规格阻断请求，同等具体且重叠的条件拒绝保存/执行。预检、任务提交、重试与实际结算共用规则；不声称适配器支持其未实现的参数。原模型回填前继续旧路径，已迁移模型不得失败后自动换用旧价格。
+
+部署约束：新快照任务进入 catalog-v1 队列，新 Worker 同时处理旧队列。启用新流量前须排空并停止旧 Worker/watchdog，防止旧 watchdog 重新派发新任务；回退 Web 时保留新 Worker 和已产生账务。新 Worker/旧数据与新数据的队列兼容联验通过，不宣称任意新旧二进制可混跑。
+
+2026-10-19 用户恢复 Docker 后，原 PostgreSQL5432/Redis6379 正常；Web3000（webpack，session86811）和新版 Worker（session59868）已恢复，登录页 HTTP200，四个队列各注册1个执行器，活动与待执行任务均0。余额/冻结/交易/用量/旧价格仍为1/22/24/22/4行，与10月16日摘要一致；26项本地迁移已应用，另保留3条历史记录。本轮无迁移或回填，目录/绑定数仍0，管理员可自行建档绑定。证据：artifacts/model-catalog-20261016/original-preflight-20261019.json、original-startup-20261019.json、original-worker-20261019.log。隔离55432/56379/3016继续独立运行，本轮未发外部模型请求。
+
 ## 首次部署管理员初始化（2026-10-16，完成）
 
 - 用户要求首次部署提供设置管理员的弹框。入口放在 `app/page.tsx` 和 `app/login/page.tsx`，共用 `components/auth/initial-admin-dialog.tsx`；仅无正式账号且无初始化完成记录时显示，不加到工作台或后台设置中反复提示。
