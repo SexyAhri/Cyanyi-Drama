@@ -5,6 +5,10 @@ const resumableProtocols = new Set([
 ]);
 
 const resumablePhases = new Set([
+  "queued",
+  "connecting",
+  "request_sent",
+  "waiting_quota",
   "submitted",
   "generating",
   "downloading",
@@ -30,7 +34,10 @@ export function mediaTaskRecoveryMode(input: {
   protocol: string;
 }): "save_output" | "resume_provider" | "submit" {
   if (input.hasProviderOutput) return "save_output";
-  return canResumeMediaProviderTask(input) ? "resume_provider" : "submit";
+  if (canResumeMediaProviderTask(input)) return "resume_provider";
+  // A known upstream task must never turn into another paid submission.
+  if (input.providerTaskId) throw new Error("MEDIA_PROVIDER_RESUME_NOT_SUPPORTED");
+  return "submit";
 }
 
 export function mediaFailureStage(input: {
@@ -52,7 +59,7 @@ export function restoreCheckpointedMediaOutput(
   const output = value.filter((item): item is MediaAsset => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return false;
     const asset = item as Record<string, unknown>;
-    return asset.kind === kind && typeof asset.id === "string" && typeof asset.url === "string";
+    return asset.kind === kind && typeof asset.id === "string" && Boolean(asset.id.trim()) && typeof asset.url === "string" && Boolean(asset.url.trim());
   });
   return output.length === value.length ? output : null;
 }

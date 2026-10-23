@@ -52,7 +52,10 @@ import { captureMediaTargetSourceRevision } from "@/lib/media/target-source-revi
 import { mediaTaskRecoveryMode, restoreCheckpointedMediaOutput } from "./media-task-recovery";
 import { createMediaPhaseDeadline } from "./media-phase-timeout";
 import { withProviderCapacity } from "./provider-capacity";
+import { billingSnapshotSchema } from "@/lib/model-catalog/contract";
+import { billingSnapshotExecution } from "@/lib/model-catalog/resolver";
 import { settleMediaTaskProviderOutput } from "@/lib/billing/service";
+import { claimMediaProviderSubmission, prepareMediaProviderExecution } from "@/lib/media/provider-execution";
 
 export async function processQueuedMediaTask(
   taskId: string,
@@ -74,7 +77,42 @@ export async function processQueuedMediaTask(
   });
   if (!channel) throw new Error("MEDIA_TASK_CHANNEL_NOT_FOUND");
   const request = await fixMediaTaskConfiguration(task, payload.request ?? {}, userId) as TaskRequest;
+  if (!localRender && request.billingSnapshot !== undefined) {
+    const frozen = billingSnapshotSchema.parse(request.billingSnapshot);
+    if (frozen.channelId !== task.channelId || frozen.upstreamModel !== task.model) throw new Error("MEDIA_BILLING_SNAPSHOT_MISMATCH");
+    channel.baseUrl = billingSnapshotExecution(frozen).baseUrl ?? channel.baseUrl;
+    channel.protocol = frozen.protocol ?? channel.protocol;
+    channel.providerKey = frozen.provider;
+  }
+  let output: MediaAsset[] | undefined = restoreCheckpointedMediaOutput(
+    (task.payload as { providerOutput?: unknown } | null)?.providerOutput,
+    task.kind as MediaTaskKind,
+  ) ?? undefined;
+  if (!output && (task.payload as { providerOutput?: unknown } | null)?.providerOutput != null) {
+    throw new Error("MEDIA_PROVIDER_OUTPUT_CHECKPOINT_INVALID");
+  }
+  const operation = typeof request.operation === "string" ? request.operation : undefined;
+  const frozenTemplate = request.billingSnapshot !== undefined
+    ? JSON.parse(billingSnapshotExecution(billingSnapshotSchema.parse(request.billingSnapshot)).capabilitiesJson ?? "{}").mediaTemplate : undefined;
+  let mediaTemplate = !output && channel.protocol === "openai-compatible" && (task.kind === "image" || task.kind === "video")
+    ? request.billingSnapshot !== undefined
+      ? frozenTemplate ? parseOpenAiCompatibleMediaTemplate(frozenTemplate) : undefined
+      : await findMediaTemplate(task.channelId!, task.model, task.kind)
+    : undefined;
+  const usesProviderExecution = !output && !localRender && operation !== "lip_sync";
+  if (usesProviderExecution && !isMediaChannelProtocol(channel.protocol)) throw new Error(`MEDIA_PROTOCOL_NOT_SUPPORTED:${channel.protocol}`);
+  const providerExecution = usesProviderExecution ? await prepareMediaProviderExecution({ userId, taskId: task.id,
+    candidate: { channelId: task.channelId!, protocol: channel.protocol as GenerateProviderMediaInput["protocol"],
+      providerKey: channel.providerKey, baseUrl: channel.baseUrl, model: task.model, mediaTemplate },
+  }) : undefined;
+  if (providerExecution) {
+    channel.protocol = providerExecution.protocol;
+    channel.providerKey = providerExecution.providerKey;
+    channel.baseUrl = providerExecution.baseUrl;
+    mediaTemplate = providerExecution.mediaTemplate;
+  }
   const deadline = createMediaPhaseDeadline(process.env, cancellationSignal);
+  try {
   deadline.setPhase((task.executionPhase ?? "connecting") as MediaTaskExecutionPhase);
   const reportPhase = async (phase: MediaTaskExecutionPhase, providerTaskId?: string) => {
     deadline.setPhase(phase);
@@ -82,22 +120,19 @@ export async function processQueuedMediaTask(
   };
   const initialPhase = (task.executionPhase ?? "queued") as MediaTaskExecutionPhase;
   await reportPhase(["queued", "waiting_quota"].includes(initialPhase) ? "connecting" : initialPhase);
-  let output: MediaAsset[] | undefined = restoreCheckpointedMediaOutput(
-    (task.payload as { providerOutput?: unknown } | null)?.providerOutput,
-    task.kind as MediaTaskKind,
-  ) ?? undefined;
-  const resolvedRequest = output ? request : await deadline.run(resolveStoredReferenceImages(request, userId));
+  const recoveryMode = mediaTaskRecoveryMode({
+    hasProviderOutput: Boolean(output), providerTaskId: task.providerTaskId,
+    executionPhase: initialPhase, protocol: channel.protocol,
+  });
+  const resolvedRequest = recoveryMode !== "submit" ? request : await deadline.run(resolveStoredReferenceImages(request, userId));
   const providerRequest = { ...resolvedRequest };
+  delete (providerRequest as Record<string, unknown>).billingSnapshot;
   delete (providerRequest as Record<string, unknown>).canvasAssetTargets;
   delete (providerRequest as Record<string, unknown>).sourceRevision;
   const outboundRequest = sanitizeMediaProviderRequest(
     providerRequest,
     task.kind === "video" ? "video" : task.kind === "audio" ? "audio" : "image",
   ).request;
-  const operation =
-    typeof (request as Record<string, unknown>).operation === "string"
-      ? (request as Record<string, unknown>).operation
-      : undefined;
   if (!output && operation === "merge_episode_audio") {
     output = await mergeEpisodeAudio(task.episodeId, task.projectId, userId, request);
   }
@@ -120,19 +155,7 @@ export async function processQueuedMediaTask(
       request,
     );
   }
-  const mediaTemplate =
-    !output &&
-    channel.protocol === "openai-compatible" &&
-    (task.kind === "image" || task.kind === "video")
-      ? await findMediaTemplate(task.channelId!, task.model, task.kind)
-      : undefined;
-  const keys = output
-    ? []
-    : (JSON.parse(decryptSecret(channel.encryptedApiKeys)) as string[]);
-  const apiKeys = [...new Set(keys.map((key) => key?.trim()).filter(Boolean))].slice(
-    0,
-    1,
-  );
+  const apiKeys = !output && providerExecution ? [providerExecution.apiKey] : [];
   if (!apiKeys.length && !output) throw new Error("MEDIA_TASK_API_KEY_MISSING");
   const mediaProtocol = isMediaChannelProtocol(channel.protocol)
     ? channel.protocol
@@ -160,12 +183,6 @@ export async function processQueuedMediaTask(
           onProviderTaskId: async (providerTaskId) => { await reportPhase("submitted", providerTaskId); },
         };
         const phase = (task.executionPhase ?? "queued") as MediaTaskExecutionPhase;
-        const recoveryMode = mediaTaskRecoveryMode({
-          hasProviderOutput: Boolean(output),
-          providerTaskId: task.providerTaskId,
-          executionPhase: phase,
-          protocol: channel.protocol,
-        });
         output = await withProviderCapacity({
           channelId: task.channelId!,
           model: task.model,
@@ -176,9 +193,15 @@ export async function processQueuedMediaTask(
           onWaiting: async () => { await reportPhase("waiting_quota"); },
         }, async (capacitySignal) => {
           if (recoveryMode === "resume_provider") {
-            await reportPhase(phase === "waiting_quota" || phase === "queued" ? "submitted" : phase);
-            return deadline.run(resumeProviderMedia({ ...mediaInput, signal: capacitySignal }, task.providerTaskId!));
+            // Capacity waits may outlive a credential revocation; recheck before querying.
+            const verified = await prepareMediaProviderExecution({ userId, taskId: task.id, candidate: {
+              channelId: task.channelId!, protocol: mediaProtocol!, providerKey: channel.providerKey,
+              baseUrl: channel.baseUrl, model: task.model, mediaTemplate,
+            } });
+            await reportPhase(["waiting_quota", "queued", "connecting", "request_sent"].includes(phase) ? "submitted" : phase);
+            return deadline.run(resumeProviderMedia({ ...mediaInput, apiKey: verified.apiKey, signal: capacitySignal }, task.providerTaskId!));
           }
+          await claimMediaProviderSubmission(userId, task.id);
           await reportPhase("connecting");
           await reportPhase("request_sent");
           return deadline.run(generateProviderMedia({ ...mediaInput, signal: capacitySignal }));
@@ -224,7 +247,7 @@ export async function processQueuedMediaTask(
   const latestTask = await prisma.mediaTask.findFirst({
     where: { id: task.id, userId, status: "running" },
   });
-  if (!latestTask || latestTask.cancelRequestedAt) { deadline.close(); return false; }
+  if (!latestTask || latestTask.cancelRequestedAt) return false;
 
   deadline.setPhase("downloading");
   await deadline.run(persistMediaTaskProviderOutput({ userId, taskId: task.id, output }));
@@ -327,6 +350,7 @@ export async function processQueuedMediaTask(
     for (const stored of storedAssets) stored.metadataJson = JSON.stringify(mediaAssetMetadata(output.find(asset => asset.id === stored.id)!));
   }
   const completedAt = new Date();
+  const completedOutput = compactMediaTaskOutput(output);
   const finalized = await prisma.$transaction(async (tx) => {
     const claimed = await tx.mediaTask.updateMany({
       where: { id: task.id, userId, status: "running", cancelRequestedAt: null },
@@ -338,7 +362,7 @@ export async function processQueuedMediaTask(
         payload: JSON.parse(
           JSON.stringify({
             request: compactMediaTaskRequest(request),
-            output: compactMediaTaskOutput(output),
+            output: completedOutput,
           }),
         ),
         error: Prisma.DbNull,
@@ -361,14 +385,16 @@ export async function processQueuedMediaTask(
     });
     return true;
   });
-  if (!finalized) { deadline.close(); return false; }
+  if (!finalized) return false;
   if (!staleFields.length) await linkGeneratedAsset(task, userId, output[0], request);
   if (!staleFields.length && task.targetType === "canvas_node" && task.kind === "image" && task.projectId) {
     for (const asset of output.slice(1))
       await linkCanvasGeneratedImage(task, userId, task.projectId, asset, request);
   }
-  deadline.close();
   return true;
+  } finally {
+    deadline.close();
+  }
 }
 
 export function isSourceMediaDownloadFailure(error: unknown) {

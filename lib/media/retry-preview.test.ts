@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
 
-const mocks = vi.hoisted(() => ({ prices: vi.fn(), balance: vi.fn(), budget: vi.fn() }));
+const mocks = vi.hoisted(() => ({ prices: vi.fn(), balance: vi.fn(), budget: vi.fn(), recoveryBlocker: vi.fn() }));
+vi.mock("./provider-execution", () => ({ mediaExecutionRetryBlocker: mocks.recoveryBlocker }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPrice: { findMany: mocks.prices }, userBalance: { findUnique: mocks.balance } } }));
 vi.mock("@/lib/billing/service", () => ({ mediaBillingUsage: vi.fn(() => ({ requests: 1, images: 2 })) }));
 vi.mock("@/lib/billing/media-budget", () => ({ getMediaBudgetSummary: mocks.budget }));
@@ -22,6 +23,14 @@ describe("media retry preview", () => {
     mocks.prices.mockResolvedValue([{ unit: "image", unitPrice: "3" }]);
     mocks.balance.mockResolvedValue({ balance: new Prisma.Decimal(20), frozenAmount: new Prisma.Decimal(2) });
     mocks.budget.mockImplementation(async () => budget(false));
+    mocks.recoveryBlocker.mockResolvedValue(null);
+  });
+
+  it("shows the same recovery blocker without suggesting another paid submission", async () => {
+    const blocker = { code: "MEDIA_RECOVERY_CREDENTIAL_REVOKED", message: "Original Key removed" };
+    mocks.recoveryBlocker.mockResolvedValue(blocker);
+    expect(await previewMediaTaskRetry(task(), "user-1")).toMatchObject({ requestCount: 0, estimatedCredits: null, blockers: [blocker] });
+    expect(mocks.prices).not.toHaveBeenCalled();
   });
 
   it("estimates one new provider request against available credits and saved budgets", async () => {
@@ -41,6 +50,11 @@ describe("media retry preview", () => {
     const result = await previewMediaTaskRetry(task(), "user-1");
     expect(result.blockers).toHaveLength(2);
     expect(result.blockers.every((item) => item.code === "budget_exceeded")).toBe(true);
+  });
+  it("counts polling as zero new generations but retains the unfinished task's billing hold", async () => {
+    const result = await previewMediaTaskRetry({ ...task({ count: 2 }), providerTaskId: "existing-upstream-task" }, "user-1");
+    expect(result).toMatchObject({ requestCount: 0, resumesProviderTask: true, reusesSavedOutput: false, estimatedCredits: "6" });
+    expect(mocks.prices).toHaveBeenCalledTimes(1);
   });
   it("blocks unpriced requests instead of silently allowing free generation", async () => {
     mocks.prices.mockResolvedValue([]);

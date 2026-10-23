@@ -31,7 +31,8 @@ export function expiredMediaQueuePhase(input: {
 }) {
   const phase = input.executionPhase === "waiting_quota" ? "waiting_quota" : input.executionPhase === "queued" ? "queued" : null;
   if (!phase) return null;
-  const since = phase === "waiting_quota" ? input.updatedAt : input.createdAt;
+  // A manual retry starts a fresh queue wait while retaining the original createdAt.
+  const since = input.updatedAt;
   return (input.now ?? new Date()).getTime() - since.getTime() >= mediaPhaseTimeoutMs(phase, input.env)
     ? phase
     : null;

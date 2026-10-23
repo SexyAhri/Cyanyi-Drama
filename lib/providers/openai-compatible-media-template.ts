@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { MediaAsset, MediaTaskExecutionPhase } from "@/lib/media/task-contract";
 import { fetchWithProviderRetry } from "@/lib/providers/http";
-import { providerErrorMessage } from "@/lib/providers/media/shared";
+import { providerErrorMessage, waitForProviderPoll } from "@/lib/providers/media/shared";
 
 export type TemplateBodyValue =
   | string
@@ -139,7 +139,7 @@ export function parseOpenAiCompatibleMediaTemplate(
   return parsed;
 }
 
-export async function executeOpenAiCompatibleMediaTemplate(input: {
+type MediaTemplateExecutionInput = {
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -150,7 +150,9 @@ export async function executeOpenAiCompatibleMediaTemplate(input: {
   onExecutionPhase?: (phase: MediaTaskExecutionPhase) => Promise<void>;
   onProviderTaskId?: (providerTaskId: string) => Promise<void>;
   sleep?: (milliseconds: number) => Promise<void>;
-}): Promise<MediaAsset[]> {
+};
+
+export async function executeOpenAiCompatibleMediaTemplate(input: MediaTemplateExecutionInput): Promise<MediaAsset[]> {
   const template = parseOpenAiCompatibleMediaTemplate(
     input.template,
     input.kind,
@@ -196,6 +198,27 @@ export async function executeOpenAiCompatibleMediaTemplate(input: {
   if (!taskId) throw new Error("OPENAI_COMPAT_TEMPLATE_TASK_ID_MISSING");
   await input.onProviderTaskId?.(taskId);
   await input.onExecutionPhase?.("submitted");
+  return pollMediaTemplate(input, template, variables, taskId);
+}
+
+/** Query the saved task using its original template; never call the create endpoint. */
+export async function resumeOpenAiCompatibleMediaTemplate(
+  input: MediaTemplateExecutionInput,
+  providerTaskId: string,
+): Promise<MediaAsset[]> {
+  const template = parseOpenAiCompatibleMediaTemplate(input.template, input.kind);
+  if (template.mode !== "async") throw new Error("OPENAI_COMPAT_TEMPLATE_RESUME_NOT_SUPPORTED");
+  if (!providerTaskId.trim()) throw new Error("OPENAI_COMPAT_TEMPLATE_TASK_ID_MISSING");
+  const variables = buildTemplateVariables({ ...input.request, model: input.model, api_key: input.apiKey });
+  return pollMediaTemplate(input, template, variables, providerTaskId);
+}
+
+async function pollMediaTemplate(
+  input: MediaTemplateExecutionInput,
+  template: OpenAiCompatibleMediaTemplate,
+  variables: TemplateVariables,
+  taskId: string,
+): Promise<MediaAsset[]> {
   variables.task_id = taskId;
   const polling = template.polling ?? {
     intervalMs: 3_000,
@@ -205,13 +228,13 @@ export async function executeOpenAiCompatibleMediaTemplate(input: {
   };
   const doneStates = normalizedSet(polling.doneStates);
   const failStates = normalizedSet(polling.failStates);
-  const sleep = input.sleep ??
-    ((milliseconds: number) =>
-      new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
+  const sleep = input.sleep ?? ((milliseconds: number) => waitForProviderPoll(milliseconds, input.signal));
   const startedAt = Date.now();
   await input.onExecutionPhase?.("generating");
   while (Date.now() - startedAt <= polling.timeoutMs) {
+    input.signal?.throwIfAborted();
     await sleep(polling.intervalMs);
+    input.signal?.throwIfAborted();
     const statusResult = await requestEndpoint({
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,

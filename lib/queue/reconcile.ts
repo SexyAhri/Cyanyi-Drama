@@ -3,7 +3,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { reconcilePendingMediaCharges } from "@/lib/billing/service";
 import { enqueueMediaJob, type MediaJob } from "./media-queue";
-import { canResumeMediaProviderTask } from "./media-task-recovery";
+import { canResumeMediaProviderTask, restoreCheckpointedMediaOutput } from "./media-task-recovery";
+import type { MediaTaskKind } from "@/lib/media/task-contract";
 import { enqueueWorkflowJob } from "./workflow-queue";
 import { expiredMediaQueuePhase, mediaPhaseTimeoutMs } from "./media-phase-timeout";
 
@@ -27,7 +28,7 @@ export async function reconcileStaleWork() {
     where: {
       status: "queued",
       OR: [
-        { executionPhase: "queued", createdAt: { lt: queueCutoff } },
+        { executionPhase: "queued", updatedAt: { lt: queueCutoff } },
         { executionPhase: "waiting_quota", updatedAt: { lt: quotaCutoff } },
       ],
     },
@@ -39,7 +40,7 @@ export async function reconcileStaleWork() {
     const now = new Date();
     const phase = expiredMediaQueuePhase({ ...task, now });
     if (!phase) continue;
-    const timeoutMs = now.getTime() - (phase === "waiting_quota" ? task.updatedAt : task.createdAt).getTime();
+    const timeoutMs = now.getTime() - task.updatedAt.getTime();
     const error = {
       code: `MEDIA_PHASE_TIMEOUT:${phase}`,
       phase,
@@ -54,7 +55,7 @@ export async function reconcileStaleWork() {
         userId: task.userId,
         status: "queued",
         executionPhase: task.executionPhase,
-        ...(phase === "waiting_quota" ? { updatedAt: { lte: quotaCutoff } } : { createdAt: { lte: queueCutoff } }),
+        updatedAt: { lte: phase === "waiting_quota" ? quotaCutoff : queueCutoff },
       },
       data: { status: "failed", executionPhase: "failed", error, completedAt: now, updatedAt: now, progressMessage: null },
     });
@@ -93,26 +94,32 @@ export async function reconcileStaleWork() {
       episodeId: true,
       channelId: true,
       batchId: true,
+      payload: true,
+      cancelRequestedAt: true,
     },
     take: 200,
   });
   let resumedMediaTasks = 0;
   for (const task of staleTasks) {
+    const savedOutput = restoreCheckpointedMediaOutput(
+      (task.payload as { providerOutput?: unknown } | null)?.providerOutput,
+      task.kind as MediaTaskKind,
+    );
     const canResumeProviderTask = canResumeMediaProviderTask(task);
-    if (canResumeProviderTask) {
+    if (!task.cancelRequestedAt && (savedOutput || canResumeProviderTask)) {
       const now = new Date();
       const queueJobId = `${task.id}-resume-${now.getTime()}`;
       const queued = await prisma.mediaTask.updateMany({
-        where: { id: task.id, status: "running", heartbeatAt: { lt: cutoff } },
+        where: { id: task.id, status: "running", cancelRequestedAt: null, heartbeatAt: { lt: cutoff } },
         data: {
           status: "queued",
-          executionPhase: "generating",
+          executionPhase: savedOutput ? "downloading" : "generating",
           error: Prisma.DbNull,
           completedAt: null,
           updatedAt: now,
           heartbeatAt: now,
           queueJobId,
-          progressMessage: "Resuming provider task",
+          progressMessage: savedOutput ? "Saving checkpointed provider output" : "Resuming provider task",
         },
       });
       if (!queued.count) continue;
@@ -122,13 +129,14 @@ export async function reconcileStaleWork() {
           type: "queued",
           status: "queued",
           progress: task.progress,
-          executionPhase: "generating",
-          message: `Resuming provider task after worker heartbeat timeout (${task.executionPhase})`,
-          payload: { resumedFromPhase: task.executionPhase, providerTaskId: task.providerTaskId },
+          executionPhase: savedOutput ? "downloading" : "generating",
+          message: `${savedOutput ? "Saving checkpointed output" : "Resuming provider task"} after worker heartbeat timeout (${task.executionPhase})`,
+          payload: { resumedFromPhase: task.executionPhase, providerTaskId: task.providerTaskId, recoveryMode: savedOutput ? "save_output" : "resume_provider" },
         },
       });
       try {
         await enqueueMediaJob({
+          ...((task.payload as { request?: { billingSnapshot?: unknown } } | null)?.request?.billingSnapshot !== undefined ? { billingSnapshotVersion: 1 as const } : {}),
           taskId: task.id,
           queueJobId,
           userId: task.userId,

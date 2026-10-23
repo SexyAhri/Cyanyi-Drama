@@ -48,6 +48,7 @@ export type MediaProviderRequest = {
   audioAssetId?: string;
   audioMode?: "full" | "ambient_only" | "none";
   productionConfiguration?: ProductionConfigurationSnapshot;
+  billingSnapshot?: unknown;
   panelId?: string;
   sourceRevision?: {
     panelId?: string;

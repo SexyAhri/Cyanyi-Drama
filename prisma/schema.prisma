@@ -505,6 +505,7 @@ model MediaTask {
   workflowStep      WorkflowStep?    @relation(fields: [workflowStepId], references: [id], onDelete: SetNull)
   assets            MediaAsset[]
   events            MediaTaskEvent[]
+  providerExecution MediaProviderExecution?
 
   @@unique([userId, idempotencyKey])
   @@index([userId, updatedAt])
@@ -515,6 +516,18 @@ model MediaTask {
   @@index([traceId, createdAt])
   @@index([workflowRunId, workflowStepId])
   @@map("media_tasks")
+}
+
+model MediaProviderExecution {
+  taskId                String    @id @map("task_id")
+  version               Int       @default(1)
+  credentialFingerprint String    @map("credential_fingerprint") @db.VarChar(64)
+  encryptedContext      String    @map("encrypted_context") @db.Text
+  submissionStartedAt   DateTime? @map("submission_started_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  task                  MediaTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("media_provider_executions")
 }
 
 model MediaTaskEvent {

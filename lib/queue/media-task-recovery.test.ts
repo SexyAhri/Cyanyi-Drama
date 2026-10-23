@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { canResumeMediaProviderTask, mediaFailureStage, mediaTaskRecoveryMode, restoreCheckpointedMediaOutput } from "./media-task-recovery";
 
 describe("media provider recovery", () => {
-  it.each(["submitted", "generating", "downloading", "saving"])(
+  it.each(["queued", "connecting", "waiting_quota", "request_sent", "submitted", "generating", "downloading", "saving"])(
     "resumes %s from a persisted async provider task id",
     executionPhase => {
       expect(canResumeMediaProviderTask({
@@ -49,5 +49,15 @@ describe("media provider recovery", () => {
   it("distinguishes generation failures from result delivery failures", () => {
     expect(mediaFailureStage({ executionPhase: "generating", hasProviderOutput: false })).toBe("generation");
     expect(mediaFailureStage({ executionPhase: "saving", hasProviderOutput: true })).toBe("result_storage");
+  });
+
+  it("refuses to turn a known task into a submission when recovery is unsupported", () => {
+    expect(() => mediaTaskRecoveryMode({ hasProviderOutput: false, providerTaskId: "known-id", executionPhase: "queued", protocol: "bailian-dashscope" }))
+      .toThrow("MEDIA_PROVIDER_RESUME_NOT_SUPPORTED");
+    expect(mediaTaskRecoveryMode({ hasProviderOutput: false, executionPhase: "queued", protocol: "openai-compatible" })).toBe("submit");
+  });
+
+  it.each([{ id: "", url: "https://cdn.test/a.png" }, { id: "asset", url: " " }])("rejects unusable checkpoints: %j", asset => {
+    expect(restoreCheckpointedMediaOutput([{ ...asset, kind: "image" }], "image")).toBeNull();
   });
 });

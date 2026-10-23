@@ -5,6 +5,8 @@ import { priceUsage } from "@/lib/billing/pricing";
 import { getMediaBudgetSummary } from "@/lib/billing/media-budget";
 import type { MediaTask } from "./task-contract";
 import { prisma } from "@/lib/server/prisma";
+import { billingRates } from "@/lib/model-catalog/resolver";
+import { mediaExecutionRetryBlocker } from "./provider-execution";
 
 export type MediaTaskRetryPreview = {
   taskId: string;
@@ -13,6 +15,8 @@ export type MediaTaskRetryPreview = {
   retryCount: number;
   requestCount: number;
   reusesSavedOutput: boolean;
+  resumesProviderTask: boolean;
+  recoveryBlocked?: boolean;
   estimatedCredits: string | null;
   reservationOnly?: boolean;
   availableCredits: string | null;
@@ -22,13 +26,19 @@ export type MediaTaskRetryPreview = {
 };
 
 export async function previewMediaTaskRetry(task: MediaTask, userId: string): Promise<MediaTaskRetryPreview> {
+  const recoveryBlocker = await mediaExecutionRetryBlocker(task, userId);
+  if (recoveryBlocker) return {
+    taskId: task.id, targetType: task.targetType ?? task.kind, targetId: task.targetId ?? task.id,
+    retryCount: task.retryCount, requestCount: 0, reusesSavedOutput: false, resumesProviderTask: Boolean(task.providerTaskId), recoveryBlocked: true,
+    estimatedCredits: null, availableCredits: null, projectBudget: null, batchBudget: null, blockers: [recoveryBlocker],
+  };
   const reusesSavedOutput = task.hasSavedProviderOutput === true
     || (Array.isArray(task.request.providerOutput) && task.request.providerOutput.length > 0);
-  const requestCount = reusesSavedOutput ? 0 : 1;
-  const prices = requestCount ? await prisma.modelPrice.findMany({
-    where: { provider: task.provider, model: task.model, capability: task.kind, active: true },
-    select: { unit: true, unitPrice: true },
-  }) : [];
+  const resumesProviderTask = !reusesSavedOutput && Boolean(task.providerTaskId);
+  const requestCount = reusesSavedOutput || resumesProviderTask ? 0 : 1;
+  // Polling an unfinished task can still require a hold after its previous hold was released.
+  const prices = !reusesSavedOutput ? await billingRates({ userId, channelId: task.channelId, provider: task.provider,
+    model: task.model, capability: task.kind, parameters: task.request, snapshot: task.request.billingSnapshot, legacy: task.request.billingSnapshot === undefined }) : [];
   const usage = mediaBillingUsage(task.request);
   const reservationOnly = !reusesSavedOutput && !usage.seconds && prices.some(price => ["second", "minute"].includes(price.unit));
   let estimated: Prisma.Decimal | null = reusesSavedOutput ? new Prisma.Decimal(0) : null;
@@ -65,6 +75,7 @@ export async function previewMediaTaskRetry(task: MediaTask, userId: string): Pr
     retryCount: task.retryCount,
     requestCount,
     reusesSavedOutput,
+    resumesProviderTask,
     estimatedCredits: estimated?.toString() ?? null,
     reservationOnly,
     availableCredits: available?.toString() ?? null,

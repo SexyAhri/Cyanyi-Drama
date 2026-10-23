@@ -14,7 +14,9 @@ const mocks = vi.hoisted(() => ({
   reserveMediaTaskCharge: vi.fn(),
   settleMediaTaskCharge: vi.fn(),
   update: vi.fn(),
+  recoveryBlocker: vi.fn(),
 }));
+vi.mock("./provider-execution", () => ({ mediaExecutionRetryBlocker: mocks.recoveryBlocker }));
 
 vi.mock("@/lib/billing/service", () => ({
   BillingError: class BillingError extends Error { status = 402; },
@@ -42,6 +44,16 @@ describe("media task actions", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.reserveMediaTaskCharge.mockResolvedValue(null);
+    mocks.recoveryBlocker.mockResolvedValue(null);
+  });
+
+  it("rejects uncertain submissions before claiming, reserving or queueing again", async () => {
+    mocks.get.mockResolvedValue(task({ status: "failed" }));
+    mocks.recoveryBlocker.mockResolvedValue({ code: "MEDIA_PROVIDER_SUBMISSION_UNKNOWN", message: "Check upstream before retry" });
+    await expect(controlMediaTask({ action: "retry", taskId: "task-1", userId: "user-1" })).rejects.toMatchObject({ status: 409, message: "Check upstream before retry" });
+    expect(mocks.claimFailedTaskForRetry).not.toHaveBeenCalled();
+    expect(mocks.reserveMediaTaskCharge).not.toHaveBeenCalled();
+    expect(mocks.enqueueMediaJob).not.toHaveBeenCalled();
   });
 
   it("rejects a task outside the expected project before changing state", async () => {

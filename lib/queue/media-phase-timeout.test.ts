@@ -14,7 +14,8 @@ describe("media phase deadlines", () => {
     const now = new Date("2026-10-14T12:00:00Z");
     const createdAt = new Date(now.getTime() - 20);
     const quotaStartedAt = new Date(now.getTime() - 20);
-    expect(expiredMediaQueuePhase({ executionPhase: "queued", createdAt, updatedAt: now, now, env: { MEDIA_PHASE_TIMEOUT_QUEUED_MS: "10" } })).toBe("queued");
+    expect(expiredMediaQueuePhase({ executionPhase: "queued", createdAt, updatedAt: createdAt, now, env: { MEDIA_PHASE_TIMEOUT_QUEUED_MS: "10" } })).toBe("queued");
+    expect(expiredMediaQueuePhase({ executionPhase: "queued", createdAt, updatedAt: now, now, env: { MEDIA_PHASE_TIMEOUT_QUEUED_MS: "10" } })).toBeNull();
     expect(expiredMediaQueuePhase({ executionPhase: "waiting_quota", createdAt: now, updatedAt: quotaStartedAt, now, env: { MEDIA_PHASE_TIMEOUT_WAITING_QUOTA_MS: "10" } })).toBe("waiting_quota");
     expect(expiredMediaQueuePhase({ executionPhase: "waiting_quota", createdAt: now, updatedAt: now, now, env: { MEDIA_PHASE_TIMEOUT_WAITING_QUOTA_MS: "10" } })).toBeNull();
   });

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { BillingError, reserveMediaTaskCharge, settleMediaTaskCharge } from "@/lib/billing/service";
 import { cancelMediaJob, enqueueMediaJob } from "@/lib/queue/media-queue";
 import { mediaTaskCancellationPolicy } from "./cancellation";
+import { mediaExecutionRetryBlocker } from "./provider-execution";
 
 import { transitionMediaTask, type MediaTask } from "./task-contract";
 import { createDatabaseMediaTaskStore } from "./task-store";
@@ -11,6 +12,7 @@ export class MediaTaskActionError extends Error {
   constructor(
     message: string,
     readonly status = 409,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -91,6 +93,8 @@ export async function controlMediaTask(input: {
 
   if (task.status !== "failed")
     throw new MediaTaskActionError("Only failed tasks can be retried.");
+  const recoveryBlocker = await mediaExecutionRetryBlocker(task, input.userId);
+  if (recoveryBlocker) throw new MediaTaskActionError(recoveryBlocker.message, 409, recoveryBlocker.code);
 
   let queued: MediaTask;
   try {
@@ -113,6 +117,7 @@ export async function controlMediaTask(input: {
       || (Array.isArray(task.request.providerOutput) && task.request.providerOutput.length > 0);
     if (!reusesSavedOutput) chargeReserved = Boolean(await reserveMediaTaskCharge(input.userId, queued));
     await enqueueMediaJob({
+      ...(queued.request.billingSnapshot !== undefined ? { billingSnapshotVersion: 1 as const } : {}),
       taskId: task.id,
       queueJobId: queued.queueJobId,
       userId: input.userId,

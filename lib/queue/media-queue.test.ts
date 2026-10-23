@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ add: vi.fn(), getJob: vi.fn(), eval: vi.fn(), get: vi.fn(), update: vi.fn(), claimFailedTaskForRetry: vi.fn() }));
+const mocks = vi.hoisted(() => ({ add: vi.fn(), getJob: vi.fn(), eval: vi.fn(), get: vi.fn(), update: vi.fn(), claimFailedTaskForRetry: vi.fn(), recoveryBlocker: vi.fn() }));
 vi.mock("bullmq", () => ({ Queue: class { add = mocks.add; getJob = mocks.getJob; } }));
 vi.mock("./connection", () => ({ getRedisConnection: () => ({ eval: mocks.eval }) }));
 vi.mock("@/lib/billing/service", () => ({
@@ -11,6 +11,7 @@ vi.mock("@/lib/billing/service", () => ({
 vi.mock("@/lib/media/task-store", () => ({
   createDatabaseMediaTaskStore: () => ({ get: mocks.get, update: mocks.update, claimFailedTaskForRetry: mocks.claimFailedTaskForRetry }),
 }));
+vi.mock("@/lib/media/provider-execution", () => ({ mediaExecutionRetryBlocker: mocks.recoveryBlocker }));
 
 import { enqueueMediaJob } from "./media-queue";
 import { controlMediaTask } from "@/lib/media/task-actions";
@@ -20,6 +21,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.getJob.mockResolvedValue(null);
   mocks.eval.mockResolvedValue([1, 101]);
+  mocks.recoveryBlocker.mockResolvedValue(null);
 });
 
 describe("media queue retry", () => {

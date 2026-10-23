@@ -52,6 +52,7 @@ export async function POST(
     return attachSessionCookie(
       Response.json(
         {
+          code: error instanceof MediaTaskActionError ? error.code : undefined,
           message:
             error instanceof Error ? error.message : "Task action failed.",
         },

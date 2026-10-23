@@ -115,6 +115,8 @@ const copy = {
     retryRequestScope: "将重试这 1 个请求，并沿用冻结的输入、模型和配置快照。",
     retrySavedOutputScope:
       "模型结果已保存到任务。重试只重新下载/保存结果，不会再次提交生成请求。",
+    retryProviderScope: "将继续查询已有上游任务，沿用原模型和价格。不会重新生成；尚未结算的结果仍需预留额度。",
+    retryBlockedScope: "此任务暂不能安全继续。请根据下方原因处理后刷新。",
     retryStepScope:
       "将重跑选中步骤及所有依赖它的后续步骤；保留其前置成功步骤。",
     retryRunScope:
@@ -174,6 +176,8 @@ const copy = {
       "Retry this one request with its frozen input, model, and configuration snapshot.",
     retrySavedOutputScope:
       "A model result is saved on this task. Retry only downloads/saves it; no new generation request is submitted.",
+    retryProviderScope: "Continue querying the existing provider task with its saved model and price. No new generation; unsettled results still require a credit hold.",
+    retryBlockedScope: "This task cannot safely continue yet. Resolve the reason below, then refresh.",
     retryStepScope:
       "Rerun this step and every dependent step; retain successful prerequisites.",
     retryRunScope:
@@ -457,6 +461,7 @@ export function OperationsPanel({
                 retryCount: 0,
                 requestCount: 0,
                 reusesSavedOutput: false,
+                resumesProviderTask: false,
                 estimatedCredits: null,
                 availableCredits: null,
                 projectBudget: null,
@@ -843,10 +848,12 @@ export function OperationsPanel({
           <AlertDialogHeader>
             <AlertDialogTitle>{text.retryTitle}</AlertDialogTitle>
             <AlertDialogDescription>
-              {retryRequest?.scope === "request"
+              {retryRequest?.preview?.recoveryBlocked ? text.retryBlockedScope : retryRequest?.scope === "request"
                 ? retryRequest.item.kind === "task" &&
                   retryRequest.preview?.reusesSavedOutput
                   ? text.retrySavedOutputScope
+                  : retryRequest.preview?.resumesProviderTask
+                    ? text.retryProviderScope
                   : text.retryRequestScope
                 : retryRequest?.scope === "run"
                   ? text.retryRunScope
@@ -881,7 +888,7 @@ export function OperationsPanel({
                         {text.retryRequests}:{" "}
                         {retryRequest.preview.requestCount}
                       </p>
-                      {retryRequest.preview.requestCount ? (
+                      {!retryRequest.preview.reusesSavedOutput && !retryRequest.preview.recoveryBlocked ? (
                         retryRequest.preview.estimatedCredits === null ? (
                           <p>{text.retryCostUnknown}</p>
                         ) : (

@@ -21,7 +21,10 @@ export const volcengineArkMediaProvider: MediaProviderAdapter = {
     return generateAudio(input);
   },
   lipSync: generateLipSync,
-  resume: resumeVideo,
+  resume(input, providerTaskId) {
+    if (input.kind !== "video") throw new Error(`MEDIA_PROVIDER_RESUME_NOT_SUPPORTED:volcengine-ark:${input.kind}`);
+    return resumeVideo(input, providerTaskId);
+  },
 };
 
 async function generateImage(input: GenerateProviderMediaInput) {

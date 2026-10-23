@@ -2,7 +2,7 @@ import type { MediaAsset } from "@/lib/media/task-contract";
 import { getOpenAICompatibleImageSizeCandidates } from "@/lib/agent/media-size";
 import { normalizeOpenAICompatibleVideoSeconds } from "@/lib/agent/media-video";
 import { fetchWithProviderRetry } from "@/lib/providers/http";
-import { executeOpenAiCompatibleMediaTemplate } from "@/lib/providers/openai-compatible-media-template";
+import { executeOpenAiCompatibleMediaTemplate, resumeOpenAiCompatibleMediaTemplate } from "@/lib/providers/openai-compatible-media-template";
 import {
   createProviderInputUrl,
   createProviderTaskInputUrl,
@@ -50,6 +50,10 @@ export const openAiCompatibleMediaProvider: MediaProviderAdapter = {
   lipSync: generateLipSync,
   resume(input, providerTaskId) {
     const agnesVideo = isAgnesVideoModel(input.model);
+    if (input.mediaTemplate && !(input.kind === "video" && agnesVideo) && (input.kind === "image" || input.kind === "video")) {
+      return resumeOpenAiCompatibleMediaTemplate({ ...input, kind: input.kind, template: input.mediaTemplate }, providerTaskId);
+    }
+    if (input.kind !== "video") throw new Error(`MEDIA_PROVIDER_RESUME_NOT_SUPPORTED:openai-compatible:${input.kind}`);
     const statusPath = trimPath(
       process.env.OPENAI_COMPATIBLE_VIDEO_STATUS_PATH || "videos/{id}",
     );
@@ -117,7 +121,7 @@ async function generateAgnesImage(
       cache: "no-store",
       signal: input.signal,
     },
-    { maxAttempts: 3 },
+    { maxAttempts: 1 },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -158,7 +162,7 @@ function requestImage(
       body: form,
       cache: "no-store",
       signal: input.signal,
-    }, { maxAttempts: 3 });
+    }, { maxAttempts: 1 });
   }
   return fetchWithProviderRetry(joinUrl(input.baseUrl, endpoint), {
     method: "POST",
@@ -172,7 +176,7 @@ function requestImage(
     }),
     cache: "no-store",
     signal: input.signal,
-  }, { maxAttempts: 3 });
+  }, { maxAttempts: 1 });
 }
 
 function normalizeImageCount(value?: number) {
