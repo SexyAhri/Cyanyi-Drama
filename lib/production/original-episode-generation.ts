@@ -22,7 +22,7 @@ import {
   StoryPackageFirstEpisodeSchema,
   type StoryPackage,
 } from "./story-package-contract";
-import { resolveStoryProductionConstraints, validateStoryProductionConstraints, type StoryProductionConstraints } from "./story-quality-contract";
+import { recurringSceneCount, resolveStoryProductionConstraints, validateStoryProductionConstraints, type StoryProductionConstraints } from "./story-quality-contract";
 import {
   renderPackageScene,
   seedPackageProduction,
@@ -84,19 +84,24 @@ export async function generateOriginalEpisode(
     );
   });
   if (!parent) throw new Error("本集没有已采用的原创策划；请先采用策划包");
-  const story = StoryPackageSchema.parse(
-    (parent.payload as Record<string, unknown>).storyPackage,
-  );
+  const payload = parent.payload as { storyPackage: unknown; setup?: { storyIdea?: string } };
+  const story = StoryPackageSchema.parse(payload.storyPackage);
   const registryConstraints = story.productionConstraints ?? {};
   const requestedEpisodeConstraints = resolveStoryProductionConstraints(input.instructions ?? "");
-  // Series asset counts describe the adopted registry, not every episode's cast or locations.
+  const recurring = recurringSceneCount(payload.setup?.storyIdea ?? "");
+  // The adopted registry and first episode do not fix the next episode's cast, sets or scene count.
   const constraints: StoryProductionConstraints = {
-    ...(registryConstraints.sceneCount !== undefined ? { sceneCount: registryConstraints.sceneCount } : {}),
+    ...(recurring !== undefined ? { sceneCount: recurring } : {}),
     ...(registryConstraints.targetDurationSeconds !== undefined ? { targetDurationSeconds: registryConstraints.targetDurationSeconds } : {}),
     ...(registryConstraints.propPolicy !== undefined ? { propPolicy: registryConstraints.propPolicy } : {}),
     ...requestedEpisodeConstraints,
   };
   const frozenConstraints = { registry: registryConstraints, episode: constraints };
+  const priorConstraints = { ...constraints };
+  if (!requestedEpisodeConstraints.sceneCount) {
+    if (registryConstraints.sceneCount) priorConstraints.sceneCount = registryConstraints.sceneCount;
+    else delete priorConstraints.sceneCount;
+  }
   const targetDurationSeconds = constraints.targetDurationSeconds
     ?? episode.project.config?.episodeTargetDurationSeconds
     ?? story.format.episodeDurationSeconds;
@@ -134,7 +139,7 @@ export async function generateOriginalEpisode(
       packageSourceHash: sourceFingerprint(story),
       outline,
       instructions: input.instructions ?? "",
-      productionConstraints: frozenConstraints,
+      productionConstraints: version === "v7" ? frozenConstraints : { registry: registryConstraints, episode: priorConstraints },
     },
     prompt: `${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-${version}`,
     promptVersion: `original-episode-${version}`,
@@ -231,7 +236,7 @@ export async function generateOriginalEpisode(
   const { key, version } = cached && saved ? saved : versions[0];
   await hooks.assertActive();
   const repair = cached || hooks.reusePreviousResults === false ? undefined : planScriptRepair(
-    await hooks.loadArtifact("original.episode.draft", key), constraints,
+    (await findArtifact("original.episode.draft"))?.data, constraints,
   );
   await hooks.reportProgress?.(repair
     ? `已保留 ${repair.total - repair.missing.length} 场，正在补写第 ${repair.missing.join("、")} 场`
@@ -309,7 +314,8 @@ export async function generateOriginalEpisode(
         }),
         validate: (value) => {
           draft = prepareEpisode(value);
-          return validateEpisode(draft);
+          const issues = validateEpisode(draft);
+          return issues.length ? issues : tracker.checkPacing(targetDurationSeconds, "episode", constraints.sceneCount);
         },
       }).catch(async error => {
         if (draft || tracker.draft) {

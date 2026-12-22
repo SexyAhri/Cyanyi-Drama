@@ -10,6 +10,8 @@ export type StructuredValidationIssue = {
   code: string;
   path: string;
   message: string;
+  /** The current result is valid. Improve it once only if a correction is available. */
+  optionalCorrection?: boolean;
 };
 
 export type FailedStructuredExecutionTrace = {
@@ -226,6 +228,7 @@ export async function generateStructuredOutput<T>(input: {
     messages.push({ role: "system", content: input.systemPrompt });
   messages.push({ role: "user", content: input.prompt });
   let correctionAttempts = 0;
+  let accepted: (ReturnType<typeof parseStructuredOutput<T>> & { outputText: string; correctionAttempts: number }) | undefined;
   while (true) {
     const outputText = await input.request(messages.slice());
     try {
@@ -235,6 +238,10 @@ export async function generateStructuredOutput<T>(input: {
         input.normalizeRaw,
       );
       const semanticIssues = input.validate?.(parsed.data) ?? [];
+      if (semanticIssues.length && semanticIssues.every(issue => issue.optionalCorrection)) {
+        if (accepted || correctionAttempts >= maxCorrectionAttempts) return { ...parsed, correctionAttempts, outputText };
+        accepted = { ...parsed, outputText, correctionAttempts };
+      }
       if (semanticIssues.length)
         throw new StructuredOutputError(
           "STRUCTURED_SEMANTIC_INVALID",
@@ -245,6 +252,10 @@ export async function generateStructuredOutput<T>(input: {
         );
       return { ...parsed, correctionAttempts, outputText };
     } catch (error) {
+      // Only recover from an invalid optional rewrite. Transport, billing and
+      // cancellation errors still propagate through the regular workflow.
+      if (accepted && correctionAttempts > accepted.correctionAttempts && error instanceof StructuredOutputError)
+        return { ...accepted, correctionAttempts };
       if (
         !(error instanceof StructuredOutputError) ||
         correctionAttempts >= maxCorrectionAttempts

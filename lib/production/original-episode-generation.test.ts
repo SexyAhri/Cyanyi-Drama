@@ -30,8 +30,8 @@ const hooks = (cached?: EpisodeOutput): SourceTaskHooks => ({
   loadArtifact: vi.fn(async (type: string) => type === "original.episode" ? cached ?? null : null),
   persistArtifact: vi.fn(async () => {}),
 });
-function setStory(story: StoryPackage) {
-  mocks.packages.mockResolvedValue([{ id: "package", version: 1, payload: { packageFormat: "cyanyi-story-package-v1", adoption: { episodeIds: [input.episodeId] }, storyPackage: story } }]);
+function setStory(story: StoryPackage, storyIdea = "") {
+  mocks.packages.mockResolvedValue([{ id: "package", version: 1, payload: { packageFormat: "cyanyi-story-package-v1", adoption: { episodeIds: [input.episodeId] }, storyPackage: story, setup: { storyIdea } } }]);
 }
 async function inspectRequest(instructions?: string, cache?: EpisodeOutput) {
   await expect(generateOriginalEpisode({ ...input, instructions }, hooks(cache))).rejects.toThrow("STOP_AT_REQUEST");
@@ -245,10 +245,21 @@ describe("original episode continuation constraints", () => {
     });
   });
 
-  it("retains exact adopted scene limits and gives the frozen duration priority over project settings", async () => {
+  it("honors the first-episode-only scene setting even when the second episode reuses one location", async () => {
+    const story = makePackage();
+    story.productionConstraints = { sceneCount: 1, locationCount: 1, targetDurationSeconds: 90 };
+    setStory(story, "第1集共1场，后续按故事发展。");
+    const request = await inspectRequest();
+    expect(request.prompt.text).toContain("按剧情自然分场");
+    expect(request.prompt.text).toContain("cutBefore");
+    expect(request.validate({ episode: { ...story.firstEpisode, scenes: story.firstEpisode.scenes.slice(0, 3) } })).toEqual([]);
+    expect(story.productionConstraints.sceneCount).toBe(1);
+  });
+
+  it("retains explicit per-episode scene limits and gives the frozen duration priority over project settings", async () => {
     const story = makePackage();
     story.productionConstraints = { sceneCount: 2, characterCount: 1, locationCount: 1, targetDurationSeconds: 30 };
-    setStory(story);
+    setStory(story, "每集恰好两场。");
     const request = await inspectRequest();
     const episode = { ...story.firstEpisode, targetDurationSeconds: 30, scenes: story.firstEpisode.scenes.slice(0, 2) };
     expect(request.validate({ episode })).toEqual([]);
@@ -259,7 +270,7 @@ describe("original episode continuation constraints", () => {
   it("applies explicit continuation instructions over adopted scene and duration constraints", async () => {
     const story = makePackage();
     story.productionConstraints = { sceneCount: 2, targetDurationSeconds: 30 };
-    setStory(story);
+    setStory(story, "每集恰好两场。");
     const request = await inspectRequest("本集恰好三场，时长45秒。");
     const episode = { ...story.firstEpisode, targetDurationSeconds: 45, scenes: story.firstEpisode.scenes.slice(0, 3) };
     expect(request.validate({ episode })).toEqual([]);

@@ -8,9 +8,11 @@ import { StoryPackageSchema, StoryPackageFirstEpisodeSchema, type StoryPackage }
 import { planStoryShots, type ShotRange } from "./story-shot-plan";
 import { projectShotRange } from "./project-shot-range";
 
-export function renderPackageScene(scene: StoryPackage["firstEpisode"]["scenes"][number]) {
+type PackageScene = StoryPackage["firstEpisode"]["scenes"][number];
+
+function renderScene(scene: PackageScene, heading: string) {
   return [
-    `场次 ${scene.sceneNumber}｜时长：${scene.durationSeconds}秒｜${scene.location}`,
+    `场次 ${scene.sceneNumber}｜时长：${scene.durationSeconds}秒｜${heading}`,
     `人物：${scene.characters.join("、")}`, `道具：${scene.props.join("、")}`,
     `画面与动作：${scene.action}`, "对白/旁白：",
     ...scene.dialogue.map(line => `${line.speaker}：${line.line}`),
@@ -18,7 +20,20 @@ export function renderPackageScene(scene: StoryPackage["firstEpisode"]["scenes"]
   ].join("\n");
 }
 
-function renderLegacyPackageScene(scene: StoryPackage["firstEpisode"]["scenes"][number]) {
+// Pass the writer's actual time through the editable script and the director
+// input. Free-form titles from older packages need not be location headings.
+export function renderPackageScene(scene: PackageScene) {
+  const heading = scene.heading.trim().replace(/\s*[·•]\s*/gu, "·");
+  const placeAndTime = heading.replace(/^(?:内景|外景|内|外|INT|EXT)·/iu, "");
+  return renderScene(scene, placeAndTime.startsWith(scene.location + "·") && !/[\r\n｜|]/u.test(heading)
+    ? heading : scene.location);
+}
+
+function renderLocationOnly(scene: PackageScene) {
+  return renderScene(scene, scene.location);
+}
+
+function renderLegacyPackageScene(scene: PackageScene) {
   return [
     `${scene.sceneNumber}. ${scene.heading}`, `时长：${scene.durationSeconds}秒`,
     `人物：${scene.characters.join("、")}`, `场景：${scene.location}`, `道具：${scene.props.join("、")}`,
@@ -79,13 +94,14 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
     include: { clips: true, storyboard: true, voiceLines: true, project: { select: { ...registrySelect, config: { select: { videoModel: true } } } } },
   });
   const activeSource = episode?.activeSourceId ? await tx.episodeSourceVersion.findUnique({ where: { id: episode.activeSourceId } }) : null;
-  const content = input.story.firstEpisode.scenes.map(renderPackageScene).join("\n\n");
-  const legacyContent = input.story.firstEpisode.scenes.map(renderLegacyPackageScene).join("\n\n");
-  const usesLegacyFormat = episode?.novelText === legacyContent;
-  if (!episode || episode.episodeNumber !== (input.episodeNumber ?? 1) || (episode.novelText !== content && !usesLegacyFormat) ||
+  if (!episode || episode.episodeNumber !== (input.episodeNumber ?? 1) ||
       !activeSource?.instructions?.startsWith(`策划包 ${input.deliverableId} `)) return false;
   // Partial or edited production work is authoritative; never graft a different source onto it.
   if (episode.clips.length || episode.storyboard || episode.voiceLines.length) return false;
+  const renderSource = [renderPackageScene, renderLocationOnly, renderLegacyPackageScene].find(
+    render => episode.novelText === input.story.firstEpisode.scenes.map(render).join("\n\n"),
+  );
+  if (!renderSource) return false;
   const active = await tx.workflowRun.count({ where: { episodeId: episode.id,
     ...(input.allowWorkflowId ? { id: { not: input.allowWorkflowId } } : {}),
     status: { in: ["queued", "running", "paused", "canceling"] } } });
@@ -100,9 +116,10 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
   for (const [clipIndex, scene] of input.story.firstEpisode.scenes.entries()) {
     const clipId = randomUUID();
     const sceneText = renderPackageScene(scene);
-    const sourceText = usesLegacyFormat ? renderLegacyPackageScene(scene) : sceneText;
+    const sourceText = renderSource(scene);
     const parsed = parseApprovedScreenplay(sceneText)[0];
-    const time = scene.heading.match(/[·•]\s*(凌晨|黎明|清晨|晨|早晨|早|上午|正午|中午|午后|下午|黄昏|傍晚|夜晚|深夜|夜|日|白天|day|night|morning|afternoon|evening)\s*$/iu)?.[1];
+    const time = parsed.time !== "未指定时间" ? parsed.time :
+      scene.heading.match(/[·•]\s*(凌晨|黎明|清晨|晨|早晨|早|上午|正午|中午|午后|下午|黄昏|傍晚|夜晚|深夜|夜|日|白天|day|night|morning|afternoon|evening)\s*$/iu)?.[1];
     const screenplay = screenplayConversionSchema.parse({ clipId, originalText: sourceText, scenes: [{
       sceneNumber: 0, heading: { intExt: /外景|\bEXT\b/i.test(scene.heading) ? "EXT" : parsed.intExt, location: scene.location, time: time ?? parsed.time },
       description: `镜头：${scene.camera}\n声音：${scene.sound}`, characters: scene.characters,

@@ -95,9 +95,9 @@ export const PROMPT_CANARY_MANIFEST = {
   "episode_split:en":
     "f04153d11057bbd8800178d4a310074e9c1a4e7ed937c9fcc9c6b9faeefbdcfb",
   "episode_adaptation:zh":
-    "55e36a2626bf16e6e06914865e897f3dddcd53e014bbb97adb221f0e671e29b6",
+    "2fd90cb48a27a2aa03a0a369fc06ae5b67ae81263e53a9b375eaf52315ffd624",
   "episode_adaptation:en":
-    "93aaced6e46fa07ee25826b68f0f8761ee38570051a3dc9ca68079a25bacb9a2",
+    "761c38f63081dd3c8c9fbfd689aac8a28801bd8759e8cb3be061241870688b67",
   "story_package_generation:zh":
     "96016471a9b025a9ae45d86e1ab265c4a44ea70782487ea1de98388d737fe25c",
   "story_package_generation:en":

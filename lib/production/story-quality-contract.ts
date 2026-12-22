@@ -105,6 +105,25 @@ function inferPropPolicy(
   return policy;
 }
 
+// Standalone 场 can count a scene, but also introduces events such as 一场比赛.
+const sceneUnit = "\\s*(?:个)?(?:连续)?场(?:次|戏|(?=$|[\\s\\p{P}]|而是|改为))";
+const sceneQuantity = "(?:恰好|共|仅(?:设|有|含|用|限)?|只(?:设|有|含|用|写)?|写|分成|分为|设为|安排|固定为|固定)?\\s*" +
+  countText + sceneUnit;
+const perEpisode = new RegExp("(?:每一?集|各集)\\s*(?:都|均)?\\s*" + sceneQuantity, "gu");
+const perEpisodeEn = /\b(?:each|every)\s+episode\s+(?:(?:has|contains|needs|uses|must have)\s+)?(?:exactly\s+)?(\d{1,3})\s+scenes?\b/giu;
+const scenesPerEpisode = /(?<!(?:[-–—~]|\bto|\bor)\s*)\b(\d{1,3})\s+scenes?\s+per\s+episode\b/giu;
+
+/** The setup form's scene count belongs to episode one. Only recurring
+ * instructions in the adopted brief can set a series-wide count. */
+export function recurringSceneCount(text: string) {
+  let result: number | undefined;
+  for (const match of [...text.matchAll(perEpisode), ...text.matchAll(perEpisodeEn), ...text.matchAll(scenesPerEpisode)].sort((a, b) => a.index - b.index)) {
+    const n = count(match[1]);
+    if (n > 0 && n <= 100 && isExactRequest(text, match.index, match.index + match[0].length)) result = n;
+  }
+  return result;
+}
+
 /** Only unambiguous exact limits are inferred. Approximate/upper-bound statements remain prose. */
 export function resolveStoryProductionConstraints(
   text: string,
@@ -114,10 +133,14 @@ export function resolveStoryProductionConstraints(
   const exact =
     "(?:仅(?:设|有|含|用|限)?|只(?:设|有|含|用)?|恰好|总共|全(?:片|剧)(?:仅|共|限|只有)?|共)\\s*";
   const patterns: Array<[keyof StoryProductionConstraints, RegExp]> = [
+    ["sceneCount", perEpisode],
+    ["sceneCount", perEpisodeEn],
+    ["sceneCount", scenesPerEpisode],
+    ["sceneCount", new RegExp("(?:本集|这一集|首集)\\s*" + sceneQuantity, "gu")],
     [
       "sceneCount",
       new RegExp(
-        `${exact}${countText}\\s*(?:个)?(?:连续)?场(?:次)?(?!景)`,
+          `${exact}${countText}${sceneUnit}`,
         "gu",
       ),
     ],

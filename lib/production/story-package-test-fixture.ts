@@ -11,6 +11,11 @@ export function phaseResponses(story: StoryPackage) {
     sceneNumber: scene.sceneNumber, heading: scene.heading, durationSeconds: scene.durationSeconds,
     location: scene.location, characters: scene.characters, props: scene.props, action: scene.action,
     dialogue: scene.dialogue, camera: scene.camera, sound: scene.sound, endState: scene.endState,
+    beats: [
+      { action: "阿青把零件举到炉火前", camera: "中景" },
+      { action: "他转动铜片，沿纹路摸到缺口", camera: "特写" },
+      { action: "阿青抬眼，把零件放回炉边", camera: "近景" },
+    ],
     continuity: scene.continuity,
   })) } };
   const designs = firstEpisode.scenes.map(({ imageReferenceSlots, imagePrompt, videoPrompt, productionDesign }) => ({ imageReferenceSlots, imagePrompt, videoPrompt, productionDesign }));

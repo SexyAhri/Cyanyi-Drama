@@ -218,7 +218,11 @@ export async function generateAndSaveStoryPackage(input: {
                 : `正在补写第 ${missing.join("、")} 场`);
             },
           }) : undefined,
-          validate: phase.validate,
+          validate: value => {
+            const issues = phase.validate?.(value) ?? [];
+            return issues.length || !tracker || !phase.script
+              ? issues : tracker.checkPacing(phase.script.targetSeconds, "firstEpisode", phase.script.sceneCount);
+          },
           maxCorrectionAttempts: 2,
           temperature: 0.65,
           timeoutMs: 270_000,

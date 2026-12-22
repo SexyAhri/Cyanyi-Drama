@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { canonicalSceneDialogue, resolveStoryProductionConstraints, validateSceneDialoguePrompt, validateSingleFramePrompt, validateStoryProductionConstraints } from "./story-quality-contract";
+import { canonicalSceneDialogue, recurringSceneCount, resolveStoryProductionConstraints, validateSceneDialoguePrompt, validateSingleFramePrompt, validateStoryProductionConstraints } from "./story-quality-contract";
 
 describe("frozen story quality contract", () => {
+  it("distinguishes first episode, recurring scene counts and reusable locations", () => {
+    for (const text of ["第一集共1场", "每集只在一个场景", "每集2个场景", "每集约两场", "每集三场左右", "每集二至三场",
+      "每集90秒，首集2场", "每集一场雨", "每集只有一场比赛", "2–3 scenes per episode", "2 to 3 scenes per episode", "2 or 3 scenes per episode"])
+      expect(recurringSceneCount(text)).toBeUndefined();
+    for (const text of ["每集两场", "每一集都分为两场", "每集只有两场戏", "各集均仅设两场", "每集固定为2场次",
+      "Each episode has exactly 2 scenes", "2 scenes per episode"])
+      expect(recurringSceneCount(text)).toBe(2);
+    expect(resolveStoryProductionConstraints("本集只有一场比赛。")).not.toHaveProperty("sceneCount");
+    expect(resolveStoryProductionConstraints("本集分为三场，只用一个场景。")).toMatchObject({ sceneCount: 3, locationCount: 1 });
+  });
   it("captures explicit Chinese and English counts without inferring shot counts", () => {
     expect(resolveStoryProductionConstraints("仅设2个连续场次，只用两名成年角色，只有一个地点，总时长60秒。分四个镜头。"))
       .toEqual({ sceneCount: 2, characterCount: 2, locationCount: 1, targetDurationSeconds: 60 });
