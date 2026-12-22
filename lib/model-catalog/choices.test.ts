@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupCatalogChoices } from "./choices";
+import { groupCatalogChoices, projectModelKey, projectPromptSettings, resolveProjectModel } from "./choices";
 
 describe("catalog choices", () => {
   it("groups explicit identities, keeping the selected channel and capability", () => {
@@ -18,5 +18,27 @@ describe("catalog choices", () => {
     ];
     expect(groupCatalogChoices(models).map(value => value.id)).toEqual(["a", "b"]);
     expect(groupCatalogChoices(models, "disabled").map(value => value.id)).toEqual(["a", "b", "disabled"]);
+  });
+});
+describe("project model preferences", () => {
+  const models = ["retail", "saving"].map(channelId => ({ channelId, id: "row-" + channelId, modelId: "film" }));
+  it("restores the selected route across settings and studio even when the upstream name is shared", () => {
+    const key = projectModelKey(models[1]);
+    expect(key).toBe("saving::film");
+    expect(resolveProjectModel(models, key)).toBe(models[1]);
+    expect(resolveProjectModel(models.map(model => ({ ...model, id: projectModelKey(model) })), key)?.channelId).toBe("saving");
+    expect(resolveProjectModel(models.slice(0, 1), key)).toBeUndefined();
+  });
+  it("reads old model names and row IDs and defaults only when no preference exists", () => {
+    expect(resolveProjectModel(models, "film")).toBe(models[0]);
+    expect(resolveProjectModel(models, "row-saving")).toBe(models[1]);
+    expect(resolveProjectModel(models, null)).toBe(models[0]);
+    expect(resolveProjectModel([], null)).toBeUndefined();
+    expect(resolveProjectModel(models, "retired")).toBeUndefined();
+  });
+  it("keeps channel identifiers out of the assistant model settings", () => {
+    const settings = { analysisModel: "saving::film::edition", audioModel: null, artStyle: "custom::ink" };
+    expect(projectPromptSettings(settings)).toEqual({ ...settings, analysisModel: "film::edition" });
+    expect(settings.analysisModel).toBe("saving::film::edition");
   });
 });

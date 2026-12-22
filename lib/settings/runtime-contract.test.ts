@@ -19,8 +19,8 @@ describe("runtime settings", () => {
       imageGenerationResolution: "1k",
       imageGenerationCount: 1,
       imageGenerationQuality: "high",
-      videoGenerationRatio: "16:9",
-      videoGenerationResolution: "1080p",
+      videoGenerationRatio: "9:16",
+      videoGenerationResolution: "720p",
       videoGenerationDuration: "10s",
     });
   });

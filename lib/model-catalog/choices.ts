@@ -8,3 +8,25 @@ export function groupCatalogChoices<T extends { id: string; catalogModelId?: str
   }
   return [...groups.values()];
 }
+
+type ProjectModel = { id: string; channelId?: string; modelId?: string };
+
+/** Studio and the settings dialog can use different row IDs for the same route. */
+export function projectModelKey(model: ProjectModel) {
+  return model.channelId && model.modelId ? `${model.channelId}::${model.modelId}` : model.id;
+}
+
+export function resolveProjectModel<T extends ProjectModel>(models: T[], key?: string | null) {
+  if (!key) return models[0];
+  // Look up the complete key before legacy row IDs and unqualified upstream names.
+  // A removed or restricted route must not switch to another channel on reload.
+  return models.find(model => projectModelKey(model) === key)
+    ?? models.find(model => model.id === key)
+    ?? models.find(model => model.modelId === key);
+}
+
+export function projectPromptSettings<T extends object>(settings: T): T {
+  return Object.fromEntries(Object.entries(settings).map(([field, value]) => [
+    field, field.endsWith("Model") && typeof value === "string" ? value.replace(/^[^:]+::/, "") : value,
+  ])) as T;
+}

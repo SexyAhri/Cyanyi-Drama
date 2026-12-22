@@ -19,7 +19,11 @@ describe("composer model resolution", () => {
       { id: "gateway", modelId, name: "海螺", protocol: "openai-compatible", type: "video" },
     ]);
     expect(options.videoModelOptions.map(item => item.videoDefinition?.id)).toEqual([modelId, undefined]);
-    const start = setComposerMode(createDefaultComposerSettings(options), "video");
+    const portrait = setComposerMode(createDefaultComposerSettings(options), "video");
+    expect(portrait).toMatchObject({ ratio: "9:16", resolution: "768p", duration: "10s", videoDuration: "10s" });
+    const start = setComposerMode(createDefaultComposerSettings(options, {
+      ...DEFAULT_RUNTIME_SETTINGS, videoGenerationRatio: "16:9", videoGenerationResolution: "1080p",
+    }), "video");
     expect(start).toMatchObject({ resolution: "1080p", duration: "6s", videoDuration: "6s", videoFormat: "mp4" });
     const short = normalizeComposerSettings({ ...start, videoResolution: "768p", videoDuration: "10s" }, options);
     expect(short).toMatchObject({ resolution: "768p", duration: "10s", videoDuration: "10s" });

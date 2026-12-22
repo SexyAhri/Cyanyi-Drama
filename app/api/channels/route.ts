@@ -6,6 +6,7 @@ import {
   AdminRequiredError,
   attachSessionCookie,
   ensureAnonymousUser,
+  getCurrentUser,
   requireAdmin,
 } from "@/lib/server/auth";
 import {
@@ -48,9 +49,13 @@ type ChannelInput = {
   modelIds?: string[];
 };
 
-export async function GET() {
-  const { user, sessionId } = await ensureAnonymousUser();
-  const isAdmin = !user.anonymous && user.role === "ADMIN";
+export async function GET(request?: Request) {
+  const useOnly = request && new URL(request.url).searchParams.get("purpose") === "use";
+  const { user, sessionId } = useOnly
+    ? { user: await getCurrentUser(), sessionId: null }
+    : await ensureAnonymousUser();
+  if (!user) return Response.json({ message: "请先登录" }, { status: 401 });
+  const isAdmin = !useOnly && !user.anonymous && user.role === "ADMIN";
   const channels = await prisma.channel.findMany({
     where: isAdmin
       ? manageableChannelWhere(user.id)
@@ -68,7 +73,7 @@ export async function GET() {
         baseUrl: isAdmin ? endpointForEditor(channel.baseUrl) : "",
         apiKeys: [],
         ...(isAdmin ? { apiKeyCount: encryptedKeyCount(channel.encryptedApiKeys) } : {}),
-        models: channel.models.filter((model) => isAdmin || model.selected).map((model) => ({
+        models: channel.models.filter((model) => isAdmin || (model.selected && model.catalogModel?.enabled !== false)).map((model) => ({
           ...normalizeStoredModel(model, channel.protocol, isAdmin),
           selected: model.selected,
           channelId: channel.id,

@@ -32,6 +32,7 @@ export const runtimeSettingsSchema = z
       "21:9",
       "4:5",
       "5:2",
+      "5:4",
     ]),
     videoGenerationResolution: z.enum(["360p", "480p", "512p", "540p", "720p", "768p", "1080p", "1440p", "2k", "4k"]),
     videoGenerationDuration: z.enum(Array.from({ length: 60 }, (_, index) => (index + 1) + "s")),
@@ -51,8 +52,8 @@ export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
   imageGenerationResolution: "1k",
   imageGenerationCount: 1,
   imageGenerationQuality: "high",
-  videoGenerationRatio: "16:9",
-  videoGenerationResolution: "1080p",
+  videoGenerationRatio: "9:16",
+  videoGenerationResolution: "720p",
   videoGenerationDuration: "10s",
 };
 

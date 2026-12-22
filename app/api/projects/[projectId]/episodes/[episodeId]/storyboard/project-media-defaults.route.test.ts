@@ -89,7 +89,7 @@ describe("project output settings across storyboard routes", () => {
   });
 
   it("falls back to user defaults per missing or unsupported project field", async () => {
-    mocks.settings.mockResolvedValue({ ...DEFAULT_RUNTIME_SETTINGS, videoGenerationRatio: "1:1" });
+    mocks.settings.mockResolvedValue({ ...DEFAULT_RUNTIME_SETTINGS, videoGenerationRatio: "1:1", videoGenerationResolution: "1080p" });
     mocks.projectConfig.mockResolvedValueOnce(null).mockResolvedValueOnce({ videoRatio: "9:16", videoResolution: "" });
     const inherited = (await (await preview(request(video), context)).json()).preview;
     expect(inherited.parameters).toMatchObject({ ratio: "1:1", resolution: "1080p(1:1)" });

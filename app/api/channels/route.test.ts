@@ -21,6 +21,7 @@ vi.mock("@/lib/server/auth", () => {
     AdminRequiredError,
     attachSessionCookie: mocks.attachSessionCookie,
     ensureAnonymousUser: mocks.ensureAnonymousUser,
+    getCurrentUser: vi.fn(async () => null),
     requireAdmin: mocks.requireAdmin,
   };
 });
@@ -41,6 +42,13 @@ import { AdminRequiredError } from "@/lib/server/auth";
 import { GET, PUT } from "./route";
 
 describe("channel administration", () => {
+  it("does not open an anonymous session for an expired model picker", async () => {
+    const response = await GET(new Request("http://localhost/api/channels?purpose=use"));
+    expect(response.status).toBe(401);
+    expect(mocks.ensureAnonymousUser).not.toHaveBeenCalled();
+    expect(mocks.channelFindMany).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();

@@ -6,6 +6,7 @@ export type ProjectConfig = {
   editModel: string | null;
   videoModel: string | null;
   audioModel: string | null;
+  lipSyncModel?: string | null;
   videoRatio: string;
   videoResolution: string;
   artStyle: string;

@@ -40,7 +40,7 @@ describe("image preview submission contract", () => {
     const preview = await previewStoryboardPanelPrompt({ ...input, kind: "image" });
     expect(preview.requestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(preview.references).toEqual([expect.objectContaining({ assetId: "adopted-a" })]);
-    expect(preview.parameters).toMatchObject({ count: 1, quality: "high", ratio: "16:9", resolution: "1k", format: "png" });
+    expect(preview.parameters).toMatchObject({ count: 1, quality: "high", ratio: "9:16", resolution: "1k", format: "png" });
     const { task } = await createStoryboardPanelImageTask({ ...input, previewRequestHash: preview.requestHash, previewConfigurationHash: preview.configurationHash });
     expect(task.request.referenceImages).toEqual(preview.references);
     expect(mocks.create).toHaveBeenCalledTimes(1);

@@ -27,12 +27,14 @@ export async function saveRuntimeSettings(settings: RuntimeSettings) {
     throw new Error(payload.message || "运行设置保存失败");
   }
 
-  window.dispatchEvent(
-    new CustomEvent<RuntimeSettings>(RUNTIME_SETTINGS_UPDATED_EVENT, {
-      detail: payload.settings,
-    }),
-  );
+  notifyRuntimeSettings(payload.settings);
   return payload.settings;
+}
+
+export function notifyRuntimeSettings(settings: RuntimeSettings) {
+  window.dispatchEvent(
+    new CustomEvent<RuntimeSettings>(RUNTIME_SETTINGS_UPDATED_EVENT, { detail: settings }),
+  );
 }
 
 async function readRuntimeSettingsResponse(response: Response) {

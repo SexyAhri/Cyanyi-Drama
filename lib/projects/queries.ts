@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 
 import { assertEpisodeHasNoDownstream } from "@/lib/episodes/adaptation";
 import { defaultProjectSettings, type ProjectCreationSettings } from "./creation";
+import { loadCreativePreferences } from "@/lib/settings/creative-store";
 import { prisma } from "@/lib/server/prisma";
 import type { EpisodeRecord, ProjectRecord } from "./types";
 
@@ -92,13 +93,17 @@ export async function createProject(
   userId: string,
   input: { name: string; description: string | null; config?: ProjectCreationSettings },
 ) {
+  const { lipSyncModel, ...defaults } = await loadCreativePreferences(userId);
   const project = await prisma.project.create({
     data: {
       id: randomUUID(),
       userId,
       name: input.name,
       description: input.description,
-      config: { create: { id: randomUUID(), ...input.config } },
+      config: { create: {
+        id: randomUUID(), ...defaults, ...input.config,
+        capabilityOverridesJson: lipSyncModel ? JSON.stringify({ lipSyncModel }) : null,
+      } },
     },
     include: projectInclude,
   });
@@ -272,6 +277,7 @@ type ProjectWithRelations = Prisma.ProjectGetPayload<{
 
 function toProject(row: ProjectWithRelations): ProjectRecord {
   const config = row.config;
+  const { lipSyncModel, ...overrides } = parseJsonObject(config?.capabilityOverridesJson);
   const latestWorkflow = row.workflowRuns[0] ?? null;
   return {
     id: row.id,
@@ -313,7 +319,8 @@ function toProject(row: ProjectWithRelations): ProjectRecord {
         config?.episodeTargetDurationSeconds ?? defaultProjectSettings.episodeTargetDurationSeconds,
       workflowMode: config?.workflowMode ?? "novel-promotion",
       globalAssetText: config?.globalAssetText ?? null,
-      capabilityOverrides: parseJsonObject(config?.capabilityOverridesJson),
+      lipSyncModel: typeof lipSyncModel === "string" ? lipSyncModel : null,
+      capabilityOverrides: overrides,
     },
   };
 }

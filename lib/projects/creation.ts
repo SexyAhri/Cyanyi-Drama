@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_EPISODE_TARGET_SECONDS, isEpisodeTargetDurationSeconds } from "@/lib/episodes/episode-duration";
-import { runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
+import { DEFAULT_RUNTIME_SETTINGS, runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
 import { isProjectArtStyleValue } from "./art-style";
 
 export const projectCreationSettings = z.object({
@@ -15,7 +15,7 @@ export type CreateProjectInput = { name: string; description?: string; config?: 
 
 export const defaultProjectSettings = {
   artStyle: "american-comic",
-  videoRatio: "9:16",
-  videoResolution: "720p",
+  videoRatio: DEFAULT_RUNTIME_SETTINGS.videoGenerationRatio,
+  videoResolution: DEFAULT_RUNTIME_SETTINGS.videoGenerationResolution,
   episodeTargetDurationSeconds: DEFAULT_EPISODE_TARGET_SECONDS,
 } satisfies Required<ProjectCreationSettings>;
