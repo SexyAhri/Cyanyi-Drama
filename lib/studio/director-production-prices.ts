@@ -74,6 +74,7 @@ export async function productionChoices(input: QuoteInput) {
     try { capabilities = JSON.parse(row.capabilitiesJson); } catch { capabilities = {}; }
     const base = { channelId: channel.id, channel: channel.name, model,
       structured: Boolean(capabilities?.supportsStructuredOutputs),
+      channelGroup: schemes[0].channelGroup,
       preferred: preferred === model || preferred === row.id ||
         preferred === projectModelKey({ id: row.id, channelId: channel.id, modelId: model }), seconds: 0 };
     if (kind === "text") {

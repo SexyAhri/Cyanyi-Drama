@@ -137,6 +137,22 @@ describe("director plan", () => {
     expect(quoteProductionRequests(rates, [{ count: 2, resolution: "2k" }], false)).toEqual({ amount: "0", free: true });
     expect(quoteProductionRequests([], [{ count: 1 }], false).amount).toBeNull();
   });
+  it("keeps the project channel when the same model has two group prices", async () => {
+    stores.episode.mockResolvedValueOnce({ novelText: "第一场 渡船", project: { config: { storyboardModel: "studio::custom" } }, clips: [], updatedAt: "v1" });
+    stores.channels.mockResolvedValueOnce(["default", "studio"].map(id => ({
+      id, name: id, protocol: "openai-compatible", models: [{ id: id + "-binding", modelId: "custom", capabilitiesJson: "{}" }],
+    })));
+    stores.bindings.mockResolvedValueOnce({ models: [
+      { ...price("default", "0.1"), bindingId: "default-binding", channelId: "default" },
+      { ...price("default", "0.2"), bindingId: "studio-binding", channelId: "studio",
+        channelGroup: { id: "pro", name: "制作", multiplier: "2" } },
+    ] });
+    const { plan } = await loadDirectorProduction(scope);
+    expect(chooseProductionTier(plan.choices, "balanced")).toMatchObject({
+      channelId: "studio", model: "custom", channelGroup: { multiplier: "2" }, preferred: true,
+    });
+    expect(chooseProductionTier(plan.choices, "economy")).toMatchObject({ channelId: "default", preferred: false });
+  });
   it("checks ownership and published context before loading channel prices", async () => {
     stores.episode.mockResolvedValueOnce(null);
     await expect(loadDirectorProduction(scope)).rejects.toMatchObject({ status: 404 });

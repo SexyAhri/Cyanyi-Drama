@@ -252,7 +252,11 @@ function ModelChoices({ plan, selected, en, disabled, onChange }: {
     group.labels.push(tiers[mode][en ? 1 : 0]);
     groups.set(row.id, group);
   }
-  const description = (row: ProductionChoice) => [row.channel, row.model, row.resolution, charge(row, en)].filter(Boolean).join(" · ");
+  const route = (row: ProductionChoice) => [
+    row.channel, row.model,
+    row.channelGroup?.id && row.channelGroup.name + " " + row.channelGroup.multiplier + "×",
+  ].filter(Boolean).join(" · ");
+  const description = (row: ProductionChoice) => [route(row), row.resolution, charge(row, en)].filter(Boolean).join(" · ");
   return <>
     <div className="grid gap-1.5">
       {Array.from(groups.values()).map(({ row, labels }) => <Button key={row.id} variant="outline" size="sm" type="button"
@@ -261,7 +265,7 @@ function ModelChoices({ plan, selected, en, disabled, onChange }: {
         onClick={() => onChange(row.id)}>
         <span className="min-w-0 [overflow-wrap:anywhere]">
           <strong className="block font-medium">{labels.join(" / ")}{row.resolution && " · " + row.resolution}</strong>
-          <span className="text-muted-foreground">{row.channel} · {row.model}</span>
+          <span className="text-muted-foreground">{route(row)}</span>
         </span>
         <span className="max-w-24 tabular-nums [overflow-wrap:anywhere]">{charge(row, en)}</span>
       </Button>)}

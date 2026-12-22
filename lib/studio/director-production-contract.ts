@@ -21,6 +21,7 @@ export type ProductionChoice = {
   id: string;
   channelId: string;
   channel: string;
+  channelGroup?: { id: string | null; name: string; multiplier: string };
   model: string;
   resolution?: string;
   structured: boolean;
