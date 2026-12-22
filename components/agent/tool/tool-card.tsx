@@ -73,11 +73,11 @@ const statusMeta: Record<
   },
   running: {
     icon: Loader2,
-    badgeClassName: "border-border bg-secondary text-secondary-foreground",
+    badgeClassName: "bg-status-running/10 text-status-running",
   },
   done: {
     icon: CheckCircle2,
-    badgeClassName: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    badgeClassName: "bg-status-success/10 text-status-success",
   },
   error: {
     icon: XCircle,

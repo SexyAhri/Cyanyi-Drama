@@ -11,6 +11,7 @@ import type { ShellCopy } from "../shell";
 
 type PromptStarterProps = {
   copy: ShellCopy;
+  mode: AgentComposerMode;
   onModeSelect: (mode: AgentComposerMode) => void;
   onPromptSelect: (prompt: string) => void;
   suggestions: string[];
@@ -18,6 +19,7 @@ type PromptStarterProps = {
 
 export function PromptStarter({
   copy,
+  mode,
   onModeSelect,
   onPromptSelect,
   suggestions,
@@ -25,18 +27,7 @@ export function PromptStarter({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-center gap-7 py-6">
-        <div className="grid max-w-2xl gap-2">
-          <p className="text-xs font-medium text-muted-foreground">
-            Cyanyi Drama
-          </p>
-          <h1 className="text-2xl font-semibold sm:text-3xl">
-            {copy.promptStarterTitle}
-          </h1>
-          <p className="text-sm leading-6 text-muted-foreground">
-            {copy.promptStarterDescription}
-          </p>
-        </div>
-
+        <h1 className="sr-only">{copy.newChat}</h1>
         <div className="grid gap-2 sm:grid-cols-3">
           <Link
             className={cn(
@@ -59,12 +50,14 @@ export function PromptStarter({
             <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
           </Link>
           <StarterAction
+            active={mode === "image"}
             description={copy.promptStarterImageDescription}
             icon={ImagePlus}
             label={copy.promptStarterImage}
             onClick={() => onModeSelect("image")}
           />
           <StarterAction
+            active={mode === "video"}
             description={copy.promptStarterVideoDescription}
             icon={Video}
             label={copy.promptStarterVideo}
@@ -97,11 +90,13 @@ export function PromptStarter({
 }
 
 function StarterAction({
+  active,
   description,
   icon: Icon,
   label,
   onClick,
 }: {
+  active: boolean;
   description: string;
   icon: typeof ImagePlus;
   label: string;
@@ -109,12 +104,16 @@ function StarterAction({
 }) {
   return (
     <Button
-      className="group h-auto min-h-20 items-center justify-start gap-3 rounded-lg p-3 text-left"
+      aria-pressed={active}
+      className={cn(
+        "group h-auto min-h-20 items-center justify-start gap-3 rounded-lg p-3 text-left",
+        active && "border-primary bg-accent text-primary hover:bg-accent",
+      )}
       onClick={onClick}
       type="button"
-      variant="outline"
+      variant={active ? "secondary" : "outline"}
     >
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
         <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1">

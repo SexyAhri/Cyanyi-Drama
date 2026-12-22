@@ -9,6 +9,8 @@ import {
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -85,41 +87,49 @@ export function ComposerSelect({
                 <DropdownMenuItem
                   className={cn(
                     "relative flex h-16 cursor-default flex-col items-center justify-center gap-1 rounded-xl border bg-background p-1 text-xs transition-colors focus:bg-accent focus:text-accent-foreground",
-                    option.id === value &&
-                      "border-primary bg-primary/10 text-primary",
+                    option.id === selected.id &&
+                      "border-primary bg-accent text-primary",
                   )}
                   key={option.id}
                   onClick={() => onValueChange(option.id)}
                 >
                   <RatioIcon ratio={option.id} />
                   <span>{option.label}</span>
-                  {option.id === value ? (
+                  {option.id === selected.id ? (
                     <Check className="absolute right-2 top-2 size-3" />
                   ) : null}
                 </DropdownMenuItem>
               ))}
             </div>
           ) : (
-            choices.map((option) => {
-              const OptionIcon = option.icon;
+            <DropdownMenuRadioGroup
+              aria-label={label}
+              onValueChange={onValueChange}
+              value={selected.id}
+            >
+              {choices.map((option) => {
+                const OptionIcon = option.icon;
 
-              return (
-                <DropdownMenuItem
-                  key={option.id}
-                  onClick={() => onValueChange(option.id)}
-                >
-                  {OptionIcon ? <OptionIcon /> : null}
-                  <span className="min-w-0 whitespace-nowrap">
-                    {option.label}
-                  </span>
-                  {option.description && showChannels ? (
-                    <span className="ml-1 truncate text-muted-foreground">
-                      {option.description}
+                return (
+                  <DropdownMenuRadioItem
+                    className="data-checked:bg-accent data-checked:text-primary"
+                    closeOnClick
+                    key={option.id}
+                    value={option.id}
+                  >
+                    {OptionIcon ? <OptionIcon /> : null}
+                    <span className="min-w-0 truncate" title={option.label}>
+                      {option.label}
                     </span>
-                  ) : null}
-                </DropdownMenuItem>
-              );
-            })
+                    {option.description && showChannels ? (
+                      <span className="ml-1 truncate text-muted-foreground">
+                        {option.description}
+                      </span>
+                    ) : null}
+                  </DropdownMenuRadioItem>
+                );
+              })}
+            </DropdownMenuRadioGroup>
           )}
           {grouped.length < options.length ? <DropdownMenuItem onClick={() => setShowChannels(current => !current)}>{showChannels ? "按模型聚合" : "指定渠道"}</DropdownMenuItem> : null}
         </DropdownMenuGroup>

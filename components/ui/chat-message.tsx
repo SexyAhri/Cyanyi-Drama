@@ -15,11 +15,11 @@ import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 import { cn } from "@/lib/utils";
 
 const chatBubbleVariants = cva(
-  "group/message relative min-w-0 max-w-full break-anywhere rounded-md px-3 py-3 text-sm leading-6 [overflow-wrap:anywhere] sm:max-w-[70%]",
+  "group/message relative min-w-0 max-w-full break-anywhere rounded-md px-3 py-3 text-sm leading-6 [overflow-wrap:anywhere] selection:bg-primary selection:text-primary-foreground sm:max-w-[70%]",
   {
     variants: {
       isUser: {
-        true: "bg-primary text-primary-foreground",
+        true: "bg-accent text-accent-foreground inset-ring inset-ring-primary/15",
         false:
           "w-full rounded-none bg-transparent px-0 py-0 text-foreground sm:max-w-[628px]",
       },

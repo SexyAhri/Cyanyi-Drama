@@ -33,7 +33,7 @@ function Code({
   return (
     <code
       className={cn(
-        "font-mono [:not(pre)>&]:break-all [:not(pre)>&]:rounded-md [:not(pre)>&]:bg-muted [:not(pre)>&]:px-1 [:not(pre)>&]:py-0.5",
+        "font-mono [:not(pre)>&]:wrap-anywhere [:not(pre)>&]:rounded-md [:not(pre)>&]:bg-muted [:not(pre)>&]:px-1 [:not(pre)>&]:py-0.5",
         className,
       )}
       {...props}

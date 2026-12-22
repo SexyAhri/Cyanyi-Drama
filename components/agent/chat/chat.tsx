@@ -453,7 +453,9 @@ export function Chat({
       recentThreads={threads.filter((thread) => !thread.archived)}
       runtimeConnection={runtime.connection}
       selectedModel={runtime.selectedModel}
-      topbarActions={shellActions}
+      topbarActions={process.env.NODE_ENV === "development"
+        ? <>{shellActions}<DebugPanel agent={agent} /></>
+        : shellActions}
       user={user}
     >
       <div className="relative min-h-0 flex-1 bg-muted/20">
@@ -467,6 +469,7 @@ export function Chat({
             {agent.messages.length === 0 ? (
               <PromptStarter
                 copy={copy}
+                mode={composerSettings.mode}
                 onModeSelect={handleComposerModeSelect}
                 onPromptSelect={(prompt) => {
                   handleComposerModeSelect("chat");
@@ -514,7 +517,6 @@ export function Chat({
           </p>
         ) : null}
 
-        <DebugPanel agent={agent} />
       </div>
     </ChatShell>
   );

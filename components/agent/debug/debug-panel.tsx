@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { useAgent } from "@/hooks/use-agent";
 
@@ -20,26 +21,35 @@ export function DebugPanel({ agent }: DebugPanelProps) {
   }
 
   return (
-    <div className="fixed bottom-4 right-4 z-50">
-      {open ? (
-        <div className="mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-lg border bg-background/95 text-xs shadow-lg backdrop-blur">
-          <div className="flex items-center justify-between gap-2 border-b p-2">
-            <div className="flex items-center gap-2">
-              <Bug className="size-4 text-muted-foreground" />
-              <span className="text-sm font-medium">Agent Debug</span>
-              <Badge variant="outline">{agent.debug.events.length}</Badge>
-            </div>
-            <Button
-              aria-label="Close debug panel"
-              onClick={() => setOpen(false)}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
-              <X />
-            </Button>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={<Button aria-label="Open debug panel" className="relative" size="icon-sm" type="button" variant="ghost" />}
+      >
+        <Bug />
+        {agent.debug.events.length ? (
+          <span className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
+            {Math.min(agent.debug.events.length, 9)}
+          </span>
+        ) : null}
+      </PopoverTrigger>
+      <PopoverContent align="end" className="max-h-[calc(100dvh-5rem)] w-[min(24rem,calc(100vw-2rem))] gap-0 overflow-y-auto p-0 text-xs">
+        <div className="flex items-center justify-between gap-2 border-b p-2">
+          <div className="flex items-center gap-2">
+            <Bug className="size-4 text-muted-foreground" />
+            <PopoverTitle className="text-sm">Agent Debug</PopoverTitle>
+            <Badge variant="outline">{agent.debug.events.length}</Badge>
           </div>
-          <div className="p-3">
+          <Button
+            aria-label="Close debug panel"
+            onClick={() => setOpen(false)}
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <X />
+          </Button>
+        </div>
+        <div className="p-3">
           <div className="grid grid-cols-2 gap-2">
             <DebugValue label="Messages" value={agent.messages.length} />
             <DebugValue label="Loading" value={String(agent.isLoading)} />
@@ -65,25 +75,8 @@ export function DebugPanel({ agent }: DebugPanelProps) {
             </ScrollArea>
           </div>
         </div>
-        </div>
-      ) : null}
-
-      <Button
-        aria-label="Open debug panel"
-        className="relative rounded-full shadow-lg"
-        onClick={() => setOpen((current) => !current)}
-        size="icon"
-        type="button"
-        variant="outline"
-      >
-        <Bug />
-        {agent.debug.events.length ? (
-          <span className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground">
-            {Math.min(agent.debug.events.length, 9)}
-          </span>
-        ) : null}
-      </Button>
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

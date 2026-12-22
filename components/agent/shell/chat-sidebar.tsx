@@ -447,7 +447,8 @@ function ThreadMenuItem({
         }
       >
           <SidebarMenuButton
-            className="max-w-full cursor-grab font-normal active:cursor-grabbing"
+            aria-current={isActive ? "true" : undefined}
+            className="max-w-full cursor-grab font-normal active:cursor-grabbing data-active:text-sidebar-primary"
             isActive={isActive}
             onClick={onSelect}
             size={size}

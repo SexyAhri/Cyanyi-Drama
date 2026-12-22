@@ -191,7 +191,7 @@ export function AgentComposer({
 
   return (
     <>
-      <form className="w-full" onSubmit={handleSubmit}>
+      <form className="w-full min-w-0" onSubmit={handleSubmit}>
         {settings.mode === "image" && showTemplates ? (
           <TemplateGallery
             isLoading={isLoadingTemplates}
@@ -226,7 +226,7 @@ export function AgentComposer({
           />
         ) : null}
 
-        <div className="w-full rounded-lg border bg-card p-2 shadow-sm">
+        <div className="w-full rounded-lg border border-input bg-card p-2 text-card-foreground shadow-sm has-[textarea:focus]:border-ring has-[textarea:focus]:inset-ring has-[textarea:focus]:inset-ring-ring/25">
           <div
             aria-label="Generation mode"
             className="mb-1 flex items-center gap-1 overflow-x-auto border-b px-1 pb-2"
@@ -240,8 +240,8 @@ export function AgentComposer({
                 <Button
                   aria-pressed={active}
                   className={cn(
-                    "h-8 shrink-0 gap-1.5 rounded-md px-2.5 text-sm",
-                    active && "bg-muted text-foreground shadow-xs",
+                    "h-8 shrink-0 gap-1.5 rounded-md px-2.5 text-sm max-[360px]:gap-1 max-[360px]:px-1.5",
+                    active && "bg-accent text-primary hover:bg-accent hover:text-primary dark:hover:bg-accent",
                   )}
                   key={mode.id}
                   onClick={() => selectMode(mode.id)}
@@ -257,9 +257,7 @@ export function AgentComposer({
 
           <div className="relative">
             <Textarea
-              className={cn(
-                "max-h-60 min-h-12 resize-none border-0 bg-transparent px-2 pb-2 pr-2 text-base shadow-none focus-visible:ring-0 md:text-sm",
-              )}
+              className="max-h-60 min-h-12 resize-none border-0 bg-transparent px-2 text-base shadow-none focus-visible:ring-0 disabled:bg-transparent md:text-sm dark:bg-transparent dark:disabled:bg-transparent"
               disabled={disabled || (isGenerating && !allowInputWhileGenerating)}
               onChange={(event) => onChange(event.target.value)}
               onKeyDown={(event) => {

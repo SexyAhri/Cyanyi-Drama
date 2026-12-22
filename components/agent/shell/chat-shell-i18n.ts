@@ -44,8 +44,6 @@ export type ShellCopy = {
   promptStarterImageDescription: string;
   promptStarterProjectDescription: string;
   promptSuggestionsLabel: string;
-  promptStarterDescription: string;
-  promptStarterTitle: string;
   promptStarterVideo: string;
   promptStarterVideoDescription: string;
   recentChats: string;
@@ -243,9 +241,6 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     promptStarterProjectDescription:
       "Manage scripts, assets, storyboards, audio, and final delivery.",
     promptSuggestionsLabel: "Ask the creative agent",
-    promptStarterDescription:
-      "Plan with the agent, generate media directly, or move into a complete production project.",
-    promptStarterTitle: "What do you want to create?",
     promptStarterVideo: "Generate a video",
     promptStarterVideoDescription:
       "Turn a shot description or visual reference into a video clip.",
@@ -453,9 +448,6 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     promptStarterProjectDescription:
       "管理剧本、资产、分镜、声音和最终交付。",
     promptSuggestionsLabel: "直接问创作助手",
-    promptStarterDescription:
-      "可以先和助手规划，也可以直接生成媒体，完整制作流程请进入项目工作台。",
-    promptStarterTitle: "今天要创作什么？",
     promptStarterVideo: "生成视频",
     promptStarterVideoDescription: "把镜头描述或视觉参考生成视频片段。",
     recentChats: "会话",
