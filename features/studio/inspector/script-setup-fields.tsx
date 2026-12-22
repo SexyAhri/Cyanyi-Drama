@@ -119,7 +119,7 @@ export function StoryFields({ page, ...editor }: EditorProps & { page: "story" |
         <span aria-hidden className="text-xs font-normal text-muted-foreground tabular-nums">{text.length}/{maxLength}</span>
       </span>
       <Textarea aria-label={title} value={text} maxLength={maxLength}
-        className="max-h-56 min-h-24 resize-y bg-background/60 px-3.5 py-2.5 text-sm leading-6 font-normal field-sizing-fixed"
+        className="studio-manuscript max-h-56 min-h-24 resize-y px-3.5 py-2.5 text-sm leading-6 font-normal field-sizing-fixed"
         placeholder={story ? en ? "Who wants what? What stands in the way?" : "主角想得到什么？谁在阻止，代价是什么？"
           : en ? "World rules, relationship boundaries, lines to keep or avoid…" : "必须保留的世界规则、人物关系、伏笔和不希望出现的情节…"}
         onChange={event => onChange(story ? { storyIdea: event.target.value } : { creativeNotes: event.target.value || undefined })} />

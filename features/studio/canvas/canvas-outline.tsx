@@ -60,7 +60,7 @@ export function CanvasOutline({
           {document.nodes.length}
         </span>
       </header>
-      <label className="mx-3 mb-3 flex items-center gap-2 rounded-lg border bg-muted/20 px-2.5">
+      <label className="mx-3 mb-3 flex items-center gap-2 rounded-lg border bg-muted/20 px-2.5 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
         <Search className="size-3.5 text-muted-foreground" />
         <input
           aria-label={t("搜索节点", "Search nodes")}
@@ -108,7 +108,7 @@ export function CanvasOutline({
                       aria-current={selected.has(node.id) ? "true" : undefined}
                       title={node.title}
                       onClick={() => onSelect(node.id)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs focus-visible:ring-2 focus-visible:ring-primary ${selected.has(node.id) ? "bg-primary/10 text-primary" : "hover:bg-muted"}`}
+                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs focus-visible:ring-2 focus-visible:ring-primary ${selected.has(node.id) ? "bg-accent text-primary" : "hover:bg-muted"}`}
                     >
                       <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">

@@ -375,7 +375,7 @@ export function SplitNovelDialog({
                       </span>
                     </span>
                     <Textarea
-                      className="h-72 min-h-52 max-h-[45dvh] resize-y overflow-y-auto field-sizing-fixed"
+                      className="studio-manuscript h-72 min-h-52 max-h-[45dvh] resize-y overflow-y-auto field-sizing-fixed"
                       disabled={isSubmitting}
                       maxLength={MAX_MANUSCRIPT_CHARS}
                       onChange={(event) => {
@@ -432,7 +432,7 @@ export function SplitNovelDialog({
                 <label className="grid gap-1.5 text-sm font-medium">
                   {copy.manuscriptSynopsis}
                   <Textarea
-                    className="min-h-28 resize-y field-sizing-fixed"
+                    className="studio-manuscript min-h-28 resize-y field-sizing-fixed"
                     disabled={isSubmitting}
                     maxLength={10_000}
                     onChange={(event) => setSynopsis(event.target.value)}
@@ -525,7 +525,7 @@ export function SplitNovelDialog({
                   <label className="grid gap-1.5 text-sm font-medium">
                     {copy.manuscriptSynopsis}
                     <Textarea
-                      className="min-h-40 resize-y field-sizing-fixed"
+                      className="studio-manuscript min-h-40 resize-y field-sizing-fixed"
                       disabled={isSubmitting}
                       onChange={(event) => setSynopsis(event.target.value)}
                       value={synopsis}
@@ -565,7 +565,7 @@ export function SplitNovelDialog({
                             <label className="grid gap-1.5 text-xs font-medium">
                               {copy.episodeExcerpt}
                               <Textarea
-                                className="min-h-24 resize-y field-sizing-fixed"
+                                className="studio-manuscript min-h-24 resize-y field-sizing-fixed"
                                 disabled={isSubmitting}
                                 maxLength={4_000}
                                 onChange={(event) =>

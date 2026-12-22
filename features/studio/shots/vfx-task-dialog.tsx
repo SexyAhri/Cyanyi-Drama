@@ -146,7 +146,7 @@ export function VfxTaskDialog({
           />
           <Textarea
             aria-label={copy.vfxSummary}
-            className="h-36 resize-y overflow-y-auto field-sizing-fixed"
+            className="studio-manuscript h-36 resize-y overflow-y-auto field-sizing-fixed"
             disabled={isSubmitting}
             maxLength={8_000}
             onChange={(event) => setPrompt(event.target.value)}

@@ -88,7 +88,7 @@ function EditChoice({ item, chosen, field, locale, long, onReplace }: Pick<Props
       </DialogTrigger>
       <DialogContent showCloseButton={false} className="gap-3 sm:max-w-md">
         <DialogTitle>{title}</DialogTitle>
-        <Textarea aria-label={title} maxLength={80} value={text} className="min-h-24 resize-y leading-6"
+        <Textarea aria-label={title} maxLength={80} value={text} className="studio-manuscript min-h-24 resize-y leading-6"
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;

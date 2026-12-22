@@ -613,7 +613,7 @@ export function ShotsWorkspace({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col @min-[58rem]:flex-row">
-          <aside className="flex min-h-0 min-w-0 shrink-0 border-b @min-[58rem]:w-[clamp(12.5rem,19%,21rem)] @min-[58rem]:flex-col @min-[58rem]:border-r @min-[58rem]:border-b-0">
+          <aside className="flex min-h-0 min-w-0 shrink-0 border-b bg-sidebar @min-[58rem]:w-[clamp(12.5rem,19%,21rem)] @min-[58rem]:flex-col @min-[58rem]:border-r @min-[58rem]:border-b-0">
             <label className="flex shrink-0 items-center gap-2 px-2 py-3 text-xs text-muted-foreground @min-[58rem]:min-h-12 @min-[58rem]:border-b @min-[58rem]:px-4">
               <Checkbox checked={allChecked} aria-label={en ? "Select all" : "全选镜头"}
                 onCheckedChange={checked => setCheckedPanelIds(checked ? panels.map(panel => panel.id) : [])} />
@@ -761,8 +761,8 @@ function PanelRow({
       className={cn(
         "relative flex w-40 shrink-0 items-center gap-2 rounded-md px-2 transition-colors @min-[58rem]:w-full",
         isSelected
-          ? "bg-muted before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
-          : "hover:bg-muted/50",
+          ? "bg-accent before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
+          : "hover:bg-accent/60",
       )}
     >
       <Checkbox
@@ -779,7 +779,7 @@ function PanelRow({
         type="button"
       >
         <span className="flex items-baseline gap-2 text-sm font-medium">
-          <span className={cn("shrink-0 text-xs tabular-nums", !isSelected && "text-muted-foreground")}>{number}</span>
+          <span className={cn("shrink-0 text-xs tabular-nums", isSelected ? "text-primary" : "text-muted-foreground")}>{number}</span>
           <span className="min-w-0 flex-1 truncate">{name}</span>
           {panel.durationSeconds ? <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">{panel.durationSeconds}s</span> : null}
         </span>

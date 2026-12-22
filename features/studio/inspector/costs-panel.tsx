@@ -138,7 +138,7 @@ function ModelMetricsDialog({ locale, metrics }: { locale: StudioLocale; metrics
       <DialogTrigger render={<Button className="shrink-0" size="sm" variant="outline" />}><BarChart3 className="size-3.5" />{text.modelStats}</DialogTrigger>
       <DialogContent className="max-h-[88vh] w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-[1100px]">
         <DialogHeader><DialogTitle>{text.modelStats}</DialogTitle><DialogDescription>{text.modelStatsDescription.replace("{days}", String(metrics?.windowDays ?? 30))}</DialogDescription></DialogHeader>
-        {metrics?.sampled ? <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">{text.sampled}</p> : null}
+        {metrics?.sampled ? <p className="rounded-md border border-status-warning/30 bg-status-warning/5 px-3 py-2 text-xs text-foreground">{text.sampled}</p> : null}
         {rows.length ? <ModelMetricsTable locale={locale} rows={rows} /> : <p className="rounded-md border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">{text.noStats}</p>}
         <p className="text-xs text-muted-foreground">{text.noSavings}</p>
         <p className="text-xs text-muted-foreground">{text.recordedCostHelp}</p>

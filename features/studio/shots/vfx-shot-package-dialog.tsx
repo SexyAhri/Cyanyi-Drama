@@ -414,7 +414,7 @@ function TextField({
     <label className={`grid gap-1.5 text-sm font-medium ${className ?? ""}`}>
       {label}
       <Textarea
-        className="h-24 resize-y overflow-y-auto field-sizing-fixed"
+        className="studio-manuscript h-24 resize-y overflow-y-auto field-sizing-fixed"
         disabled={disabled}
         maxLength={6_000}
         onChange={(event) => onChange(event.target.value)}

@@ -195,7 +195,7 @@ function Candidate({
     <figure
       className={cn(
         "overflow-hidden rounded-lg border bg-card",
-        candidate.selected && "border-foreground/40 ring-1 ring-foreground/15",
+        candidate.selected && "border-primary ring-1 ring-primary/25",
       )}
     >
       <div className="bg-muted/35">

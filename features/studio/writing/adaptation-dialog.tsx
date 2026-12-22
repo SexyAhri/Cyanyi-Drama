@@ -115,7 +115,7 @@ export function AdaptationDialog({
           <label className="grid gap-1.5 text-sm font-medium">
             {copy.adaptationInstructions}
             <Textarea
-              className="min-h-28 resize-y field-sizing-fixed"
+              className="studio-manuscript min-h-28 resize-y field-sizing-fixed"
               maxLength={4_000}
               onChange={(event) => setInstructions(event.target.value)}
               placeholder={copy.adaptationInstructionsPlaceholder}

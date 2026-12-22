@@ -154,6 +154,7 @@ export function VoicePresetDialog({
             </Field>
             <Field label={text.notes}>
               <Textarea
+                className="studio-manuscript"
                 onChange={(event) => setDescription(event.target.value)}
                 placeholder={text.notesPlaceholder}
                 value={description}

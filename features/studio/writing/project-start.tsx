@@ -255,8 +255,8 @@ export function ProjectStart({
             maxLength={4000}
             className={
               hasWriting
-                ? "h-16 min-h-14 shrink-0 resize-y overflow-y-auto px-3 py-2 leading-6 field-sizing-fixed sm:h-20"
-                : "min-h-32 flex-1 resize-none overflow-y-auto p-5 leading-8 field-sizing-fixed"
+                ? "studio-manuscript h-16 min-h-14 shrink-0 resize-y overflow-y-auto px-3 py-2 leading-6 field-sizing-fixed sm:h-20"
+                : "studio-manuscript min-h-32 flex-1 resize-none overflow-y-auto p-5 leading-8 field-sizing-fixed"
             }
             value={idea}
             onChange={(event) =>

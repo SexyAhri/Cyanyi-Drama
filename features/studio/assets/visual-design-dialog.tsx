@@ -369,7 +369,7 @@ function SpecField({
     <label className={`grid gap-1.5 text-sm font-medium ${className ?? ""}`}>
       {label}
       <Textarea
-        className={`h-36 min-h-28 resize-none field-sizing-fixed ${textareaClassName ?? ""}`}
+        className={`studio-manuscript h-36 min-h-28 resize-none field-sizing-fixed ${textareaClassName ?? ""}`}
         disabled={disabled}
         maxLength={2_000}
         onChange={(event) => onChange(event.target.value)}

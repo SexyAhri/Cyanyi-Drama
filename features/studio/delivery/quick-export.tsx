@@ -334,11 +334,12 @@ export function QuickExport({
                       key={item.id}
                       className={cn(
                         "flex min-w-0 items-center gap-2 border-b py-1",
-                        preview?.id === item.id && "bg-muted",
+                        preview?.id === item.id && "bg-accent text-primary",
                       )}
                     >
                       <button
                         type="button"
+                        aria-current={preview?.id === item.id ? "true" : undefined}
                         className="flex min-h-9 min-w-0 flex-1 items-center gap-2 truncate px-1 text-left text-xs hover:underline"
                         onClick={() => setPreviewId(item.id)}
                       >
@@ -428,7 +429,7 @@ export function QuickExport({
                 key={item.id}
                 className={cn(
                   "flex min-w-0 items-center gap-3 pl-2",
-                  clip?.id === item.id && "bg-muted",
+                  clip?.id === item.id ? "bg-accent text-primary" : "hover:bg-muted/60",
                 )}
               >
                 <Checkbox
@@ -448,7 +449,7 @@ export function QuickExport({
                   type="button"
                   aria-pressed={item.asset ? clip?.id === item.id : undefined}
                   onClick={() => item.asset ? setPreviewId(item.id) : onOpenPanel(item.panelId, item.status !== "missing")}
-                  className="flex min-h-12 min-w-0 flex-1 items-center gap-2 pr-2 text-left text-xs enabled:hover:bg-muted/60 disabled:text-muted-foreground"
+                  className="flex min-h-12 min-w-0 flex-1 items-center gap-2 pr-2 text-left text-xs disabled:text-muted-foreground"
                 >
                   <span className="w-9 shrink-0 font-mono">{item.number}</span>
                   <span

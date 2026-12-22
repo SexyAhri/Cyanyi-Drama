@@ -101,7 +101,7 @@ export function DirectorComposer({
           </>}
         </div>
       </div>
-      <div className="rounded-2xl bg-muted/55 p-1.5 ring-1 ring-border/60 transition-shadow focus-within:ring-2 focus-within:ring-primary/45">
+      <div className="rounded-2xl bg-card p-1.5 ring-1 ring-border transition-shadow focus-within:ring-2 focus-within:ring-primary/65">
         {attached && (
           <div className="space-y-1 rounded-xl bg-background/80 p-1.5 text-xs">
             <div className="flex min-w-0 items-center gap-1">

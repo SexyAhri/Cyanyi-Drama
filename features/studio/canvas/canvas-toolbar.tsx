@@ -79,6 +79,8 @@ function Tool({
     <Button
       size="icon-sm"
       variant={active ? "secondary" : "ghost"}
+      aria-pressed={active}
+      className="aria-pressed:bg-accent aria-pressed:text-primary"
       aria-label={label}
       title={label}
       disabled={disabled}
@@ -103,6 +105,8 @@ export function CanvasHeader(props: CanvasToolbarProps) {
       <Button
         size="sm"
         variant={props.libraryOpen ? "secondary" : "ghost"}
+        aria-pressed={props.libraryOpen}
+        className="aria-pressed:bg-accent aria-pressed:text-primary"
         onClick={props.onLibrary}
       >
         <Layers className="mr-1 size-4" />
@@ -126,6 +130,7 @@ export function CanvasHeader(props: CanvasToolbarProps) {
       {props.contextualAssetLinks && <span className="hidden text-xs text-muted-foreground xl:block">{t("选中节点查看资产连线", "Select a node to see asset links")}</span>}
       {props.reusableBranchCount > 0 && (
         <Button size="sm" variant={props.showReusableBranches ? "secondary" : "ghost"}
+          className="aria-pressed:bg-accent aria-pressed:text-primary"
           aria-pressed={props.showReusableBranches} disabled={props.busy} onClick={props.onToggleReusableBranches}>
           {props.showReusableBranches ? t("折叠复用分支", "Hide reused branches") : t("展开复用分支", "Show reused branches")}
           <span className="text-xs text-muted-foreground">{props.reusableBranchCount}</span>

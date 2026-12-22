@@ -187,7 +187,7 @@ export function WorkspaceTopbar({
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-1 border-b bg-background px-2 sm:px-3">
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b bg-card px-2 sm:px-3">
         <Tooltip>
           <TooltipTrigger
             render={

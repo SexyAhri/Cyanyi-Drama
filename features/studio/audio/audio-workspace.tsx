@@ -672,6 +672,7 @@ export function AudioWorkspace({
               <div role="group" aria-label={en ? "Dialogue filter" : "台词范围"} className="flex items-center gap-1">
                 {[true, false].map(only => (
                   <Button key={String(only)} size="sm" variant={shotOnly === only ? "secondary" : "ghost"}
+                    className="aria-pressed:bg-accent aria-pressed:text-primary"
                     aria-pressed={shotOnly === only}
                     onClick={() => {
                       if (only === shotOnly) return;
@@ -770,7 +771,7 @@ export function AudioWorkspace({
                         <div
                           className={cn(
                             "flex items-start gap-2 rounded-md px-2 py-1",
-                            selectedLine?.id === line.id && "bg-muted",
+                            selectedLine?.id === line.id ? "bg-accent text-primary" : "hover:bg-muted/60",
                           )}
                           key={line.id}
                         >
@@ -787,6 +788,7 @@ export function AudioWorkspace({
                             }
                           />
                           <button
+                            aria-current={selectedLine?.id === line.id ? "true" : undefined}
                             className="min-w-0 flex-1 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                             onClick={() => setSelectedLineId(line.id)}
                             type="button"
@@ -1090,7 +1092,7 @@ function VoiceLineDetails({
             </Field>
             <Field className="sm:col-span-2" label={text.content}>
               <Textarea
-                className="min-h-36"
+                className="studio-manuscript min-h-36"
                 onChange={(event) => setContent(event.target.value)}
                 value={content}
               />
@@ -1121,7 +1123,7 @@ function VoiceLineDetails({
                 </Field>
                 <Field label={text.voiceProfileDetail}>
                   <Textarea
-                    className="min-h-36"
+                    className="studio-manuscript min-h-36"
                     onChange={(event) => setVoiceProfile(event.target.value)}
                     value={voiceProfile}
                   />
@@ -1155,7 +1157,7 @@ function VoiceLineDetails({
                 </div>
                 <Field label={text.emotion}>
                   <Textarea
-                    className="min-h-36"
+                    className="studio-manuscript min-h-36"
                     onChange={(event) => setEmotion(event.target.value)}
                     value={emotion}
                   />

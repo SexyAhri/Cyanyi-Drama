@@ -86,7 +86,7 @@ export function AssetFilters({
       className="flex min-w-0 flex-wrap items-center gap-0.5 @min-[52rem]/assets:ml-4">
       {(Object.keys(groups) as AssetFilter[]).map(value => value !== "episode" || hasEpisode ? (
         <Button key={value} type="button" size="sm" variant={value === filter ? "secondary" : "ghost"}
-          className={cn("gap-1.5 px-2.5 @max-[22rem]/assets:gap-1 @max-[22rem]/assets:px-1.5", value !== filter && "text-muted-foreground")}
+          className={cn("gap-1.5 px-2.5 @max-[22rem]/assets:gap-1 @max-[22rem]/assets:px-1.5", value === filter ? "bg-accent text-primary hover:bg-accent" : "text-muted-foreground")}
           aria-pressed={value === filter} onClick={() => onFilter(value)}>
           {labels[value]}
           {(value !== "episode" || episodeLoaded) && (

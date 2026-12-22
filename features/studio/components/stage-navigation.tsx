@@ -66,7 +66,7 @@ export function StageNavigation({
               className={cn(
                 "relative flex grow items-center justify-center gap-2 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors hover:text-foreground focus-visible:outline-ring disabled:opacity-50 sm:grow-0 sm:px-6 sm:text-sm",
                 active
-                  ? "border-primary text-foreground"
+                  ? "border-primary text-primary"
                   : "border-transparent text-muted-foreground",
               )}
               onClick={() => onSelect(id)}
@@ -107,7 +107,7 @@ export function StageNavigation({
         ].map(({ label, icon: Icon, action, active }) => (
           <Button
             key={label}
-            className="max-sm:px-2"
+            className="aria-pressed:bg-accent aria-pressed:text-primary max-sm:px-2"
             variant={active ? "secondary" : "ghost"}
             size="sm"
             aria-pressed={active}

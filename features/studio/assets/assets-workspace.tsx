@@ -730,7 +730,7 @@ function DomainAssetView({
               <div
                 className={cn(
                   "flex items-center gap-2 rounded-md px-2 py-1",
-                  entity.id === selectedEntityId && "bg-muted",
+                  entity.id === selectedEntityId ? "bg-accent text-primary" : "hover:bg-muted/60",
                 )}
                 key={entity.id}
               >
@@ -886,7 +886,7 @@ function SourceAssetGrid({
           <label
             className={cn(
               "relative cursor-pointer overflow-hidden rounded-lg border bg-card",
-              selected && "border-foreground/40 ring-1 ring-foreground/15",
+              selected && "border-primary ring-1 ring-primary/25",
             )}
             key={asset.id}
           >

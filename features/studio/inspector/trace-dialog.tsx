@@ -209,9 +209,10 @@ export function TraceDialog({
                     {rows.map(({ depth, span }) => (
                       <button
                         className={cn(
-                          "flex w-full items-center gap-2 border-b px-3 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          selectedSpanId === span.spanId && "bg-muted",
+                          "flex w-full items-center gap-2 border-b px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                          selectedSpanId === span.spanId ? "bg-accent text-primary" : "hover:bg-muted/50",
                         )}
+                        aria-current={selectedSpanId === span.spanId ? "true" : undefined}
                         key={span.spanId}
                         onClick={() => setSelectedSpanId(span.spanId)}
                         style={{

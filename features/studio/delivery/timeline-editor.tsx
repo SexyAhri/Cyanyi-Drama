@@ -106,8 +106,9 @@ export function TimelineEditor({
                 className={cn(
                   "group relative flex h-12 shrink-0 cursor-grab items-center border-r border-background/80 bg-muted/70 px-2 text-left active:cursor-grabbing",
                   selectedTrack?.id === track.id &&
-                    "bg-foreground text-background ring-2 ring-inset ring-foreground",
+                    "bg-accent text-primary ring-2 ring-inset ring-primary",
                 )}
+                aria-current={selectedTrack?.id === track.id ? "true" : undefined}
                 draggable
                 key={track.id}
                 onClick={() => onSelect(track.id)}
@@ -129,7 +130,7 @@ export function TimelineEditor({
                   <span className="block font-mono text-xs font-semibold">
                     {String(index + 1).padStart(2, "0")}
                   </span>
-                  <span className="block truncate text-[10px] opacity-70">
+                  <span className="block truncate text-[10px] text-muted-foreground">
                     {track.duration.toFixed(1)}s · {track.type === "image" ? text.image : text.video}
                   </span>
                 </span>
@@ -147,8 +148,9 @@ export function TimelineEditor({
               <button
                 className={cn(
                   "flex h-9 shrink-0 items-center border-r border-background/80 bg-status-success/15 px-2 text-left text-[10px] text-status-success md:h-8",
-                  selectedTrack?.id === track.id && "ring-2 ring-inset ring-foreground",
+                  selectedTrack?.id === track.id && "ring-2 ring-inset ring-primary",
                 )}
+                aria-current={selectedTrack?.id === track.id ? "true" : undefined}
                 key={track.id}
                 onClick={() => onSelect(track.id)}
                 style={{ width: clipWidth(track.duration, pixelsPerSecond) }}
@@ -165,8 +167,9 @@ export function TimelineEditor({
               <button
                 className={cn(
                   "h-9 shrink-0 truncate border-r border-background/80 bg-status-warning/15 px-2 text-left text-[10px] md:h-8",
-                  selectedTrack?.id === track.id && "ring-2 ring-inset ring-foreground",
+                  selectedTrack?.id === track.id && "ring-2 ring-inset ring-primary",
                 )}
+                aria-current={selectedTrack?.id === track.id ? "true" : undefined}
                 key={track.id}
                 onClick={() => onSelect(track.id)}
                 style={{ width: clipWidth(track.duration, pixelsPerSecond) }}

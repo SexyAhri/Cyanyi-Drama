@@ -101,7 +101,7 @@ export function AssetEntityDialog({
           <label className="grid gap-1.5 text-sm font-medium">
             {copy.assetDescription}
             <Textarea
-              className="h-28 resize-y overflow-y-auto field-sizing-fixed"
+              className="studio-manuscript h-28 resize-y overflow-y-auto field-sizing-fixed"
               disabled={isSubmitting}
               maxLength={2_000}
               onChange={(event) => setDescription(event.target.value)}
@@ -252,7 +252,7 @@ export function GenerateAssetDialog({
           <label className="grid gap-1.5 text-sm font-medium">
             {copy.generatePrompt}
             <Textarea
-              className="h-36 resize-y overflow-y-auto field-sizing-fixed"
+              className="studio-manuscript h-36 resize-y overflow-y-auto field-sizing-fixed"
               disabled={isSubmitting}
               onChange={(event) => setPrompt(event.target.value)}
               placeholder={copy.generatePromptPlaceholder}
