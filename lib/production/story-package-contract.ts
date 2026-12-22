@@ -208,8 +208,14 @@ export const StoryPackageSchema = z.object({
           endState: text,
           continuity: SceneContinuitySchema.optional(),
           imageReferenceSlots: referenceSlots,
-          imagePrompt,
-          videoPrompt: text.min(100),
+          // Compiled scene notes can be concise. The legacy design request and
+          // asset prompts keep their own length requirements.
+          imagePrompt: text,
+          videoPrompt: text,
+          shotCues: z.object({
+            opening: text,
+            beats: z.array(z.object({ action: text, camera: text })).min(1),
+          }).optional(),
           productionDesign: PanelProductionDesignSchema.optional(),
         }),
       )
@@ -267,15 +273,27 @@ export const StoryPackageFirstEpisodeSchema = StoryPackageSchema.pick({
   firstEpisode: true,
 });
 
-// Old approved packages remain readable; newly generated scenes must include directing data.
+// Retain the exact old request schema for previously paid designs and cache keys.
 export const StoryPackageFirstEpisodeGenerationSchema = z.object({
   firstEpisode: StoryPackageSchema.shape.firstEpisode.extend({
-    scenes: z.array(StoryPackageSchema.shape.firstEpisode.shape.scenes.element.extend({
+    scenes: z.array(StoryPackageSchema.shape.firstEpisode.shape.scenes.element.omit({ shotCues: true }).extend({
+      imagePrompt,
+      videoPrompt: text.min(100),
       durationSeconds: z.number().int().positive(),
       continuity: SceneContinuitySchema,
-      productionDesign: PanelProductionDesignSchema,
+      productionDesign: PanelProductionDesignSchema.omit({ startState: true }),
     })).min(1),
   }),
 });
+
+// Only the dramatic scene supplies this state. Ignore redundant values from older responses.
+export function completeGeneratedScene(
+  scene: z.infer<typeof StoryPackageFirstEpisodeGenerationSchema>["firstEpisode"]["scenes"][number],
+) {
+  return {
+    ...scene,
+    productionDesign: { ...scene.productionDesign, startState: { ...scene.continuity.startState } },
+  };
+}
 
 export type StoryPackage = z.infer<typeof StoryPackageSchema>;

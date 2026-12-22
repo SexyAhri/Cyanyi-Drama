@@ -8,15 +8,39 @@ import {
   type AssetVisualProfileSpec,
 } from "@/lib/assets/visual-profile";
 import { StoryPackageSchema } from "./story-package-contract";
-import { renderPackageScene, seedPackageProduction } from "./story-package-production";
+import { renderPackageScene, syncAdoptedPackageProduction } from "./story-package-production";
 import { resolveStoryProductionConstraints, validateStoryProductionConstraints } from "./story-quality-contract";
 
-/** Adoption creates missing production objects; existing work remains authoritative. */
-export async function adoptStoryPackage(input: {
+type AdoptionInput = {
   userId: string;
   projectId: string;
   deliverableId: string;
-}) {
+};
+
+export async function adoptStoryPackage(input: AdoptionInput) {
+  const { adoption, reused, firstEpisodeId } = await commitStoryPackage(input);
+  if (!firstEpisodeId) return { adoption, reused, production: "unchanged" as const };
+
+  // Re-read ownership, the active source and any work created since adoption.
+  // A failed storyboard transaction can be retried from the saved script.
+  try {
+    const { synced } = await syncAdoptedPackageProduction({
+      userId: input.userId,
+      projectId: input.projectId,
+      episodeId: firstEpisodeId,
+    });
+    return { adoption, reused, production: synced ? "synced" as const : "unchanged" as const };
+  } catch (error) {
+    console.warn("Episode shot sync pending", firstEpisodeId, error instanceof Error ? error.name : "unknown");
+    return {
+      adoption, reused, production: "pending" as const,
+      warning: "首集正文和资产已保存，分镜暂未同步。重新打开第一集即可再次同步。",
+    };
+  }
+}
+
+/** Adoption creates missing production objects; existing work remains authoritative. */
+async function commitStoryPackage(input: AdoptionInput) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await prisma.$transaction(
@@ -35,7 +59,7 @@ export async function adoptStoryPackage(input: {
           if (!row) throw new Error("策划包不存在");
           const payload = row.payload as Record<string, Prisma.JsonValue>;
           if (payload.adoption)
-            return { adoption: payload.adoption, reused: true };
+            return { adoption: payload.adoption, reused: true, firstEpisodeId: undefined };
           const latest = await tx.productionDeliverable.findFirst({
             where: {
               projectId: input.projectId,
@@ -100,6 +124,7 @@ export async function adoptStoryPackage(input: {
                   },
             } satisfies AssetVisualProfile);
           const episodeIds: string[] = [];
+          let firstEpisodeId: string | undefined;
           for (const outline of story.episodeOutlines) {
             const episode = await tx.episode.upsert({
               where: {
@@ -155,7 +180,7 @@ export async function adoptStoryPackage(input: {
               !episode.storyboard &&
               !episode.editorProject &&
               Object.values(episode._count).every((count) => count === 0)
-            )
+            ) {
               await tx.episode.update({
                 where: { id: episode.id },
                 data: {
@@ -164,6 +189,8 @@ export async function adoptStoryPackage(input: {
                   activeSourceKind: "adapted",
                 },
               });
+              firstEpisodeId = episode.id;
+            }
           }
           const characterIds: string[] = [],
             locationIds: string[] = [],
@@ -272,9 +299,6 @@ export async function adoptStoryPackage(input: {
               });
             propIds.push(asset.id);
           }
-          for (const episodeId of episodeIds) {
-            await seedPackageProduction(tx, { ...input, episodeId, story });
-          }
           const adoption = {
             adoptedAt: now.toISOString(),
             episodeIds,
@@ -300,7 +324,7 @@ export async function adoptStoryPackage(input: {
               payload: { ...payload, adoption } as Prisma.InputJsonValue,
             },
           });
-          return { adoption, reused: false };
+          return { adoption, reused: false, firstEpisodeId };
         },
         {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,

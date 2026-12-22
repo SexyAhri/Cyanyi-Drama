@@ -1,11 +1,12 @@
-import { StoryPackageFirstEpisodeSchema, type StoryPackage } from "./story-package-contract";
+import type { StoryPackage } from "./story-package-contract";
+import { sceneCastWithSpeakers } from "./story-scene-references";
 
 /** Normalize presentation differences without inventing new story assets. */
-export function normalizeOriginalEpisodeOutput(value: unknown, story: StoryPackage, locale: "zh" | "en") {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const raw = value as Record<string, unknown>;
-  const parsed = StoryPackageFirstEpisodeSchema.shape.firstEpisode.safeParse(raw.episode);
-  if (!parsed.success) return value;
+export function normalizeOriginalEpisode(
+  episode: StoryPackage["firstEpisode"],
+  story: StoryPackage,
+  locale: "zh" | "en",
+) {
   const key = (name: string) => name.normalize("NFKC").trim().replace(/[\s「」『』“”"']/gu, "").toLocaleLowerCase();
   const base = (name: string) => key(name).replace(/\([^()]*\)/gu, "");
   const names = {
@@ -23,9 +24,29 @@ export function normalizeOriginalEpisodeOutput(value: unknown, story: StoryPacka
   const labels = locale === "zh"
     ? { character: "角色参考", location: "场景参考", prop: "道具参考" }
     : { character: "character reference", location: "location reference", prop: "prop reference" };
-  const episode = parsed.data;
-  episode.scenes = episode.scenes.map((scene) => {
+  const scenes = episode.scenes.map((scene) => {
+    const dialogue = scene.dialogue.map((line) => ({ ...line, speaker: canonical("character", line.speaker) }));
+    const characters = sceneCastWithSpeakers(
+      scene.characters.map((name) => canonical("character", name)), dialogue, names.character,
+    );
+    const normalized = {
+      ...scene,
+      characters,
+      location: canonical("location", scene.location),
+      props: scene.props.map((name) => canonical("prop", name)),
+      dialogue,
+      productionDesign: scene.productionDesign && {
+        ...scene.productionDesign,
+        acting: scene.productionDesign.acting.map(actor => ({ ...actor, name: canonical("character", actor.name) })),
+      },
+    };
     const slots = scene.imageReferenceSlots.map((slot) => ({ ...slot, name: canonical(slot.kind, slot.name) }));
+    // Preserve existing numeric references, including non-sequential model-supplied slots.
+    let lastNumber = slots.reduce((max, slot) => Math.max(max, slot.number), 0);
+    for (const name of characters) {
+      if (names.character.includes(name) && !slots.some(slot => slot.kind === "character" && slot.name === name))
+        slots.push({ kind: "character", name, number: ++lastNumber });
+    }
     const missing = slots.filter((slot) => {
       if (!names[slot.kind].includes(slot.name)) return false;
       const marker = locale === "zh"
@@ -37,16 +58,12 @@ export function normalizeOriginalEpisodeOutput(value: unknown, story: StoryPacka
       ? `图片 ${slot.number}（${labels[slot.kind]}：${slot.name}）`
       : `Image ${slot.number} (${labels[slot.kind]}: ${slot.name})`);
     return {
-      ...scene,
-      characters: scene.characters.map((name) => canonical("character", name)),
-      location: canonical("location", scene.location),
-      props: scene.props.map((name) => canonical("prop", name)),
-      dialogue: scene.dialogue.map((line) => ({ ...line, speaker: canonical("character", line.speaker) })),
+      ...normalized,
       imageReferenceSlots: slots,
       videoPrompt: bindings.length
         ? `${locale === "zh" ? "参考图槽位（待绑定）" : "Reference slots (awaiting binding)"}: ${bindings.join("; ")}\n${scene.videoPrompt}`
         : scene.videoPrompt,
     };
   });
-  return { ...raw, episode };
+  return { ...episode, scenes };
 }

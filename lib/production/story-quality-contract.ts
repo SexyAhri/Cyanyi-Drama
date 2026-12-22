@@ -241,8 +241,16 @@ export function canonicalSceneDialogue(scene: {
   }));
 }
 
+export function sceneDialogueBlock(dialogue: readonly { speaker: string; line: string }[], en: boolean) {
+  if (!dialogue.length) return "";
+  const lines = dialogue.map(({ speaker, line }, i) =>
+    en ? `Line ${i + 1} [${speaker}] “${line}”` : `第${i + 1}句【${speaker}】“${line}”`);
+  const heading = en ? "Spoken dialogue in performance order, no subtitles" : "按表演顺序配音，不显示字幕";
+  return [heading, ...lines].join("\n");
+}
+
 const speechDelivery =
-  /(?:轻声|低声|高声|大声|小声|缓缓|平静地|平静|轻轻|接着|继续|随后|然后|又|再|并|softly|quietly|calmly|then|again|and)\s*$/iu;
+  /(?:轻声|低声|高声|大声|小声|沙哑|缓缓|平静地|平静|轻轻|接着|继续|随后|然后|又|再|并|softly|quietly|calmly|then|again|and)\s*$/iu;
 function trimSpeechDelivery(value: string) {
   let result = value.trim(),
     previous: string;
@@ -270,17 +278,18 @@ function dialogueSpeaker(prefix: string, speakers: readonly string[]) {
   const hasSpeechVerb = speechVerb.test(attribution);
   if (!hasColon && !hasSpeechVerb) {
     const bareLabel = attribution
-      .split(/[。.!?！？;；\n，,”’"']/u)
+      .split(/[。.!?！？;；\n，,“”‘’"']/u)
       .at(-1)
       ?.trim();
     return speakers.find((speaker) => speaker === bareLabel);
   }
   attribution = trimSpeechDelivery(attribution.replace(speechVerb, ""));
+  // In “沈砚把勺递向老人，眼神不躲，说” the final clause contains only
+  // the speech verb. Keep its empty slot so the expression isn't read as a name.
   const clauses = attribution
-    .split(/[。.!?！？;；:：\n，,”’"']/u)
-    .map((value) => value.trim())
-    .filter(Boolean);
-  if (!clauses.length) return undefined;
+    .split(/[。.!?！？;；:：\n，,“”‘’"']/u)
+    .map((value) => value.trim());
+  if (!clauses.some(Boolean)) return undefined;
   for (let index = clauses.length - 1; index >= 0; index--) {
     const clause = trimSpeechDelivery(clauses[index])
       .replace(/^(?:[-*•]\s*|(?:随后|然后|接着|此时|画面中|镜头中)\s*)/u, "")

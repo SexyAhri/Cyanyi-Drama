@@ -1,4 +1,6 @@
-import { normalizeOriginalEpisodeOutput } from "./original-episode-contract";
+import { compileScriptEpisode, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
+import { planScriptRepair, trackScriptDraft } from "./script-recovery";
+import { normalizeOriginalEpisode } from "./original-episode-contract";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -15,36 +17,26 @@ import {
 } from "@/lib/episodes/long-source";
 import { serializeBudgetedContext } from "@/lib/studio/context-budget";
 import {
-  AssetVisualProfileSpecSchema,
-  parseAssetVisualProfile,
-  isAssetVisualProfileComplete as isCompleteVisualProfile,
-} from "@/lib/assets/visual-profile";
-import {
   StoryPackageSchema,
   StoryPackageFirstEpisodeGenerationSchema,
+  StoryPackageFirstEpisodeSchema,
   type StoryPackage,
 } from "./story-package-contract";
-import { PANEL_PRODUCTION_DESIGN_INSTRUCTIONS } from "./panel-production-design";
-import { validateFirstEpisode } from "./story-package-generation";
 import { resolveStoryProductionConstraints, validateStoryProductionConstraints, type StoryProductionConstraints } from "./story-quality-contract";
 import {
   renderPackageScene,
   seedPackageProduction,
 } from "./story-package-production";
 
-const EpisodeSchema = z.object({
-  episode: StoryPackageFirstEpisodeGenerationSchema.shape.firstEpisode,
-});
-
-const AssetVisualProfileSchema = z.object({
-  kind: z.enum(["character", "location", "prop"]),
-  name: z.string().trim().min(1),
-  spec: AssetVisualProfileSpecSchema,
-});
-
-const AssetVisualProfilesSchema = z.object({
-  assetVisualProfiles: z.array(AssetVisualProfileSchema),
-});
+const legacyEpisode = StoryPackageFirstEpisodeGenerationSchema.shape.firstEpisode;
+const formats = {
+  v4: z.object({ episode: legacyEpisode }),
+  v5: z.object({ episode: legacyEpisode.extend({
+    scenes: z.array(legacyEpisode.shape.scenes.element.omit({ imageReferenceSlots: true, videoPrompt: true })).min(1),
+  }) }),
+  v6: z.object({ episode: scriptEpisodeSchema }),
+};
+const EpisodeSchema = formats.v6;
 
 export async function generateOriginalEpisode(
   input: {
@@ -108,7 +100,6 @@ export async function generateOriginalEpisode(
     ?? episode.project.config?.episodeTargetDurationSeconds
     ?? story.format.episodeDurationSeconds;
   const validateConstraints = (candidate: StoryPackage["firstEpisode"]) => [
-    ...validateStoryProductionConstraints({ characters: story.characters, locations: story.locations, props: story.props }, registryConstraints),
     ...validateStoryProductionConstraints({
       characters: [...new Set(candidate.scenes.flatMap(scene => scene.characters))].map(name => ({ name })),
       locations: [...new Set(candidate.scenes.map(scene => scene.location))].map(name => ({ name })),
@@ -132,7 +123,7 @@ export async function generateOriginalEpisode(
   if (!previous?.novelText?.trim())
     throw new Error("请先完成并采用上一集正文，以便续写保持衔接");
   const previousHash = sourceFingerprint(previous.novelText);
-  const key = workflowCacheFingerprint({
+  const fingerprint = (version: keyof typeof formats) => workflowCacheFingerprint({
     source: {
       episodeId: episode.id,
       episodeNumber: episode.episodeNumber,
@@ -144,8 +135,8 @@ export async function generateOriginalEpisode(
       instructions: input.instructions ?? "",
       productionConstraints: frozenConstraints,
     },
-    prompt: `${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-v4`,
-    promptVersion: "original-episode-v4",
+    prompt: `${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-${version}`,
+    promptVersion: `original-episode-${version}`,
     channelId: input.channelId,
     model: input.model,
     agentConfiguration: currentProductionConfiguration()?.snapshot ?? null,
@@ -154,7 +145,7 @@ export async function generateOriginalEpisode(
       temperature: 0.45,
       timeoutMs: 270_000,
       stream: true,
-      schema: z.toJSONSchema(EpisodeSchema),
+      schema: z.toJSONSchema(formats[version]),
       projectSettings: {
         artStyle: episode.project.config?.artStyle,
         ratio: episode.project.config?.videoRatio,
@@ -175,11 +166,19 @@ export async function generateOriginalEpisode(
     productionConstraints: frozenConstraints,
     targetDurationSeconds,
   };
-  const completed = await hooks.loadArtifact("original.completed", key) as { sourceId?: unknown } | null;
-  if (typeof completed?.sourceId === "string") {
+  const versions = (["v6", "v5", "v4"] as const).map(version => ({ version, key: fingerprint(version) }));
+  async function findArtifact(type: string) {
+    for (const identity of versions) {
+      const data = await hooks.loadArtifact(type, identity.key);
+      if (data) return { ...identity, data };
+    }
+  }
+  const completed = await findArtifact("original.completed");
+  const sourceId = (completed?.data as { sourceId?: unknown } | undefined)?.sourceId;
+  if (completed && typeof sourceId === "string") {
     const savedSource = await prisma.episodeSourceVersion.findFirst({
       where: {
-        id: completed.sourceId,
+        id: sourceId,
         episodeId: episode.id,
         kind: "adapted",
         sourceHash: { not: "" },
@@ -198,49 +197,62 @@ export async function generateOriginalEpisode(
           targetId: episode.id,
           provider: input.channelId,
           model: input.model,
-          inputHash: key,
+          inputHash: completed.key,
           input: frozenInput,
           cacheVersion: "workflow-cache-v2",
-          promptVersion: "original-episode-v4",
-          promptVersionHash: sourceFingerprint(`${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-v4`),
+          promptVersion: `original-episode-${completed.version}`,
+          promptVersionHash: sourceFingerprint(`${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-${completed.version}`),
         },
-        artifactRefs: [`original.completed:${key}`, `episode.source_version:${savedSource.id}`],
+        artifactRefs: [`original.completed:${completed.key}`, `episode.source_version:${savedSource.id}`],
         reuseReason: "cache_fingerprint_match",
       });
-      return completed;
+      return completed.data;
     }
   }
-  const cachedCandidate = EpisodeSchema.safeParse(
-    normalizeOriginalEpisodeOutput(await hooks.loadArtifact("original.episode", key), story, input.locale),
-  );
-  const cached =
-    cachedCandidate.success &&
-    validateConstraints(cachedCandidate.data.episode).length === 0 &&
-    validateFirstEpisode(cachedCandidate.data.episode, input.locale, story, targetDurationSeconds)
-      .length === 0 &&
-    cachedCandidate.data.episode.scenes.every(
-      (scene) =>
-        scene.characters.every((name) =>
-          story.characters.some((item) => item.name === name),
-        ) &&
-        story.locations.some((item) => item.name === scene.location) &&
-        scene.props.every((name) =>
-          story.props.some((item) => item.name === name),
-        ),
-    )
-      ? cachedCandidate
-      : null;
+  const prepareEpisode = ({ episode: script }: z.infer<typeof EpisodeSchema>) =>
+    compileScriptEpisode(scriptEpisodeSchema.parse(script), {
+      assets: story,
+      constraints,
+      targetSeconds: targetDurationSeconds,
+      locale: input.locale,
+      style: episode.project.config?.artStyle || story.format.artStyle,
+      ratio: episode.project.config?.videoRatio || story.format.aspectRatio,
+    });
+  const validateEpisode = (candidate: StoryPackage["firstEpisode"]) =>
+    validateConstraints(candidate).map(issue => ({ ...issue, path: issue.path.replace(/^firstEpisode/, "episode") }));
+  const saved = hooks.reusePreviousResults === false ? undefined : await findArtifact("original.episode");
+  const parsed = StoryPackageFirstEpisodeSchema.shape.firstEpisode.safeParse((saved?.data as { episode?: unknown })?.episode);
+  const restored = parsed.success && saved?.version !== "v6"
+    ? normalizeOriginalEpisode(parsed.data, story, input.locale)
+    : parsed.data;
+  const cached = restored && restored.targetDurationSeconds === targetDurationSeconds &&
+    !validateEpisode(restored).length ? restored : null;
+  const { key, version } = cached && saved ? saved : versions[0];
   await hooks.assertActive();
-  await hooks.reportProgress?.(
-    `正在依据第 ${episode.episodeNumber} 集大纲续写正文与制作设计，并检查本集出场资产的视觉规范`,
+  const repair = cached || hooks.reusePreviousResults === false ? undefined : planScriptRepair(
+    await hooks.loadArtifact("original.episode.draft", key), constraints,
   );
-  const provider = await resolveEpisodeTextProvider(input);
+  await hooks.reportProgress?.(repair
+    ? `已保留 ${repair.total - repair.missing.length} 场，正在补写第 ${repair.missing.join("、")} 场`
+    : `正在依据第 ${episode.episodeNumber} 集大纲续写正文`);
+  let draft: StoryPackage["firstEpisode"] | undefined;
+  const tracker = trackScriptDraft(repair, outline.title);
   const result = cached
-    ? { data: cached.data }
+    ? null
     : await requestOpenAiStructured({
-        ...provider,
+        ...await resolveEpisodeTextProvider(input),
         schema: EpisodeSchema,
-        normalizeRaw: (value) => normalizeOriginalEpisodeOutput(value, story, input.locale),
+        normalizeRaw: tracker.normalize,
+        prepareCorrection: () => tracker.prepareCorrection({
+          constraints, locale: input.locale, seconds: targetDurationSeconds, root: "episode",
+          checkpoint: async (script, missing) => {
+            await hooks.assertActive();
+            await hooks.persistArtifact("original.episode.draft", key, { episode: script });
+            if (missing.length) await hooks.reportProgress?.(input.locale === "en"
+              ? `Completing scenes ${missing.join(", ")}`
+              : `正在补写第 ${missing.join("、")} 场`);
+          },
+        }),
         maxCorrectionAttempts: 1,
         timeoutMs: 270_000,
         stream: true,
@@ -249,7 +261,7 @@ export async function generateOriginalEpisode(
           id: PROMPT_IDS.STORY_PACKAGE_GENERATION,
           locale: input.locale,
           variables: {
-            episode_count: "1",
+            episode_count: String(story.episodeOutlines.length),
             project_context: serializeBudgetedContext(
               {
                 series: {
@@ -261,6 +273,7 @@ export async function generateOriginalEpisode(
                   format: story.format,
                 },
                 targetOutline: outline,
+                ...(repair && { savedScenes: repair.context, scenesToWrite: repair.missing }),
                 previousEpisode: {
                   name: previous.name,
                   ending: previous.novelText.slice(-8000),
@@ -268,12 +281,11 @@ export async function generateOriginalEpisode(
                 nextOutline: story.episodeOutlines.find(
                   (item) => item.episodeNumber === episode.episodeNumber + 1,
                 ),
-                characters: story.characters,
-                locations: story.locations,
-                props: story.props,
-                inlineProps: story.inlineProps ?? [],
-                productionConstraints: frozenConstraints,
-                productionConstraintScope: "registry 是已采用全剧资产档案范围，episode 是本集制作约束；本集人物和地点按 scenes 实际使用的唯一名称计数，propPolicy=inline 仅要求本集 scene.props 为空，普通物件留在动作和提示词正文，不删除全剧关键物件档案。",
+                characters: story.characters.map(({ name, storyFunction, personality, motivation, relationships, voiceStyle }) =>
+                  ({ name, storyFunction, personality, motivation, relationships, voiceStyle })),
+                locations: story.locations.map(({ name, storyFunction }) => ({ name, storyFunction })),
+                props: story.props.map(({ name, storyFunction }) => ({ name, storyFunction })),
+                productionConstraints: constraints,
                 project: {
                   artStyle: episode.project.config?.artStyle,
                   ratio: episode.project.config?.videoRatio,
@@ -283,28 +295,27 @@ export async function generateOriginalEpisode(
               },
               32_000,
             ),
-            generation_task: `编写第 ${episode.episodeNumber} 集完整可拍正文，不是重新生成策划包。严格遵循本集大纲、已采用的人物和世界规则，并承接上一集实际结尾；不得重复上一集或提前消耗下一集剧情。只能使用已提供的角色、场景、道具名称。冻结的数量/资产约束：${JSON.stringify(constraints)}。场次按连续戏剧单元划分，不强制每场15秒；按真实剧情分配时长，场次数不能用镜头数代替。对白按说话人原文、顺序进入所有提示词。每场包含动作、声音、结束状态、continuity（startState/endState及transitions）、图片和视频提示词及 productionDesign。productionDesign.startState 必须逐项等于 continuity.startState。图片只描述这一个起始瞬间，动作结束状态放进视频。视频覆盖真实场次时长；15秒场次用0-3、3-6、6-9、9-12、12-15秒五段。遵守统一画风。本集可用资产名称白名单（完整，不可自创或缩写）：${JSON.stringify({ characters: story.characters.map(item => item.name), locations: story.locations.map(item => item.name), props: story.props.map(item => item.name) })}。每场的 imageReferenceSlots 必须逐项覆盖本场 characters、location 和 props，kind/name 必须与策划资产完全一致；视频里对应主体首次出现时写图片 N（角色参考：名称）等，槽位编号、类型和名称对应。\n${PANEL_PRODUCTION_DESIGN_INSTRUCTIONS}\n严格使用JSON Schema：${JSON.stringify(z.toJSONSchema(EpisodeSchema))}`,
+            generation_task: [
+              `从上一集实际结尾接写第 ${episode.episodeNumber} 集，只输出 episode。遵循本集大纲和人物关系，不复述上一集，不提前消耗下集情节。`,
+              repair
+                ? repair.task(input.locale, targetDurationSeconds)
+                : `全集目标 ${targetDurationSeconds} 秒。${constraints.sceneCount ? "写 " + constraints.sceneCount + " 场。" : "按剧情自然分场。"}`,
+              "使用已有资产时保留全名。临时人物或地点按剧情如实写，不借用其他人物或地点。普通物件只写进动作。",
+              scriptEpisodeInstructions(input.locale),
+              `JSON Schema ${JSON.stringify(z.toJSONSchema(EpisodeSchema))}`,
+            ].join("\n"),
           },
         }),
-        validate: (value) => [
-          ...validateConstraints(value.episode).map(issue => ({ ...issue, path: issue.path.replace(/^firstEpisode/, "episode") })),
-          ...validateFirstEpisode(value.episode, input.locale, story, targetDurationSeconds).map(issue => ({ ...issue, path: issue.path.replace(/^firstEpisode/, "episode") })),
-          ...value.episode.scenes.flatMap((scene, index) => {
-            const errors: string[] = [];
-            if (scene.sceneNumber !== index + 1)
-              errors.push("场次编号必须从1开始连续递增");
-            const unknownCharacters = scene.characters.filter(name => !story.characters.some(item => item.name === name));
-            const unknownProps = scene.props.filter(name => !story.props.some(item => item.name === name));
-            if (unknownCharacters.length) errors.push(`未采用的角色名称：${unknownCharacters.join("、")}。只能使用：${story.characters.map(item => item.name).join("、")}`);
-            if (!story.locations.some(item => item.name === scene.location)) errors.push(`未采用的场景名称：${scene.location}。只能使用：${story.locations.map(item => item.name).join("、")}`);
-            if (unknownProps.length) errors.push(`未采用的道具名称：${unknownProps.join("、")}。只能使用：${story.props.map(item => item.name).join("、")}`);
-            return errors.map((message) => ({
-              code: "original_episode_invalid",
-              path: `episode.scenes.${index}`,
-              message,
-            }));
-          }),
-        ],
+        validate: (value) => {
+          draft = prepareEpisode(value);
+          return validateEpisode(draft);
+        },
+      }).catch(async error => {
+        if (draft || tracker.draft) {
+          await hooks.assertActive();
+          await hooks.persistArtifact("original.episode.draft", key, { episode: draft ?? tracker.draft });
+        }
+        throw error;
       });
   if (cached) {
     await recordWorkflowArtifactReuse({
@@ -319,111 +330,22 @@ export async function generateOriginalEpisode(
         inputHash: key,
         input: frozenInput,
         cacheVersion: "workflow-cache-v2",
-        promptVersion: "original-episode-v4",
-        promptVersionHash: sourceFingerprint(`${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-v4`),
+        promptVersion: `original-episode-${version}`,
+        promptVersionHash: sourceFingerprint(`${PROMPT_IDS.STORY_PACKAGE_GENERATION}:original-episode-format-${version}`),
       },
       artifactRefs: [`original.episode:${key}`],
       reuseReason: "cache_fingerprint_match",
     });
   }
-  if (!cached) {
-    await hooks.persistArtifact("original.episode", key, result.data);
+  const generatedEpisode = result ? prepareEpisode(result.data) : cached;
+  if (!generatedEpisode) throw new Error("没有可用的续写正文");
+  if (result) {
+    await hooks.persistArtifact("original.episode", key, { episode: generatedEpisode });
     if ("trace" in result)
       await hooks.persistArtifact("prompt.trace", key, result.trace);
   }
-  const visualProfilesKey = sourceFingerprint({
-    key,
-    stage: "original-asset-visual-profiles-v3",
-  });
-  const visualCandidates = assetsUsedInEpisode(
-    result.data.episode,
-    await loadIncompleteAssets(input.projectId, story),
-  );
-  const storyboardReferences = assetStoryboardReferences(
-    result.data.episode,
-    visualCandidates,
-  );
-  const cachedVisualProfiles = AssetVisualProfilesSchema.safeParse(
-    normalizeAssetVisualProfileNames(await hooks.loadArtifact("original.visual_profiles", visualProfilesKey), visualCandidates),
-  );
-  const cacheIsComplete =
-    cachedVisualProfiles.success &&
-    validateAssetVisualProfiles(
-      cachedVisualProfiles.data,
-      visualCandidates,
-    ).length === 0;
-  if (cacheIsComplete) {
-    await recordWorkflowArtifactReuse({
-      recordRequest: hooks.recordRequest,
-      request: {
-        requestId: randomUUID(),
-        requestType: "original_asset_visual_profiles",
-        targetType: "episode_assets",
-        targetId: episode.id,
-        provider: input.channelId,
-        model: input.model,
-        inputHash: visualProfilesKey,
-        input: { episodeId: episode.id, sourceInputHash: key, assets: visualCandidates.map(({ kind, item }) => ({ kind, name: item.name })) },
-        cacheVersion: "workflow-cache-v2",
-        promptVersion: "original-asset-visual-profiles-v3",
-        promptVersionHash: sourceFingerprint("original-asset-visual-profiles-v3"),
-      },
-      artifactRefs: [`original.visual_profiles:${visualProfilesKey}`],
-      reuseReason: "cache_fingerprint_match",
-    });
-  }
-  let visualProfiles = cacheIsComplete
-    ? { data: cachedVisualProfiles.data }
-    : { data: { assetVisualProfiles: [] as GeneratedAssetVisualProfile[] } };
-  if (!cacheIsComplete && visualCandidates.length) {
-    await hooks.assertActive();
-    await hooks.reportProgress?.(
-      `正文已生成，正在补全 ${visualCandidates.length} 项本集出场资产的视觉规范`,
-    );
-    visualProfiles = await requestOpenAiStructured({
-      ...provider,
-      schema: AssetVisualProfilesSchema,
-      normalizeRaw: (value) => normalizeAssetVisualProfileNames(value, visualCandidates),
-      maxCorrectionAttempts: 1,
-      timeoutMs: 180_000,
-      stream: true,
-      temperature: 0.35,
-      prompt: renderPrompt({
-        id: PROMPT_IDS.STORY_PACKAGE_GENERATION,
-        locale: input.locale,
-        variables: {
-          episode_count: "1",
-          project_context: serializeBudgetedContext(
-            {
-              projectStyle: story.format.artStyle,
-              worldRules: story.worldRules,
-              creativeProhibitions: story.creativeProhibitions,
-              assets: visualCandidates.map(({ kind, item }) => ({
-                kind,
-                name: item.name,
-                packageDossier: item,
-                storyboardReferences:
-                  storyboardReferences.get(assetKey(kind, item.name)) ?? [],
-              })),
-            },
-            12_000,
-          ),
-          generation_task: `依据资产档案和分镜引用，为列表中的每个已采用资产补齐完整视觉规范，只输出 assetVisualProfiles，不重写剧情。优先以 packageDossier 为长期设定依据，以 storyboardReferences 中实际引用该资产的场次、画面描述、图片提示词和视频提示词检查是否缺少可稳定复用的外观要点；分镜中的动作、姿势、伤势、天气、光线和临时状态不得写成永久外观。kind 和 name 必须与列表完全一致，每项恰好一次。规范要求：visualIdentity 写稳定识别特征；shapeAndStructure 写轮廓、比例和结构；surfaceAndStyling 写服饰/表面材料；colorPalette 给出固定主色与辅助色；lightingAndPresentation 说明资产参考图的背景、光线和构图；signatureDetails 列稳定记忆点；consistencyRules 区分永久外观与每集可变状态；negativePrompt 列出需避免的错误；inferenceNotes 说明依据与推断。遵循统一项目画风和故事时代。\n严格使用JSON Schema：${JSON.stringify(z.toJSONSchema(AssetVisualProfilesSchema))}`,
-        },
-      }),
-      validate: (value) => validateAssetVisualProfiles(value, visualCandidates),
-    });
-  }
-  if (!cacheIsComplete)
-    await hooks.persistArtifact(
-      "original.visual_profiles",
-      visualProfilesKey,
-      visualProfiles.data,
-    );
-  if ("trace" in visualProfiles)
-    await hooks.persistArtifact("prompt.trace", visualProfilesKey, visualProfiles.trace);
   await hooks.assertActive();
-  const content = result.data.episode.scenes
+  const content = generatedEpisode.scenes
     .map(renderPackageScene)
     .join("\n\n");
   const output = await prisma.$transaction(
@@ -457,14 +379,6 @@ export async function generateOriginalEpisode(
         !["approved", "locked"].includes(parentNow?.status ?? "")
       )
         throw new Error("前集正文或策划版本已变化，请刷新后续写");
-      await persistAssetVisualProfiles(tx, {
-        projectId: input.projectId,
-        episodeNumber: episode.episodeNumber,
-        workflowId: input.workflowId,
-        artStyle: story.format.artStyle,
-        story,
-        profiles: visualProfiles.data.assetVisualProfiles,
-      });
       const existing = await tx.episodeSourceVersion.findFirst({
         where: {
           episodeId: episode.id,
@@ -476,7 +390,7 @@ export async function generateOriginalEpisode(
           sourceId: existing.id,
           episodeId: episode.id,
           adopted: current.activeSourceId === existing.id,
-          visualProfileCount: visualProfiles.data.assetVisualProfiles.length,
+          visualProfileCount: 0,
         };
       const latest = await tx.episodeSourceVersion.findFirst({
         where: { episodeId: episode.id, kind: "adapted" },
@@ -489,8 +403,8 @@ export async function generateOriginalEpisode(
           episodeId: episode.id,
           kind: "adapted",
           version: (latest?.version ?? 0) + 1,
-          title: result.data.episode.title,
-          summary: result.data.episode.synopsis,
+          title: generatedEpisode.title,
+          summary: generatedEpisode.synopsis,
           content,
           sourceHash: createHash("sha256").update(content).digest("hex"),
           channelId: input.channelId,
@@ -499,12 +413,13 @@ export async function generateOriginalEpisode(
           promptTrace: {
             parentPackageId: parent.id,
             previousHash,
-            episode: result.data.episode,
+            episode: generatedEpisode,
           } as unknown as Prisma.InputJsonValue,
         },
       });
       const adopt =
         !current.novelText?.trim() &&
+        !current.activeSourceId &&
         !current.storyboard &&
         !current.editorProject &&
         !current._count.clips &&
@@ -517,25 +432,16 @@ export async function generateOriginalEpisode(
             novelText: content,
             activeSourceId: source.id,
             activeSourceKind: "adapted",
-            name: result.data.episode.title,
+            name: generatedEpisode.title,
           },
-        });
-        await seedPackageProduction(tx, {
-          userId: input.userId,
-          projectId: input.projectId,
-          episodeId: episode.id,
-          deliverableId: parent.id,
-          story: { ...story, firstEpisode: result.data.episode },
-          episodeNumber: episode.episodeNumber,
-          allowWorkflowId: input.workflowId,
         });
       }
       return {
         sourceId: source.id,
         episodeId: episode.id,
         adopted: adopt,
-        sceneCount: result.data.episode.scenes.length,
-        visualProfileCount: visualProfiles.data.assetVisualProfiles.length,
+        sceneCount: generatedEpisode.scenes.length,
+        visualProfileCount: 0,
       };
     },
     {
@@ -543,317 +449,30 @@ export async function generateOriginalEpisode(
       timeout: 30_000,
     },
   );
-  await hooks.persistArtifact("original.completed", key, output);
-  return output;
-}
-
-type AssetKind = "character" | "location" | "prop";
-type AssetDossier =
-  | { kind: "character"; item: StoryPackage["characters"][number] }
-  | { kind: "location"; item: StoryPackage["locations"][number] }
-  | { kind: "prop"; item: StoryPackage["props"][number] };
-type GeneratedAssetVisualProfile = z.infer<
-  typeof AssetVisualProfileSchema
->;
-
-async function loadIncompleteAssets(projectId: string, story: StoryPackage) {
-  const [characters, locations, props] = await Promise.all([
-    prisma.novelCharacter.findMany({
-      where: { projectId, name: { in: story.characters.map((item) => item.name) } },
-      select: { name: true, visualProfileJson: true },
-    }),
-    prisma.novelLocation.findMany({
-      where: { projectId, name: { in: story.locations.map((item) => item.name) } },
-      select: { name: true, visualProfileJson: true },
-    }),
-    prisma.novelProp.findMany({
-      where: { projectId, name: { in: story.props.map((item) => item.name) } },
-      select: { name: true, visualProfileJson: true },
-    }),
-  ]);
-  const profiles = new Map<
-    string,
-    ReturnType<typeof parseAssetVisualProfile>
-  >();
-  for (const asset of characters)
-    profiles.set(assetKey("character", asset.name), parseAssetVisualProfile(parseJson(asset.visualProfileJson)));
-  for (const asset of locations)
-    profiles.set(assetKey("location", asset.name), parseAssetVisualProfile(parseJson(asset.visualProfileJson)));
-  for (const asset of props)
-    profiles.set(assetKey("prop", asset.name), parseAssetVisualProfile(parseJson(asset.visualProfileJson)));
-
-  const dossiers: AssetDossier[] = [
-    ...story.characters.map((item) => ({ kind: "character" as const, item })),
-    ...story.locations.map((item) => ({ kind: "location" as const, item })),
-    ...story.props.map((item) => ({ kind: "prop" as const, item })),
-  ];
-  return dossiers.filter(({ kind, item }) =>
-    !isCompleteVisualProfile(profiles.get(assetKey(kind, item.name))),
-  );
-}
-
-function assetsUsedInEpisode(
-  episode: StoryPackage["firstEpisode"],
-  candidates: AssetDossier[],
-) {
-  const usedKeys = new Set<string>();
-  for (const scene of episode.scenes) {
-    if (scene.imageReferenceSlots.length) {
-      for (const reference of scene.imageReferenceSlots)
-        usedKeys.add(assetKey(reference.kind, reference.name));
-      continue;
-    }
-    for (const name of scene.characters)
-      usedKeys.add(assetKey("character", name));
-    if (scene.location)
-      usedKeys.add(assetKey("location", scene.location));
-    for (const name of scene.props) usedKeys.add(assetKey("prop", name));
-  }
-  return candidates.filter(({ kind, item }) =>
-    usedKeys.has(assetKey(kind, item.name)),
-  );
-}
-
-function assetStoryboardReferences(
-  episode: StoryPackage["firstEpisode"],
-  candidates: AssetDossier[],
-) {
-  const references = new Map<string, Array<Record<string, unknown>>>();
-  for (const scene of episode.scenes) {
-    for (const slot of scene.imageReferenceSlots) {
-      const key = assetKey(slot.kind, slot.name);
-      if (!candidates.some((candidate) =>
-        assetKey(candidate.kind, candidate.item.name) === key,
-      ))
-        continue;
-      const current = references.get(key) ?? [];
-      current.push({
-        sceneNumber: scene.sceneNumber,
-        location: scene.location,
-        characters: scene.characters,
-        props: scene.props,
-        action: scene.action,
-        imagePrompt: scene.imagePrompt,
-        videoPrompt: scene.videoPrompt,
-        referenceSlot: slot,
-      });
-      references.set(key, current);
+  // The next episode depends only on the adopted text. A failed shot transaction
+  // can be retried by reuse-package with the saved source and no model call.
+  let production: "pending" | "synced" | "unchanged" = "unchanged";
+  if (output.adopted) {
+    await hooks.assertActive();
+    try {
+      const synced = await prisma.$transaction(tx => seedPackageProduction(tx, {
+        userId: input.userId,
+        projectId: input.projectId,
+        episodeId: episode.id,
+        deliverableId: parent.id,
+        story: { ...story, firstEpisode: generatedEpisode },
+        episodeNumber: episode.episodeNumber,
+        allowWorkflowId: input.workflowId,
+      }), { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+      if (synced) production = "synced";
+    } catch (error) {
+      await hooks.assertActive();
+      production = "pending";
+      console.warn("Episode shot sync pending", episode.id, error instanceof Error ? error.name : "unknown");
+      await hooks.reportProgress?.("正文已保存，分镜暂未同步。重新打开本集即可从已保存的正文同步。");
     }
   }
-  return references;
-}
-
-function normalizeAssetVisualProfileNames(value: unknown, candidates: AssetDossier[]) {
-  const parsed = AssetVisualProfilesSchema.safeParse(value);
-  if (!parsed.success) return value;
-  const canonical = new Map(candidates.map(({ kind, item }) => [assetKey(kind, item.name), item.name]));
-  return { ...parsed.data, assetVisualProfiles: parsed.data.assetVisualProfiles.map(profile => ({
-    ...profile,
-    name: canonical.get(assetKey(profile.kind, profile.name)) ?? profile.name,
-  })) };
-}
-
-function validateAssetVisualProfiles(
-  value: z.infer<typeof AssetVisualProfilesSchema>,
-  candidates: AssetDossier[],
-) {
-  const candidateNames = new Map(
-    candidates.map(({ kind, item }) => [assetKey(kind, item.name), item.name]),
-  );
-  const required = new Set(candidateNames.keys());
-  const seen = new Set<string>();
-  const issues: Array<{ code: string; path: string; message: string }> = [];
-  for (const [index, profile] of value.assetVisualProfiles.entries()) {
-    const key = assetKey(profile.kind, profile.name);
-    if (!required.has(key))
-      issues.push({
-        code: "original_asset_visual_profile_unexpected",
-        path: `assetVisualProfiles.${index}`,
-        message: "Only return profiles for the requested adopted assets.",
-      });
-    else if (candidateNames.get(key) !== profile.name)
-      issues.push({
-        code: "original_asset_visual_profile_name_mismatch",
-        path: `assetVisualProfiles.${index}.name`,
-        message: "Use the exact canonical asset name from the adopted package.",
-      });
-    if (seen.has(key))
-      issues.push({
-        code: "original_asset_visual_profile_duplicate",
-        path: `assetVisualProfiles.${index}`,
-        message: "Each asset visual profile may be returned only once.",
-      });
-    seen.add(key);
-  }
-  for (const key of required) {
-    if (!seen.has(key))
-      issues.push({
-        code: "original_asset_visual_profile_missing",
-        path: "assetVisualProfiles",
-        message: `Return a complete visual specification for ${key}.`,
-      });
-  }
-  return issues;
-}
-
-async function persistAssetVisualProfiles(
-  tx: Prisma.TransactionClient,
-  input: {
-    projectId: string;
-    episodeNumber: number;
-    workflowId: string;
-    artStyle: string;
-    story: StoryPackage;
-    profiles: GeneratedAssetVisualProfile[];
-  },
-) {
-  const updatedAt = new Date().toISOString();
-  for (const profile of input.profiles) {
-    const where = {
-      projectId_name: { projectId: input.projectId, name: profile.name },
-    };
-    let profileJson: string | null;
-    if (profile.kind === "character")
-      profileJson = (
-        await tx.novelCharacter.upsert({
-          where,
-          create: {
-            id: randomUUID(),
-            projectId: input.projectId,
-            name: profile.name,
-            introduction: characterIntroduction(
-              requirePackageAsset(input.story.characters, profile),
-            ),
-            profileJson: JSON.stringify(
-              requirePackageAsset(input.story.characters, profile),
-            ),
-          },
-          update: {},
-          select: { visualProfileJson: true },
-        })
-      ).visualProfileJson;
-    else if (profile.kind === "location") {
-      const item = requirePackageAsset(input.story.locations, profile);
-      profileJson = (
-        await tx.novelLocation.upsert({
-          where,
-          create: {
-            id: randomUUID(),
-            projectId: input.projectId,
-            name: profile.name,
-            summary: [
-              item.storyFunction,
-              item.spatialRules,
-              item.atmosphere,
-              item.reusableActions,
-            ].join("\n"),
-          },
-          update: {},
-          select: { visualProfileJson: true },
-        })
-      ).visualProfileJson;
-    } else {
-      const item = requirePackageAsset(input.story.props, profile);
-      profileJson = (
-        await tx.novelProp.upsert({
-          where,
-          create: {
-            id: randomUUID(),
-            projectId: input.projectId,
-            name: profile.name,
-            summary: [
-              item.storyFunction,
-              item.appearance,
-              item.capabilities,
-              item.limits,
-              item.costOrConsequence,
-            ].join("\n"),
-            metadataJson: JSON.stringify(item),
-          },
-          update: {},
-          select: { visualProfileJson: true },
-        })
-      ).visualProfileJson;
-    }
-    const existing = parseAssetVisualProfile(parseJson(profileJson));
-    const old = existing?.spec;
-    const merged = {
-      visualIdentity: old?.visualIdentity.trim() || profile.spec.visualIdentity,
-      shapeAndStructure: old?.shapeAndStructure.trim() || profile.spec.shapeAndStructure,
-      surfaceAndStyling: old?.surfaceAndStyling.trim() || profile.spec.surfaceAndStyling,
-      colorPalette: old?.colorPalette.trim() || profile.spec.colorPalette,
-      lightingAndPresentation:
-        old?.lightingAndPresentation.trim() || profile.spec.lightingAndPresentation,
-      signatureDetails: old?.signatureDetails.length
-        ? old.signatureDetails
-        : profile.spec.signatureDetails,
-      consistencyRules: old?.consistencyRules.length
-        ? old.consistencyRules
-        : profile.spec.consistencyRules,
-      negativePrompt: old?.negativePrompt.trim() || profile.spec.negativePrompt,
-      inferenceNotes: old?.inferenceNotes.length
-        ? old.inferenceNotes
-        : profile.spec.inferenceNotes,
-    };
-    const value = {
-      version: 1 as const,
-      source: existing?.source ?? "model",
-      ...(existing?.model ? { model: existing.model } : {}),
-      updatedAt,
-      spec: merged,
-      projectArtStyle: existing?.projectArtStyle || input.artStyle,
-      ...(existing?.storyWorld ? { storyWorld: existing.storyWorld } : {}),
-      promptTrace: {
-        ...existing?.promptTrace,
-        originalEpisodeContinuation: {
-          episodeNumber: input.episodeNumber,
-          workflowId: input.workflowId,
-          updatedAt,
-        },
-      },
-    };
-    const data = { visualProfileJson: JSON.stringify(value) };
-    if (profile.kind === "character")
-      await tx.novelCharacter.update({ where, data });
-    else if (profile.kind === "location")
-      await tx.novelLocation.update({ where, data });
-    else await tx.novelProp.update({ where, data });
-  }
-}
-
-function requirePackageAsset<
-  T extends { name: string },
-  P extends { kind: AssetKind; name: string },
->(items: T[], profile: P): T {
-  const item = items.find((candidate) => candidate.name === profile.name);
-  if (!item)
-    throw new Error(
-      `ORIGINAL_ASSET_NOT_IN_PACKAGE:${profile.kind}:${profile.name}`,
-    );
-  return item;
-}
-
-function characterIntroduction(item: StoryPackage["characters"][number]) {
-  return [
-    item.storyFunction,
-    item.personality,
-    item.motivation,
-    item.arc,
-    item.relationships,
-    item.voiceStyle,
-  ].join("\n");
-}
-
-
-function assetKey(kind: AssetKind, name: string) {
-  return `${kind}:${name.normalize("NFKC").trim().replace(/\s+/gu, "").toLocaleLowerCase()}`;
-}
-
-function parseJson(value: string | null) {
-  if (!value) return undefined;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return undefined;
-  }
+  const completedOutput = { ...output, production };
+  await hooks.persistArtifact("original.completed", key, completedOutput);
+  return completedOutput;
 }

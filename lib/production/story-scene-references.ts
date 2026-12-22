@@ -5,6 +5,17 @@ type Scene = Pick<StoryPackage["firstEpisode"]["scenes"][number], "characters" |
 type Slots = StoryPackage["firstEpisode"]["scenes"][number]["imageReferenceSlots"];
 type Kind = Slots[number]["kind"];
 
+/** Keep the supplied cast order, then add registered speakers in order of first speech. */
+export function sceneCastWithSpeakers(
+  cast: readonly string[],
+  dialogue: readonly { speaker: string }[],
+  registered: readonly string[],
+) {
+  const names = new Set(cast);
+  for (const { speaker } of dialogue) if (registered.includes(speaker)) names.add(speaker);
+  return [...names];
+}
+
 /** References are mechanical metadata derived from the validated draft, not creative model output. */
 export function buildSceneReferenceSlots(scene: Scene): Slots {
   const entries: Array<{ kind: Kind; name: string }> = [
@@ -47,6 +58,12 @@ const kinds: Record<string, Kind> = {
   character: "character", location: "location", prop: "prop",
 };
 
+export function sceneReferenceHeader(slots: Slots, locale: "zh" | "en") {
+  if (!slots.length) return "";
+  const bindings = slots.map(slot => marker(slot, locale)).join("; ");
+  return `${locale === "zh" ? "参考图槽位（待绑定）" : "Reference slots (awaiting binding)"}: ${bindings}`;
+}
+
 /** Add bindings without changing dramatic content; only unambiguous named marker renumbering is safe. */
 export function compileSceneDesignReferences(value: unknown, slots: Slots, locale: "zh" | "en") {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
@@ -56,8 +73,7 @@ export function compileSceneDesignReferences(value: unknown, slots: Slots, local
     const matches = slots.filter(slot => slot.kind === kinds[kind.toLowerCase()] && nameKey(slot.name) === nameKey(name));
     return matches.length === 1 ? marker(matches[0], locale) : original;
   });
-  const bindings = slots.map(slot => marker(slot, locale)).join("; ");
-  const header = `${locale === "zh" ? "参考图槽位（待绑定）" : "Reference slots (awaiting binding)"}: ${bindings}`;
+  const header = sceneReferenceHeader(slots, locale);
   return { ...raw, videoPrompt: videoPrompt.startsWith(`${header}\n`) ? videoPrompt : `${header}\n${videoPrompt}` };
 }
 

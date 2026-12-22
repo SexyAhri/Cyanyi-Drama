@@ -19,11 +19,14 @@ import { z } from "zod";
 import type { SourceTaskHooks } from "@/lib/episodes/long-source";
 import { currentProductionConfiguration } from "@/lib/production-configuration/context";
 import { workflowCacheFingerprint } from "@/lib/workflow/cache-fingerprint";
+import { episodeDurationTolerance, fitEpisodeTiming } from "./story-episode-timing";
 import { recordWorkflowArtifactReuse, trackWorkflowRequest } from "@/lib/workflow/request-events";
-import { isSerialStorySetup } from "@/lib/studio/production-input";
-import { generateStoryPackageAssets, generateStoryPackageFirstEpisode, type StoryPhase, type StoryPhaseRunner } from "./story-package-phases";
+import { isSerialStorySetup, type StorySetup } from "@/lib/studio/production-input";
+import { generateStoryPackageAssets, generateStoryPackageFirstEpisode, type StoryPhase } from "./story-package-phases";
+import { planScriptRepair, trackScriptDraft } from "./script-recovery";
+import { scriptEpisodeInstructions } from "./script-scene";
 import { PANEL_PRODUCTION_DESIGN_INSTRUCTIONS, validatePanelProductionDesign } from "./panel-production-design";
-import { resolveStoryProductionConstraints, validateStoryProductionConstraints, validateSceneDialoguePrompt, canonicalSceneDialogue, validateSingleFramePrompt, type StoryProductionConstraints } from "./story-quality-contract";
+import { resolveStoryProductionConstraints, validateStoryProductionConstraints, validateSceneDialoguePrompt, canonicalSceneDialogue, sceneDialogueBlock, validateSingleFramePrompt } from "./story-quality-contract";
 
 import { createProductionDeliverable } from "./deliverables";
 import {
@@ -38,18 +41,7 @@ import {
   type StoryPackage,
 } from "./story-package-contract";
 
-export type StoryPackageSetup = {
-  storyIdea: string;
-  genres: string[];
-  audience: string[];
-  characters: string[];
-  eras: string[];
-  hooks: string[];
-  artStyle: string;
-  episodeCount: number;
-  structure: string;
-  productionConstraints?: StoryProductionConstraints;
-};
+export type StoryPackageSetup = StorySetup;
 
 export type StoryPackageGenerationProgress = {
   delta?: string;
@@ -75,12 +67,8 @@ export async function generateAndSaveStoryPackage(input: {
   const project = input.projectSnapshot ?? currentProject;
   if (project.id !== input.projectId) throw new StoryPackageGenerationError("项目快照不匹配", 400);
 
-  const provider = await resolveEpisodeTextProvider({
-    userId: input.userId,
-    projectId: input.projectId,
-    channelId: input.channelId,
-    model: input.model,
-  });
+  // Finishing saved phases needs project access, but no further model access.
+  let provider: Awaited<ReturnType<typeof resolveEpisodeTextProvider>> | undefined;
   const config = project.config;
   const setup: StoryPackageSetup = {
     ...input.setup,
@@ -112,20 +100,23 @@ export async function generateAndSaveStoryPackage(input: {
     totalCharacters: 0,
   });
   const output = createOutputProgressReporter(input.onProgress, input.locale);
+  const designTask = legacyFirstEpisodeTask(input.locale);
   const traces: PromptExecutionTrace[] = [];
   let storyPackage: StoryPackage;
   let promptTrace: Record<string, unknown>;
   try {
-    const requestPhase: StoryPhaseRunner = async <T>(phase: StoryPhase<T>) => {
+    async function requestPhase<T>(phase: StoryPhase<T>): Promise<T>;
+    async function requestPhase<T>(phase: StoryPhase<T>, cacheOnly: true): Promise<T | undefined>;
+    async function requestPhase<T>(phase: StoryPhase<T>, cacheOnly = false): Promise<T | undefined> {
       await input.hooks?.assertActive();
-      input.onProgress?.({
+      if (!cacheOnly) input.onProgress?.({
         status:
           phase.status +
           (input.locale === "en"
             ? " The structured response is streaming…"
             : " 模型正在流式生成本节…"),
       });
-      const prompt = renderPrompt({
+      const phasePrompt = (task: string) => renderPrompt({
         id: PROMPT_IDS.STORY_PACKAGE_GENERATION,
         locale: input.locale,
         variables: {
@@ -136,7 +127,7 @@ export async function generateAndSaveStoryPackage(input: {
           ),
           episode_count: String(setup.episodeCount),
           generation_task: [
-            phase.task,
+            task,
             input.locale === "en"
               ? "Required JSON Schema for this phase (follow every field name and type exactly):"
               : "本阶段必须严格遵循以下 JSON Schema 的字段名和类型：",
@@ -144,7 +135,7 @@ export async function generateAndSaveStoryPackage(input: {
           ].join("\n\n"),
         },
       });
-      const fingerprint = workflowCacheFingerprint({
+      const phaseKey = (prompt: ReturnType<typeof renderPrompt>) => workflowCacheFingerprint({
         source: { projectId: project.id, setup, phase: phase.title },
         prompt: { text: prompt.text, systemText: prompt.systemText, schema: z.toJSONSchema(phase.schema) },
         promptVersion: `story-package-phases-v3:${prompt.versionHash}`,
@@ -152,31 +143,77 @@ export async function generateAndSaveStoryPackage(input: {
         agentConfiguration: currentProductionConfiguration()?.snapshot,
         parameters: { temperature: 0.65 },
       });
-      const request = { requestId: `story-package:${fingerprint}`, requestType: "story_package.phase",
+      const requestFor = (fingerprint: string) => ({ requestId: `story-package:${fingerprint}`, requestType: "story_package.phase",
         targetType: "story_package_phase", targetId: phase.title,
-        provider: input.channelId, model: input.model, inputHash: fingerprint };
-      const cached = input.hooks?.reusePreviousResults !== false
-        ? await input.hooks?.loadArtifact("story-package.phase", fingerprint) : null;
-      const cachedRecord = z.object({ data: phase.schema, trace: z.unknown() }).safeParse(cached);
-      if (cachedRecord.success && !(phase.validate?.(cachedRecord.data.data)?.length)) {
-        await recordWorkflowArtifactReuse({ recordRequest: input.hooks?.recordRequest, request,
-          artifactRefs: [`story-package.phase:${fingerprint}`], reuseReason: "cache_fingerprint_match" });
-        if (cachedRecord.data.trace) traces.push(cachedRecord.data.trace as PromptExecutionTrace);
-        await input.hooks?.reportProgress?.(`${phase.title} · ${input.locale === "en" ? "reused saved result" : "复用已保存结果"}`);
-        output.section(phase.title);
-        output.push(phase.preview(cachedRecord.data.data));
-        return cachedRecord.data.data;
+        provider: input.channelId, model: input.model, inputHash: fingerprint });
+      const task = cacheOnly && phase.task.startsWith(designTask)
+        ? `${phase.task}\n\n${legacyMotionBeatGuidance[input.locale]}`
+        : phase.task;
+      const prompt = phasePrompt(task);
+      const fingerprint = phaseKey(prompt);
+      const request = requestFor(fingerprint);
+      if (input.hooks && input.hooks.reusePreviousResults !== false) {
+        // Earlier designs used either dialogue cues or full spoken text. Only reuse an
+        // exact match for one of those prompts and inputs after current validation.
+        for (const savedTask of new Set([task, phase.task, phase.previousTask])) {
+          if (!savedTask) continue;
+          const key = savedTask === task ? fingerprint : phaseKey(phasePrompt(savedTask));
+          const cached = await input.hooks.loadArtifact("story-package.phase", key);
+          const parsed = z.object({ data: phase.schema, trace: z.unknown() }).safeParse(cached);
+          if (!parsed.success || phase.validate?.(parsed.data.data)?.length) continue;
+          await recordWorkflowArtifactReuse({ recordRequest: input.hooks.recordRequest, request: requestFor(key),
+            artifactRefs: [`story-package.phase:${key}`], reuseReason: "cache_fingerprint_match" });
+          if (parsed.data.trace) traces.push(parsed.data.trace as PromptExecutionTrace);
+          await input.hooks.reportProgress?.(`${phase.title} · ${input.locale === "en" ? "reused saved result" : "复用已保存结果"}`);
+          output.section(phase.title);
+          output.push(phase.preview(parsed.data.data));
+          return parsed.data.data;
+        }
       }
-      await input.hooks?.reportProgress?.(phase.status);
+      if (cacheOnly) return undefined;
+      const savedDraft = phase.script && input.hooks && input.hooks.reusePreviousResults !== false
+        ? await input.hooks.loadArtifact("story-package.episode.draft", fingerprint) : null;
+      const repair = phase.script && savedDraft ? planScriptRepair(
+        (savedDraft as { data?: unknown }).data, { sceneCount: phase.script.sceneCount },
+      ) : undefined;
+      const tracker = phase.script ? trackScriptDraft(repair) : undefined;
+      const requestPrompt = repair && phase.script ? phasePrompt([
+        input.locale === "en" ? "Return firstEpisode." : "只输出 firstEpisode。",
+        repair.task(input.locale, phase.script.targetSeconds),
+        scriptEpisodeInstructions(input.locale),
+        JSON.stringify({ savedScenes: repair.context }),
+      ].join("\n")) : prompt;
+      await input.hooks?.reportProgress?.(repair
+        ? (input.locale === "en" ? "Completing scenes " : "正在补写场次 ") + repair.missing.join(", ")
+        : phase.status);
+      const currentProvider = provider ??= await resolveEpisodeTextProvider({
+        userId: input.userId,
+        projectId: input.projectId,
+        channelId: input.channelId,
+        model: input.model,
+      });
       let lastProgressAt = Date.now();
       let result: Awaited<ReturnType<typeof requestOpenAiStructured<T>>>;
       try {
         result = await trackWorkflowRequest({ request, recordRequest: input.hooks?.recordRequest, execute: async () => {
           const response = await requestOpenAiStructured({
-          ...provider,
-          prompt,
+          ...currentProvider,
+            prompt: requestPrompt,
           schema: phase.schema,
-          normalizeRaw: phase.normalizeRaw,
+          normalizeRaw: tracker?.normalize ?? phase.normalizeRaw,
+          prepareCorrection: tracker && phase.script ? () => tracker.prepareCorrection({
+            constraints: { sceneCount: phase.script?.sceneCount },
+            locale: input.locale, seconds: phase.script!.targetSeconds, root: "firstEpisode",
+            checkpoint: async (script, missing) => {
+              await input.hooks?.assertActive();
+              await input.hooks?.persistArtifact("story-package.episode.draft", fingerprint, {
+                data: { firstEpisode: script },
+              });
+              if (missing.length) await input.hooks?.reportProgress?.(input.locale === "en"
+                ? `Completing scenes ${missing.join(", ")}`
+                : `正在补写第 ${missing.join("、")} 场`);
+            },
+          }) : undefined,
           validate: phase.validate,
           maxCorrectionAttempts: 2,
           temperature: 0.65,
@@ -192,11 +229,19 @@ export async function generateAndSaveStoryPackage(input: {
           });
           await input.hooks?.assertActive();
           // A paid, validated response is checkpointed before any later request starts.
-          await input.hooks?.persistArtifact("story-package.phase", fingerprint, { data: response.data, trace: response.trace });
+          await input.hooks?.persistArtifact("story-package.phase", fingerprint, {
+            data: phase.checkpoint?.(response.data) ?? response.data, trace: response.trace,
+          });
           await input.hooks?.persistArtifact("prompt.trace", fingerprint, response.trace);
           return { result: response, artifactRefs: [`story-package.phase:${fingerprint}`] };
         } });
       } catch (error) {
+        if (tracker?.draft && input.hooks && !(await input.hooks.loadArtifact("story-package.phase", fingerprint))) {
+          await input.hooks.assertActive();
+          await input.hooks.persistArtifact("story-package.episode.draft", fingerprint, {
+            data: { firstEpisode: tracker.draft },
+          });
+        }
         if (error instanceof StructuredOutputError) {
           const failure = new StructuredOutputError(
             error.code,
@@ -215,7 +260,7 @@ export async function generateAndSaveStoryPackage(input: {
       output.section(phase.title);
       output.push(phase.preview(result.data));
       return result.data;
-    };
+    }
 
     const plan = await requestPhase({
       title: input.locale === "en" ? "Series plan" : "全剧设定与分卷规划",
@@ -308,9 +353,14 @@ export async function generateAndSaveStoryPackage(input: {
       request: requestPhase, locale: input.locale, assets,
       constraints: setup.productionConstraints,
       targetSeconds: projectContext.project.episodeDurationSeconds,
-      designTask: buildFirstEpisodeTask(input.locale),
+      style,
+      ratio: projectContext.project.aspectRatio,
       context: firstEpisodeContext,
-      validate: value => validateFirstEpisode(value, input.locale, assets),
+      legacy: input.hooks && input.hooks.reusePreviousResults !== false ? {
+        designTask,
+        read: phase => requestPhase(phase, true),
+        validate: value => validateFirstEpisode(value, input.locale, assets),
+      } : undefined,
     });
 
     const parsed = StoryPackageSchema.safeParse({
@@ -321,7 +371,7 @@ export async function generateAndSaveStoryPackage(input: {
       hooks,
       foreshadowing,
       reversals,
-      firstEpisode,
+      firstEpisode: fitEpisodeTiming(firstEpisode),
     });
     if (!parsed.success)
       throw new StructuredOutputError(
@@ -335,9 +385,10 @@ export async function generateAndSaveStoryPackage(input: {
     const semanticIssues = validateStoryPackage(
       parsed.data,
       setup.episodeCount,
-      input.locale,
     );
-    semanticIssues.push(...validateFirstEpisode(parsed.data.firstEpisode, input.locale, assets, projectContext.project.episodeDurationSeconds));
+    // Cached v3 designs were checked separately. Locally compiled scenes use
+    // their own typed dialogue, without interpreting camera descriptions as speech.
+    semanticIssues.push(...validateFirstEpisode(parsed.data.firstEpisode, input.locale, assets));
     semanticIssues.push(...validateStoryProductionConstraints(parsed.data, setup.productionConstraints ?? {}));
     if (semanticIssues.length)
       throw new StructuredOutputError(
@@ -349,7 +400,11 @@ export async function generateAndSaveStoryPackage(input: {
       );
     storyPackage = {
       ...parsed.data,
-      format: { ...parsed.data.format, artStyle: style },
+      format: {
+        ...parsed.data.format, artStyle: style,
+        aspectRatio: projectContext.project.aspectRatio,
+        episodeDurationSeconds: projectContext.project.episodeDurationSeconds,
+      },
     };
     promptTrace = combinePromptTraces(traces);
     output.flush();
@@ -571,26 +626,32 @@ function buildEpisodeBatchTask(input: {
   ].join("\n\n");
 }
 
-function buildFirstEpisodeTask(locale: "zh" | "en") {
+const legacyMotionBeatGuidance = {
+  zh: "productionDesign.motionBeats 按动作转折、目光变化和接话换镜，每拍以 2–6 秒为主。action 只写一件看得见的事，用角色或道具原名点明主体和动作，接话时写谁开口、谁停顿或回看。camera 只写简短景别、机位或运镜，如「侧面中近景，轻推」。action 和 camera 不写对白原文或复述、句序、镜头编号、图片编号、时间码、字段名或系统指令。每拍的时间只填在 startSecond 和 endSecond。",
+  en: "In productionDesign.motionBeats, cut on changes of action, gaze or speaker. Most beats last 2–6 seconds. For action use one visible event with the exact subject name and movement, including who speaks, waits or reacts. For camera give a short framing, angle or move, such as “Side medium close-up, slow push”. Neither field should contain quoted or paraphrased dialogue, line, shot or image numbers, timecodes, field names or system instructions. Set beat timing only in startSecond and endSecond.",
+};
+
+/** Historical v3 task text, kept solely to look up already-paid scene designs. */
+function legacyFirstEpisodeTask(locale: "zh" | "en") {
   if (locale === "en")
     return [
       "PHASE: audiovisual design for the single supplied scene. Return only imagePrompt, videoPrompt and productionDesign. The server owns the supplied imageReferenceSlots; do not generate this field.",
       PANEL_PRODUCTION_DESIGN_INSTRUCTIONS,
-      "Preserve the frozen scene count and durationSeconds. A scene may contain several future shots; never split or add scenes to meet a model clip duration. These are editable scene designs requiring later directing review.",
+      "Preserve the frozen scene count and durationSeconds. A scene may contain several future shots; never split or add scenes to meet a model clip duration. Keep each scene editable. A single segment can hold multiple camera setups and spoken turns.",
       "Use the supplied episode outline, series plan, project configuration, and asset dossiers as canon. Do not invent facts that contradict them.",
       "Faithfully stage the supplied frozen action and dialogue, with compatible camera and sound direction. Do not rewrite dialogue, add events, return firstEpisode or generate any other scene.",
       "Each scene has a single imagePrompt paragraph of at least 40 characters and videoPrompt of at least 100 characters. The image prompt follows the unified art style and describes one frame only, with no collage, readable text, logo, or watermark.",
-      "Start videoPrompt with the actual supplied duration, unified style, aspect ratio and references. Describe continuous timed action across that duration. For a 15-second scene use 0-3s, 3-6s, 6-9s, 9-12s, 12-15s; for other durations use suitable ranges that cover the actual duration. Every range describes visible action, positions, camera and feedback. ImagePrompt depicts only the frozen starting state; never combine multiple moments. No readable text or subtitles.",
+      "Start videoPrompt with the actual supplied duration, unified style, aspect ratio and references. Describe continuous timed action across that duration. Choose time ranges that follow action, pauses and replies. Match the motionBeats timing. Every range describes visible action, positions, camera and feedback. ImagePrompt depicts only the frozen starting state; never combine multiple moments. No readable text or subtitles.",
       "Use exact asset names in videoPrompt, without making up image numbers or binding annotations. The server will prepend the fixed scene reference bindings. If a numeric reference is essential, it must match the supplied imageReferenceSlots. These are user-bindable slots; do not claim images already exist.",
     ].join("\n\n");
   return [
     "阶段：所给单场的视听设计。只输出 imagePrompt、videoPrompt、productionDesign 三项。imageReferenceSlots 已由服务端从冻结正文生成，本次不得输出该字段。",
     PANEL_PRODUCTION_DESIGN_INSTRUCTIONS,
-    "保留冻结的场次数和 durationSeconds；一场可以由后续导演拆成多个镜头，不能为了模型单段时长增减场次。这里是可编辑场次设计，仍需正式分镜审核。",
+    "保留冻结的场次数和 durationSeconds；一场可以由后续导演拆成多个镜头，不能为了模型单段时长增减场次。同段可含多个连续机位和多轮对白，保留可编辑的表演与动作。",
     "严格以提供的第一集大纲、全剧规划、项目配置和资产档案为准，不得编造冲突事实。",
     "忠实转译所给已冻结的行动和对白，镜头和声音表达彼此兼容；不改台词、不加事件，不返回 firstEpisode 或其他场次。",
     "每场 imagePrompt 是不少于 40 字的单段提示词，遵守统一画风，只描述一个画面，不得拼图、出现可读文字、Logo 或水印。每场 videoPrompt 不少于 100 字。",
-    "videoPrompt 开头写所给真实时长、统一画风、画幅、镜头质感与参考主体，连续覆盖该时长。15秒场次使用0-3、3-6、6-9、9-12、12-15秒；其他时长按真实时长分段。写清可见动作、位置、运镜与反馈。imagePrompt 只写冻结起始状态，不得用随后、然后、逐渐等串联多个时刻，不生成可读文字或字幕。",
+    "videoPrompt 开头写所给真实时长、统一画风、画幅、镜头质感与参考主体，连续覆盖该时长。分段跟随动作、停顿和接话节奏，与 motionBeats 的起止一致。写清可见动作、位置、运镜与反馈。imagePrompt 只写冻结起始状态，不得用随后、然后、逐渐等串联多个时刻，不生成可读文字或字幕。",
     "videoPrompt 用所给资产原名描述主体，不自行生成图片编号或绑定声明；服务端会在开头编入固定参考槽位。如确需数字引用，只能使用所给 imageReferenceSlots 的对应编号。槽位待用户绑定，不能声称图片已经存在。",
   ].join("\n\n");
 }
@@ -676,7 +737,7 @@ export function validateFirstEpisode(
   const issues: StructuredValidationIssue[] = [];
   if (targetDurationSeconds && Number.isFinite(targetDurationSeconds)) {
     const plannedSeconds = firstEpisode.scenes.reduce((sum, scene) => sum + scene.durationSeconds, 0);
-    const tolerance = Math.max(15, targetDurationSeconds * 0.15);
+    const tolerance = episodeDurationTolerance(targetDurationSeconds);
     if (Math.abs(plannedSeconds - targetDurationSeconds) > tolerance) {
       issues.push({
         code: "episode_duration_out_of_range",
@@ -700,32 +761,24 @@ export function validateFirstEpisode(
       ])
     : null;
   for (const [index, scene] of firstEpisode.scenes.entries()) {
-    issues.push(...validateSceneDialoguePrompt(scene.videoPrompt, canonicalSceneDialogue(scene)).map(issue => ({ ...issue, path: `firstEpisode.scenes.${index}.${issue.path}` })));
-    issues.push(...validateSingleFramePrompt(scene.imagePrompt).map(issue => ({ ...issue, path: `firstEpisode.scenes.${index}.${issue.path}` })));
+    const compiled = !!scene.shotCues && !scene.productionDesign;
+    for (const [lineIndex, line] of scene.dialogue.entries()) {
+      if (!compiled && assetKeys && !assetKeys.has(`character:${line.speaker}`))
+        issues.push({ code: "unknown_dialogue_speaker", path: `firstEpisode.scenes.${index}.dialogue.${lineIndex}.speaker`,
+          message: `Use a registered character for speaker ${line.speaker}.` });
+    }
+    // A short reply can also occur in a camera cue or an asset name. Compare the
+    // entire labelled ledger when present. Free-form drafts still need attribution checks.
+    const block = sceneDialogueBlock(scene.dialogue, locale === "en");
+    if (block && !scene.videoPrompt.endsWith(`\n${block}`))
+      issues.push(...validateSceneDialoguePrompt(scene.videoPrompt, canonicalSceneDialogue(scene)).map(issue => ({ ...issue, path: `firstEpisode.scenes.${index}.${issue.path}` })));
+    if (!compiled)
+      issues.push(...validateSingleFramePrompt(scene.imagePrompt).map(issue => ({ ...issue, path: `firstEpisode.scenes.${index}.${issue.path}` })));
     if (scene.productionDesign) {
-      if (scene.continuity) {
-        for (const key of ["body", "hands", "gaze", "screenDirection", "props"] as const) {
-          if (scene.productionDesign.startState[key] !== scene.continuity.startState[key])
-            issues.push({ code: "scene_start_state_changed", path: `firstEpisode.scenes.${index}.productionDesign.startState.${key}`, message: `Preserve the frozen continuity.startState.${key}; subsequent actions belong in motionBeats and continuity.endState.` });
-        }
-      }
-      for (const message of validatePanelProductionDesign(scene.productionDesign, scene.durationSeconds, scene.characters))
+      // A speaker may have no visible performance. Never invent acting notes to complete the cast.
+      for (const message of validatePanelProductionDesign(scene.productionDesign, scene.durationSeconds, scene.characters, { allowPartialActing: true }))
         issues.push({ code: "production_design_invalid", path: `firstEpisode.scenes.${index}.productionDesign`, message });
     }
-    const ranges = scene.durationSeconds === 15 ? [
-      /0\s*[-–]\s*3\s*(?:秒|s)/i,
-      /3\s*[-–]\s*6\s*(?:秒|s)/i,
-      /6\s*[-–]\s*9\s*(?:秒|s)/i,
-      /9\s*[-–]\s*12\s*(?:秒|s)/i,
-      /12\s*[-–]\s*15\s*(?:秒|s)/i,
-    ] : [];
-    if (ranges.some((pattern) => !pattern.test(scene.videoPrompt)))
-      issues.push({
-        code: "video_prompt_timeline_incomplete",
-        path: `firstEpisode.scenes.${index}.videoPrompt`,
-        message:
-          "Include all five required three-second ranges through 15 seconds.",
-      });
     const usedReferenceNumbers = new Set<number>();
     const referencedAssets = new Set<string>();
     for (const slot of scene.imageReferenceSlots) {
@@ -758,6 +811,9 @@ export function validateFirstEpisode(
       ...scene.props.map((name) => `prop:${name}`),
     ];
     for (const assetKey of requiredAssets) {
+      // Temporary sets, extras and ordinary objects can appear in the script
+      // without an image library entry. Only registered assets receive bindings.
+      if (compiled && assetKeys && !assetKeys.has(assetKey)) continue;
       if (!referencedAssets.has(assetKey))
         issues.push({
           code: "video_reference_asset_missing",
@@ -817,15 +873,8 @@ export class StoryPackageGenerationError extends Error {
 function validateStoryPackage(
   storyPackage: StoryPackage,
   episodeCount: number,
-  locale: "zh" | "en",
 ) {
-  const issues: Array<{ code: string; path: string; message: string }> = [];
-  if (storyPackage.format.episodeCount !== episodeCount)
-    issues.push({
-      code: "episode_count_mismatch",
-      path: "format.episodeCount",
-      message: `Must equal the requested ${episodeCount} episodes.`,
-    });
+  const issues = validateStoryPackagePlan(storyPackage, episodeCount);
   if (storyPackage.episodeOutlines.length !== episodeCount)
     issues.push({
       code: "episode_outline_count_mismatch",
@@ -840,59 +889,6 @@ function validateStoryPackage(
         message: "Episode numbers must be consecutive and start at 1.",
       });
       break;
-    }
-  }
-  const expectedVolumes = Math.ceil(episodeCount / 10);
-  if (storyPackage.volumes.length !== expectedVolumes)
-    issues.push({
-      code: "volume_count_mismatch",
-      path: "volumes",
-      message: `Create exactly ${expectedVolumes} volumes, grouping up to 10 episodes in each.`,
-    });
-  for (const [index, volume] of storyPackage.volumes.entries()) {
-    const start = index * 10 + 1;
-    const end = Math.min((index + 1) * 10, episodeCount);
-    const range = parseEpisodeRange(volume.episodeRange);
-    if (range?.[0] !== start || range?.[1] !== end) {
-      issues.push({
-        code: "volume_range_invalid",
-        path: `volumes.${index}.episodeRange`,
-        message: `This volume must cover episodes ${start}-${end}.`,
-      });
-    }
-  }
-  for (const [index, scene] of storyPackage.firstEpisode.scenes.entries()) {
-    const prompt = scene.videoPrompt;
-    const ranges = scene.durationSeconds === 15 ? [
-      /0\s*[-–]\s*3\s*(?:秒|s)/i,
-      /3\s*[-–]\s*6\s*(?:秒|s)/i,
-      /6\s*[-–]\s*9\s*(?:秒|s)/i,
-      /9\s*[-–]\s*12\s*(?:秒|s)/i,
-      /12\s*[-–]\s*15\s*(?:秒|s)/i,
-    ] : [];
-    if (ranges.some((pattern) => !pattern.test(prompt)))
-      issues.push({
-        code: "video_prompt_timeline_incomplete",
-        path: `firstEpisode.scenes.${index}.videoPrompt`,
-        message:
-          "Include all five required three-second ranges through 15 seconds.",
-      });
-    const usedReferenceNumbers = new Set<number>();
-    for (const slot of scene.imageReferenceSlots) {
-      if (usedReferenceNumbers.has(slot.number))
-        issues.push({
-          code: "video_reference_slot_duplicate",
-          path: `firstEpisode.scenes.${index}.imageReferenceSlots`,
-          message: `Reference slot ${slot.number} is repeated.`,
-        });
-      usedReferenceNumbers.add(slot.number);
-      const marker = inputMarker(slot.number, locale);
-      if (!marker.test(prompt))
-        issues.push({
-          code: "video_reference_marker_missing",
-          path: `firstEpisode.scenes.${index}.videoPrompt`,
-          message: `Include the matching reference marker for slot ${slot.number}.`,
-        });
     }
   }
   return issues;

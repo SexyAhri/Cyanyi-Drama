@@ -4,7 +4,8 @@ import { prisma } from "@/lib/server/prisma";
 import { parseApprovedScreenplay } from "@/lib/novel/approved-screenplay-parser";
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
 import { StoryPackageSchema, StoryPackageFirstEpisodeSchema, type StoryPackage } from "./story-package-contract";
-import { canonicalSceneDialogue } from "./story-quality-contract";
+import { planStoryShots, type ShotRange } from "./story-shot-plan";
+import { projectShotRange } from "./project-shot-range";
 
 export function renderPackageScene(scene: StoryPackage["firstEpisode"]["scenes"][number]) {
   return [
@@ -25,6 +26,48 @@ function renderLegacyPackageScene(scene: StoryPackage["firstEpisode"]["scenes"][
   ].join("\n");
 }
 
+export function buildShotDrafts(story: StoryPackage, deliverableId: string, limits: ShotRange) {
+  const shots = planStoryShots(story, limits);
+  let elapsed = 0, panelIndex = 0;
+  return story.firstEpisode.scenes.map((scene, i) => {
+    const parsed = parseApprovedScreenplay(renderPackageScene(scene))[0];
+    return shots[i].map((shot, clipPanelIndex) => {
+      const dialogueLines = shot.lines.map(line => ({
+        ...line, sourceId: line.id, id: randomUUID(),
+        delivery: parsed.lines[line.order]?.kind ?? "dialogue",
+      }));
+      const spoken = dialogueLines.filter(line => line.delivery === "dialogue");
+      const speakers = [...new Set(spoken.map(line => line.speaker))];
+      const design = scene.productionDesign;
+      const srtStart = elapsed;
+      elapsed += shot.duration;
+      return { dialogueLines, panel: {
+        clipPanelIndex, panelIndex: panelIndex++, sceneNumber: scene.sceneNumber - 1,
+        description: shot.description, cameraMove: shot.camera, locationName: scene.location,
+        charactersJson: JSON.stringify(shot.characters), propsJson: JSON.stringify(shot.props),
+        imagePrompt: shot.imagePrompt, videoPrompt: shot.videoPrompt,
+        durationSeconds: shot.duration, srtStart, srtEnd: elapsed,
+        speakingCharacter: speakers.length === 1 ? speakers[0] : null,
+        lipSyncText: speakers.length === 1 ? spoken.map(line => line.content).join("\n") : null,
+        voiceoverText: dialogueLines.filter(line => line.delivery === "voiceover").map(line => line.content).join("\n") || null,
+        subtitleText: dialogueLines.map(line => line.speaker + "：" + line.content).join("\n"),
+        endStateJson: JSON.stringify(shot.end), startStateJson: JSON.stringify(shot.start),
+        motionBeatsJson: JSON.stringify(shot.motionBeats),
+        actingNotesJson: design ? JSON.stringify({ characters: design.acting.filter(actor => shot.characters.includes(actor.name)) }) : null,
+        photographyRules: design ? JSON.stringify({ ...design.photography, camera: shot.camera }) : null,
+        vfxCuesJson: JSON.stringify(shot.vfx ?? []), sfxCuesJson: JSON.stringify(shot.sfx ?? []),
+        worldContextJson: JSON.stringify({ source: "story-package", deliverableId, ...design?.worldContext,
+          sceneNumber: scene.sceneNumber, imageReferenceSlots: shot.slots, dialogueLedger: dialogueLines,
+          continuityTransitions: clipPanelIndex === shots[i].length - 1 ? scene.continuity?.transitions ?? [] : [],
+          keyframeMoment: "start",
+          referenceScopes: shot.slots.map(slot => ({ assetName: slot.name,
+            inherit: ["已确认的资产外观设定"], exclude: ["参考图中的临时姿态和动作"] })) }),
+        status: "draft",
+      } };
+    });
+  });
+}
+
 /** Copy approved package material into the existing editors, without an LLM call. */
 export async function seedPackageProduction(tx: Prisma.TransactionClient, input: {
   userId: string; projectId: string; episodeId: string; deliverableId: string; story: StoryPackage;
@@ -32,7 +75,7 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
 }) {
   const episode = await tx.episode.findFirst({
     where: { id: input.episodeId, projectId: input.projectId, project: { userId: input.userId } },
-    include: { clips: true, storyboard: true, voiceLines: true },
+    include: { clips: true, storyboard: true, voiceLines: true, project: { select: { config: { select: { videoModel: true } } } } },
   });
   const activeSource = episode?.activeSourceId ? await tx.episodeSourceVersion.findUnique({ where: { id: episode.activeSourceId } }) : null;
   const content = input.story.firstEpisode.scenes.map(renderPackageScene).join("\n\n");
@@ -49,14 +92,17 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
   const storyboardId = randomUUID();
   await tx.storyboard.create({ data: { id: storyboardId, projectId: input.projectId,
     episodeId: episode.id, status: "director_review_required" } });
-  let elapsed = 0, lineIndex = 0;
+  const limits = await projectShotRange(tx, input.userId, episode.project.config?.videoModel);
+  const drafts = buildShotDrafts(input.story, input.deliverableId, limits);
+  let lineIndex = 0;
   for (const [clipIndex, scene] of input.story.firstEpisode.scenes.entries()) {
-    const clipId = randomUUID(), panelId = randomUUID();
+    const clipId = randomUUID();
     const sceneText = renderPackageScene(scene);
     const sourceText = usesLegacyFormat ? renderLegacyPackageScene(scene) : sceneText;
     const parsed = parseApprovedScreenplay(sceneText)[0];
+    const time = scene.heading.match(/[·•]\s*(凌晨|黎明|清晨|晨|早晨|早|上午|正午|中午|午后|下午|黄昏|傍晚|夜晚|深夜|夜|日|白天|day|night|morning|afternoon|evening)\s*$/iu)?.[1];
     const screenplay = screenplayConversionSchema.parse({ clipId, originalText: sourceText, scenes: [{
-      sceneNumber: 0, heading: { intExt: /外景|\bEXT\b/i.test(scene.heading) ? "EXT" : parsed.intExt, location: scene.location, time: parsed.time },
+      sceneNumber: 0, heading: { intExt: /外景|\bEXT\b/i.test(scene.heading) ? "EXT" : parsed.intExt, location: scene.location, time: time ?? parsed.time },
       description: `镜头：${scene.camera}\n声音：${scene.sound}`, characters: scene.characters,
       content: [{ type: "action", text: scene.action }, ...parsed.lines.map(line =>
         line.kind === "voiceover" ? { type: "voiceover", character: line.character, text: line.text } :
@@ -65,43 +111,17 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
     await tx.storyClip.create({ data: { id: clipId, projectId: input.projectId, episodeId: episode.id,
       clipIndex, summary: scene.heading, content: sourceText, screenplay: JSON.stringify(screenplay),
       charactersJson: JSON.stringify(scene.characters), locationsJson: JSON.stringify([scene.location]),
-      propsJson: JSON.stringify(scene.props), status: "screenplay_ready", shotCount: 1 } });
-    // A scene-level prompt is an editable draft, never an automatically approved shot plan.
-    const dialogueLines = canonicalSceneDialogue(scene).map(line => ({ ...line, sourceId: line.id, id: randomUUID(),
-      delivery: parsed.lines.find(parsedLine => parsedLine.text === line.content && (parsedLine.character ?? "旁白") === line.speaker)?.kind ?? "dialogue" }));
-    const spokenLines = dialogueLines.filter(line => line.delivery === "dialogue");
-    const dialogueSpeakers = [...new Set(spokenLines.map(line => line.speaker))];
-    await tx.storyboardPanel.create({ data: { id: panelId, storyboardId, clipId, clipPanelIndex: 0,
-      panelIndex: clipIndex, sceneNumber: scene.sceneNumber - 1, description: scene.action,
-      cameraMove: scene.camera, locationName: scene.location, charactersJson: JSON.stringify(scene.characters),
-      propsJson: JSON.stringify(scene.props), imagePrompt: scene.imagePrompt, videoPrompt: scene.videoPrompt,
-      durationSeconds: scene.durationSeconds, srtStart: elapsed, srtEnd: elapsed + scene.durationSeconds,
-      speakingCharacter: dialogueSpeakers.length === 1 ? dialogueSpeakers[0] : null,
-      lipSyncText: dialogueSpeakers.length === 1 ? spokenLines.map(line => line.content).join("\n") : null,
-      voiceoverText: dialogueLines.filter(line => line.delivery === "voiceover").map(line => line.content).join("\n") || null,
-      subtitleText: scene.dialogue.map(line => `${line.speaker}：${line.line}`).join("\n"),
-      endStateJson: JSON.stringify(scene.continuity?.endState ?? { body: scene.endState }),
-      startStateJson: scene.productionDesign ? JSON.stringify(scene.productionDesign.startState) : null,
-      motionBeatsJson: scene.productionDesign ? JSON.stringify(scene.productionDesign.motionBeats) : null,
-      actingNotesJson: scene.productionDesign ? JSON.stringify({ characters: scene.productionDesign.acting }) : null,
-      photographyRules: scene.productionDesign ? JSON.stringify(scene.productionDesign.photography) : null,
-      vfxCuesJson: scene.productionDesign ? JSON.stringify(scene.productionDesign.vfxCues) : null,
-      sfxCuesJson: scene.productionDesign ? JSON.stringify(scene.productionDesign.sfxCues) : null,
-      sourceEvidenceJson: JSON.stringify([sourceText]),
-      worldContextJson: JSON.stringify({ source: "story-package", deliverableId: input.deliverableId,
-        ...scene.productionDesign?.worldContext,
-        sceneNumber: scene.sceneNumber, imageReferenceSlots: scene.imageReferenceSlots,
-        dialogueLedger: dialogueLines,
-        continuityTransitions: scene.continuity?.transitions ?? [], keyframeMoment: "start",
-        referenceScopes: scene.imageReferenceSlots.map(slot => ({ assetName: slot.name,
-          inherit: ["已确认的资产外观设定"], exclude: ["参考图中的临时姿态和动作"] })) }), status: "draft" } });
-    for (const line of dialogueLines) {
-      const speaker = line.speaker;
-      await tx.voiceLine.create({ data: { id: line.id, episodeId: episode.id, lineIndex: lineIndex++,
-        speaker, content: line.content, delivery: line.delivery, matchedPanelId: panelId,
-        voiceProfilePrompt: input.story.characters.find(character => character.name === speaker)?.voiceStyle || null } });
+      propsJson: JSON.stringify(scene.props), status: "screenplay_ready", shotCount: drafts[clipIndex].length } });
+    for (const { panel, dialogueLines } of drafts[clipIndex]) {
+      const panelId = randomUUID();
+      await tx.storyboardPanel.create({ data: { ...panel, id: panelId, storyboardId, clipId,
+        sourceEvidenceJson: JSON.stringify([sourceText]) } });
+      for (const line of dialogueLines) {
+        await tx.voiceLine.create({ data: { id: line.id, episodeId: episode.id, lineIndex: lineIndex++,
+          speaker: line.speaker, content: line.content, delivery: line.delivery, matchedPanelId: panelId,
+          voiceProfilePrompt: input.story.characters.find(character => character.name === line.speaker)?.voiceStyle || null } });
+      }
     }
-    elapsed += scene.durationSeconds;
   }
   return true;
 }

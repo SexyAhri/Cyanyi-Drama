@@ -4,20 +4,21 @@ import { z } from "zod";
 
 import type { StructuredValidationIssue } from "@/lib/llm/structured-output";
 
-export const DEFAULT_EPISODE_TARGET_SECONDS = 120;
-export const MIN_EPISODE_TARGET_SECONDS = 60;
-export const MAX_EPISODE_DURATION_SECONDS = 180;
+import {
+  DEFAULT_EPISODE_TARGET_SECONDS,
+  MIN_EPISODE_TARGET_SECONDS,
+  MAX_EPISODE_DURATION_SECONDS,
+  isEpisodeTargetDurationSeconds,
+} from "./episode-duration";
+
+export {
+  DEFAULT_EPISODE_TARGET_SECONDS,
+  MIN_EPISODE_TARGET_SECONDS,
+  MAX_EPISODE_DURATION_SECONDS,
+  isEpisodeTargetDurationSeconds,
+};
 export const EPISODE_PRODUCTION_PLAN_VERSION = 1;
 export const MAX_ADAPTATION_SOURCE_UNITS = 500;
-
-export function isEpisodeTargetDurationSeconds(value: unknown): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= MIN_EPISODE_TARGET_SECONDS &&
-    value <= MAX_EPISODE_DURATION_SECONDS
-  );
-}
 
 const nonEmptyText = z.string().trim().min(1);
 const unitId = z.string().regex(/^U\d{4,}$/);

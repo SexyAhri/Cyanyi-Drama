@@ -18,14 +18,13 @@ function fixture() {
   return story;
 }
 
-function run(story = fixture(), mutate?: (value: Record<string, unknown>, call: number) => void, constraints?: StoryProductionConstraints) {
-  const responses = phaseResponses(story).slice(-story.firstEpisode.scenes.length - 1);
-  let count = 0;
+function run(story = fixture(), mutate?: (value: Record<string, unknown>) => void, constraints?: StoryProductionConstraints) {
+  const draft = phaseResponses(story).at(-story.firstEpisode.scenes.length - 1);
   const request = vi.fn();
   const runPhase: StoryPhaseRunner = async phase => {
     request(phase);
-    const value = structuredClone(responses.shift()) as Record<string, unknown>;
-    mutate?.(value, count++);
+    const value = structuredClone(draft) as Record<string, unknown>;
+    mutate?.(value);
     const normalized = phase.normalizeRaw ? phase.normalizeRaw(value) : value;
     const data = phase.schema.parse(normalized);
     const issues = phase.validate?.(data) ?? [];
@@ -33,66 +32,87 @@ function run(story = fixture(), mutate?: (value: Record<string, unknown>, call: 
     return data;
   };
   const result = generateStoryPackageFirstEpisode({
-    request: runPhase, locale: "zh", assets: story, context: {}, targetSeconds: constraints?.targetDurationSeconds ?? 95, constraints, designTask: "Design only",
-    validate: episode => validateFirstEpisode(episode, "zh", story),
+    request: runPhase, locale: "zh", assets: story, context: {},
+    targetSeconds: constraints?.targetDurationSeconds ?? 95, constraints,
+    style: story.format.artStyle, ratio: story.format.aspectRatio,
   });
   return { result, request };
 }
 
-describe("asset-bound first episode phases", () => {
-  it("allows exactly two 30-second dramatic scenes without forcing four scene drafts", async () => {
+describe("first episode script and local direction", () => {
+  it("preserves explicit dramatic scene count, retimes the script and never requests a second copy of the performance", async () => {
     const story = fixture();
-    story.firstEpisode.targetDurationSeconds = 60;
-    story.firstEpisode.scenes = story.firstEpisode.scenes.slice(0, 2).map(scene => ({ ...scene, durationSeconds: 30,
-      videoPrompt: scene.videoPrompt.replace("15 秒", "30 秒") + "15-30 秒：阿青将零件放回炉边。",
-      productionDesign: { ...scene.productionDesign!, motionBeats: [{ startSecond: 0, endSecond: 30, action: "检查并放下零件", camera: "前推" }] } }));
+    story.firstEpisode.scenes = story.firstEpisode.scenes.slice(0, 2);
     const { result, request } = run(story, undefined, { sceneCount: 2, targetDurationSeconds: 60 });
-    expect((await result).scenes).toHaveLength(2);
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(request.mock.calls[0][0].task).toContain("恰好 2 个连续戏剧场次");
-  });
-  it("rejects media design that changes frozen boundary states or omits dialogue", async () => {
-    await expect(run(fixture(), (value, call) => {
-      if (call === 1) (value.productionDesign as { startState: { hands: string } }).startState.hands = "已经空手";
-    }).result).rejects.toThrow("frozen_start_state_changed");
-    await expect(run(fixture(), (value, call) => {
-      if (call === 1) value.videoPrompt = String(value.videoPrompt).replace("这是什么？", "");
-    }).result).rejects.toThrow("dialogue_prompt_missing_or_reordered");
-  });
-  it.each(["omitted", "invalid"])("compiles %s redundant slots without corrective model calls, preserving action and dialogue", async mode => {
-    const story = fixture();
-    const { result, request } = run(story, (value, call) => {
-      if (!call) return;
-      if (mode === "omitted") delete value.imageReferenceSlots;
-      else value.imageReferenceSlots = [{ number: 99, kind: "prop", name: "不存在" }];
-    });
-    const episode = await result;
-    expect(request).toHaveBeenCalledTimes(7);
-    expect(validateFirstEpisode(episode, "zh", story, 95)).toEqual([]);
-    episode.scenes.forEach((scene, index) => {
-      expect(scene.imageReferenceSlots).toEqual(buildSceneReferenceSlots(story.firstEpisode.scenes[index]));
-      expect(scene.action).toBe(story.firstEpisode.scenes[index].action);
-      expect(scene.dialogue).toEqual(story.firstEpisode.scenes[index].dialogue);
-    });
-    const schema = request.mock.calls[1][0].schema;
-    expect(schema.safeParse({}).success).toBe(false);
+    expect((await result).scenes.map(s => s.durationSeconds)).toEqual([30, 30]);
+    expect(request).toHaveBeenCalledTimes(1);
+    const phase = request.mock.calls[0][0];
+    expect(phase.task).toContain("恰好 2 个连续戏剧场次");
+    const fields = phase.schema.shape.firstEpisode.shape.scenes.element.shape;
+    for (const key of ["imagePrompt", "videoPrompt", "imageReferenceSlots", "sceneNumber", "productionDesign"])
+      expect(fields).not.toHaveProperty(key);
+    await expect(run(story, undefined, { sceneCount: 3 }).result).rejects.toThrow("story_constraint_mismatch");
   });
 
-  it.each(["props", "characters", "location", "speaker"])("rejects unregistered %s before any design request", async field => {
-    const { result, request } = run(fixture(), (value, call) => {
-      if (call) return;
+  it("uses the written opening, camera and dialogue in one request even when redundant design fields conflict", async () => {
+    const story = fixture();
+    story.characters.push({ ...story.characters[0], name: "老周" });
+    story.firstEpisode.scenes[0].dialogue.push({ speaker: "老周", line: "我看看。" });
+    const { result, request } = run(story, value => {
       const scene = (value.firstEpisode as { scenes: Array<Record<string, unknown>> }).scenes[0];
-      if (field === "speaker") (scene.dialogue as Array<{ speaker: string }>)[0].speaker = "不存在";
-      else scene[field] = field === "location" ? "不存在" : ["不存在"];
+      Object.assign(scene, {
+        sceneNumber: 99, opening: "阿青站在桌前。然后他举起工具。",
+        beats: [{ camera: "中景", action: "阿青举起工具" }, { camera: "近景", action: "老周接过工具" }],
+        imageReferenceSlots: [{ number: 99, kind: "prop", name: "不存在" }],
+        videoPrompt: "老周说：“这是什么？”", imagePrompt: "另一个瞬间",
+        productionDesign: { startState: { body: "已经空手" } },
+      });
     });
-    await expect(result).rejects.toThrow();
+    const episode = await result;
+    const scene = episode.scenes[0];
     expect(request).toHaveBeenCalledTimes(1);
+    expect(scene.sceneNumber).toBe(1);
+    expect(scene.imagePrompt).toContain("阿青站在桌前");
+    expect(scene.imagePrompt).not.toMatch(/举起工具|另一个瞬间|已经空手/);
+    expect(scene.shotCues?.beats.map(beat => beat.action)).toEqual(["阿青举起工具", "老周接过工具"]);
+    expect(scene.videoPrompt).toContain("第1句【阿青】“这是什么？”\n第2句【老周】“我看看。”");
+    expect(scene.videoPrompt.match(/这是什么？/g)).toHaveLength(1);
+    expect(scene.imageReferenceSlots).toEqual(buildSceneReferenceSlots(scene));
+    expect(scene.dialogue).toEqual(story.firstEpisode.scenes[0].dialogue);
+    expect(validateFirstEpisode(episode, "zh", story, 95)).toEqual([]);
+  });
+
+  it("retains temporary places, speakers and ordinary items in the script without binding another entity's image", async () => {
+    const story = fixture();
+    const scene = story.firstEpisode.scenes[0];
+    scene.location = "杂货铺门口";
+    scene.dialogue = [{ speaker: "摊主", line: "青砖拿走吧。" }];
+    scene.props = ["青砖"];
+    scene.action = "阿青在杂货铺门口拿起青砖。";
+    const { result, request } = run(story);
+    const episode = await result;
+    expect(request).toHaveBeenCalledTimes(1);
+    const first = episode.scenes[0];
+    expect(first.location).toBe(scene.location);
+    expect(first.action).toBe(scene.action);
+    expect(first.dialogue).toEqual(scene.dialogue);
+    expect(first.imagePrompt).toContain("杂货铺门口");
+    expect(first.videoPrompt).not.toContain("亲戚家屋与门前");
+    expect(first.imageReferenceSlots).toEqual([{ number: 1, kind: "character", name: "阿青" }]);
+    expect(validateFirstEpisode(episode, "zh", story, 95)).toEqual([]);
+    first.imageReferenceSlots.push({ number: 2, kind: "location", name: "不存在" });
+    expect(validateFirstEpisode(episode, "zh", story)).toContainEqual(expect.objectContaining({ code: "video_reference_asset_unknown" }));
+  });
+
+  it("rejects a line with no speaker rather than erasing or reassigning the line", async () => {
+    const story = fixture();
+    story.firstEpisode.scenes[0].dialogue.push({ speaker: "", line: "谁把工具拿走了？" });
+    await expect(run(story).result).rejects.toThrow();
   });
 
   it("accepts presentation-only name variants without changing dramatic text", async () => {
     const story = fixture();
-    const { result } = run(story, (value, call) => {
-      if (call) return;
+    const { result } = run(story, value => {
       const scene = (value.firstEpisode as { scenes: Array<Record<string, unknown>> }).scenes[0];
       scene.characters = [" ‘阿 青’ "];
       scene.props = [" 旧 棉袄 "];
@@ -102,40 +122,48 @@ describe("asset-bound first episode phases", () => {
     const episode = await result;
     expect(episode.scenes[0].characters).toEqual(["阿青"]);
     expect(episode.scenes[0].props).toEqual(["旧棉袄"]);
+    expect(episode.scenes[0].location).toBe("亲戚家屋与门前");
     expect(episode.scenes[0].dialogue).toEqual(story.firstEpisode.scenes[0].dialogue);
   });
 
-  it("permits no registered props but rejects an invented prop", async () => {
-    const story = makePackage();
-    story.props = [];
-    story.firstEpisode.scenes.forEach(scene => {
-      scene.props = [];
-      scene.videoPrompt = scene.videoPrompt.replace(/图片\s*\d+（[^）]+）[。，]?/g, "");
-    });
-    expect((await run(story).result).scenes.every(scene => scene.imageReferenceSlots.length === 2)).toBe(true);
-    await expect(run(story, (value, call) => {
-      if (!call) (value.firstEpisode as { scenes: Array<{ props: string[] }> }).scenes[0].props = ["布包"];
-    }).result).rejects.toThrow();
-  });
-
-  it("rejects a registered speaker absent from this scene", async () => {
+  it("adds a registered speaker once without inventing acting or repeating requests", async () => {
     const story = fixture();
-    story.characters.push({ ...story.characters[0], name: "大伯" });
-    const { result } = run(story, (value, call) => {
-      if (!call) (value.firstEpisode as { scenes: Array<{ dialogue: Array<{ speaker: string }> }> }).scenes[0].dialogue[0].speaker = "大伯";
-    });
-    await expect(result).rejects.toThrow("draft_speaker_not_present");
+    const speaker = "外门采买管事";
+    story.characters.push({ ...story.characters[0], name: speaker });
+    const scene = structuredClone(story.firstEpisode.scenes[0]);
+    scene.sceneNumber = 7;
+    scene.dialogue = [{ speaker: "「外门采买管事」", line: "这是什么？" }, { speaker, line: "还要多久？" }];
+    story.firstEpisode.scenes.push(scene);
+    const { result, request } = run(story);
+    const episode = await result;
+    expect(request).toHaveBeenCalledTimes(1);
+    const seventh = episode.scenes[6];
+    expect(seventh.characters).toEqual(["阿青", speaker]);
+    expect(seventh.dialogue).toEqual(scene.dialogue.map(line => ({ ...line, speaker })));
+    expect(seventh.productionDesign).toBeUndefined();
+    expect(seventh.imageReferenceSlots).toEqual(buildSceneReferenceSlots(seventh));
+    expect(seventh.videoPrompt).toContain(`图片 2（角色参考：${speaker}）`);
+    expect(episode.scenes[0].characters).toEqual(["阿青"]);
+    expect(scene.characters).toEqual(["阿青"]);
+    expect(validateFirstEpisode(episode, "zh", story, 95)).toEqual([]);
   });
 
-  it("does not let reference headers replace missing timing or directing data", async () => {
-    await expect(run(fixture(), (value, call) => {
-      if (call === 1) value.videoPrompt = "站立";
-    }).result).rejects.toThrow();
-    await expect(run(fixture(), (value, call) => {
-      if (call === 1) delete value.productionDesign;
-    }).result).rejects.toThrow();
-    await expect(run(fixture(), (value, call) => {
-      if (call === 1) value.videoPrompt = "站立，镜头缓缓移动，人物回头。".repeat(20);
-    }).result).rejects.toThrow("video_prompt_timeline_incomplete");
+  it.each(["阿青说：“这是什么？”", "阿青说：“让我看看。这是什么？”", "老周说：“这是什么？”阿青说：“让我看看。”"])("still detects invalid spoken passages in old designs (%s)", speech => {
+    const story = makePackage();
+    const scene = story.firstEpisode.scenes[0];
+    scene.dialogue.push({ speaker: "阿青", line: "让我看看。" });
+    scene.videoPrompt = scene.videoPrompt.replace("阿青说：“这是什么？”", speech);
+    expect(validateFirstEpisode(story.firstEpisode, "zh", story).some(issue => issue.code.startsWith("dialogue_prompt_"))).toBe(true);
+  });
+
+  it("retains strict timing, acting and single-frame validation for previously generated designs", () => {
+    const story = makePackage();
+    const scene = story.firstEpisode.scenes[0];
+    scene.productionDesign!.acting[0].name = "不存在";
+    scene.productionDesign!.motionBeats[0].endSecond += 5;
+    scene.imagePrompt += "然后举起工具。";
+    const issues = validateFirstEpisode(story.firstEpisode, "zh", story);
+    expect(issues.filter(issue => issue.code === "production_design_invalid").length).toBeGreaterThan(1);
+    expect(issues).toContainEqual(expect.objectContaining({ code: "image_prompt_multiple_moments" }));
   });
 });

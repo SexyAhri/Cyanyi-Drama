@@ -1,26 +1,32 @@
 import { z } from "zod";
 import type { StructuredValidationIssue } from "@/lib/llm/structured-output";
 import {
+  completeGeneratedScene,
   StoryPackageAssetsGenerationSchema,
   StoryPackageFirstEpisodeGenerationSchema,
   StoryPackageSchema,
   type StoryPackage,
 } from "./story-package-contract";
 import { renderStoryPackageAssets } from "./story-package-document";
-import { buildSceneReferenceSlots, canonicalStoryAssetName, compileSceneDesignReferences, validateSceneReferenceAnnotations } from "./story-scene-references";
+import { buildSceneReferenceSlots, sceneCastWithSpeakers, validateSceneReferenceAnnotations } from "./story-scene-references";
 import { canonicalSceneDialogue, validateStoryProductionConstraints, type StoryProductionConstraints } from "./story-quality-contract";
+import { compileScriptEpisode, normalizeScriptEpisodeResponse, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
 
 export type StoryPhase<T> = {
   title: string;
   status: string;
   task: string;
+  previousTask?: string;
   schema: z.ZodType<T>;
   validate?: (value: T) => StructuredValidationIssue[];
   normalizeRaw?: (value: unknown) => unknown;
+  script?: { sceneCount?: number; targetSeconds: number };
+  checkpoint?: (value: T) => unknown;
   context?: unknown;
   preview: (value: T) => string;
 };
 export type StoryPhaseRunner = <T>(phase: StoryPhase<T>) => Promise<T>;
+type CachedPhaseReader = <T>(phase: StoryPhase<T>) => Promise<T | undefined>;
 
 const namedEntity = z.object({
   name: z.string().trim().min(1),
@@ -178,19 +184,65 @@ const sceneDesignSchema = sceneSchema.pick({
   productionDesign: true,
 });
 
-/** Freeze dramatic scenes first; shot duration and shot count are a later directing choice. */
-export async function generateStoryPackageFirstEpisode(input: {
-  request: StoryPhaseRunner;
+type FirstEpisodeOptions = {
   locale: "zh" | "en";
   context: unknown;
   assets: Assets;
   targetSeconds: number;
-  designTask: string;
+  style: string;
+  ratio: string;
   constraints?: StoryProductionConstraints;
-  validate: (
-    episode: StoryPackage["firstEpisode"],
-  ) => StructuredValidationIssue[];
+};
+
+type LegacyDesignCache = {
+  read: CachedPhaseReader;
+  designTask: string;
+  validate: (episode: StoryPackage["firstEpisode"]) => StructuredValidationIssue[];
+};
+
+/** Generate the script once. Production prompts and timings are derived locally. */
+export async function generateStoryPackageFirstEpisode(input: FirstEpisodeOptions & {
+  request: StoryPhaseRunner;
+  legacy?: LegacyDesignCache;
 }) {
+  if (input.legacy) {
+    const saved = await readLegacyEpisode(input, input.legacy);
+    if (saved) return saved;
+  }
+  const en = input.locale === "en";
+  const count = input.constraints?.sceneCount;
+  const compile = (episode: z.infer<typeof scriptEpisodeSchema>) => compileScriptEpisode(episode, input);
+  const draft = await input.request({
+    title: en ? "Episode one dramatic draft" : "第一集故事正文",
+    status: en ? "Writing the first episode…" : "正在写第一集故事正文…",
+    context: input.context,
+    schema: z.object({ firstEpisode: scriptEpisodeSchema }),
+    normalizeRaw: normalizeScriptEpisodeResponse,
+    script: { sceneCount: count, targetSeconds: input.targetSeconds },
+    task: [
+      en
+        ? `Write firstEpisode from the first outline, aiming for ${input.targetSeconds} seconds. ${count ? `Write exactly ${count} dramatic scenes.` : "Follow the natural scene boundaries."} Include a concrete opening, action, dialogue and a payoff. Only list registered key props in props.`
+        : `只写 firstEpisode，沿用首集大纲，目标 ${input.targetSeconds} 秒。${count ? `恰好 ${count} 个连续戏剧场次。` : "按剧情自然分场。"}开场有具体行动，台词贴合人物，本集有实际进展。只有已单独建档的关键道具才列入 props，日常物品写进动作。`,
+      scriptEpisodeInstructions(input.locale),
+    ].join("\n"),
+    validate: ({ firstEpisode }) => validateStoryProductionConstraints(
+      { ...input.assets, firstEpisode: compile(firstEpisode) }, input.constraints ?? {},
+    ),
+    // The progress reader needs scene numbers even if final delivery is interrupted.
+    checkpoint: ({ firstEpisode }) => ({ firstEpisode: {
+      ...firstEpisode,
+      scenes: firstEpisode.scenes.map((scene, i) => ({ ...scene, sceneNumber: i + 1, heading: [scene.location, scene.timeOfDay].filter(Boolean).join("·") })),
+    } }),
+    preview: ({ firstEpisode }) => firstEpisode.scenes.map(scene =>
+      [[scene.location, scene.timeOfDay].filter(Boolean).join("·"), scene.action, ...scene.dialogue.map(line => `${line.speaker}：${line.line}`)].join("\n"),
+    ).join("\n\n"),
+  });
+  return compile(draft.firstEpisode);
+}
+
+// Reconstruct the exact v3 prompt fingerprints for interrupted runs only. A cache
+// miss can never start a design request. Each missing design uses its saved script.
+async function readLegacyEpisode(input: FirstEpisodeOptions, cache: LegacyDesignCache) {
   const en = input.locale === "en";
   const count = input.constraints?.sceneCount;
   const characters = input.assets.characters.map(asset => asset.name);
@@ -201,8 +253,12 @@ export async function generateStoryPackageFirstEpisode(input: {
     props: props.length ? z.array(z.enum(props)) : z.array(z.string()).length(0),
     location: z.enum(locations),
     dialogue: z.array(sceneSchema.shape.dialogue.element.extend({ speaker: z.enum(characters) })),
-  });
-  const draft = await input.request({
+  }).overwrite(scene => ({
+    ...scene,
+    // Preserve the exact normalized cast that the v3 cache used in design fingerprints.
+    characters: sceneCastWithSpeakers(scene.characters, scene.dialogue, characters),
+  }));
+  const draft = await cache.read({
     title: en ? "Episode one dramatic draft" : "第一集故事正文",
     status: en
       ? "Writing actions, dialogue and emotional payoffs…"
@@ -214,7 +270,6 @@ export async function generateStoryPackageFirstEpisode(input: {
         scenes: count ? z.array(assetBoundSceneSchema).length(count) : z.array(assetBoundSceneSchema).min(1).max(100),
       }),
     }),
-    normalizeRaw: (value) => normalizeDraftNames(value, { characters, props, locations }),
     task: (en
       ? `Write only firstEpisode: title, synopsis, endingHook, targetDurationSeconds=${input.targetSeconds}, ${count ? `exactly ${count} dramatic scenes` : "a story-appropriate number of dramatic scenes"}, with durations totaling the target. A scene is a continuous dramatic unit, not a fixed 15-second shot. Later directing may split a scene into several shots. Use only the supplied named assets. Deliver a concrete opening, causal action, speaker-specific dialogue and a local payoff following episode one's outline. Include continuity.startState/endState (body, hands, gaze, screenDirection, props) and transitions (subject, before, action, after). Verify physical causality: packing fills a bag and clears a table. Do not write image/video prompts or productionDesign yet.`
       : `只写 firstEpisode：title、synopsis、endingHook、targetDurationSeconds=${input.targetSeconds}，以及${count ? `恰好 ${count} 个连续戏剧场次` : "按剧情需要划分的连续场次"}，各场时长相加接近目标时长。场次不是固定15秒的镜头；后续导演可在一场内拆多个镜头，不能靠改标签伪造场次。只使用提供的资产名称，从1连续编号。写出具体开场、因果行动、有辨识度的对白与小事兑现。每场 continuity 写清 startState/endState（body、hands、gaze、screenDirection、props）及 transitions（subject、before、action、after）；核对物理因果，例如装袋时袋内增加而桌上减少。对白量能在本场时间内演完。本次不要写图片/视频提示词、imageReferenceSlots 或 productionDesign。`)
@@ -227,10 +282,6 @@ export async function generateStoryPackageFirstEpisode(input: {
           const issues: StructuredValidationIssue[] = [];
           if (scene.sceneNumber !== index + 1) issues.push({ code: "draft_scene_number_invalid",
             path: `firstEpisode.scenes.${index}.sceneNumber`, message: `Use scene number ${index + 1}.` });
-          for (const [lineIndex, line] of scene.dialogue.entries()) if (!scene.characters.includes(line.speaker)) issues.push({
-            code: "draft_speaker_not_present", path: `firstEpisode.scenes.${index}.dialogue.${lineIndex}.speaker`,
-            message: `${line.speaker} must be present in this scene's characters.`,
-          });
           return issues;
         },
       )],
@@ -242,10 +293,18 @@ export async function generateStoryPackageFirstEpisode(input: {
         )
         .join("\n\n"),
   });
+  if (!draft) return;
+  const script = z.object({ firstEpisode: scriptEpisodeSchema }).parse(normalizeScriptEpisodeResponse(draft));
+  // Keep the old per-scene timings alongside any already paid designs. The final
+  // episode timing pass can then adjust them together without dropping dialogue.
+  const targetSeconds = draft.firstEpisode.scenes.reduce((sum, scene) => sum + scene.durationSeconds, 0);
+  const compiled = compileScriptEpisode(script.firstEpisode, { ...input, targetSeconds });
   const scenes: StoryPackage["firstEpisode"]["scenes"] = [];
   for (const scene of draft.firstEpisode.scenes) {
     const imageReferenceSlots = buildSceneReferenceSlots(scene);
-    const design = await input.request({
+    const previousTask = `${cache.designTask}\n${en ? "Use the frozen dialogueLedger in exact order with explicit speakers. The image depicts only continuity.startState, a single starting moment; endState and transitions belong to motion/video, never the starting image." : "dialogueLedger 是唯一台词合同，逐字、按顺序、注明说话人写入视频正文。图片只描写 continuity.startState 的单一开始瞬间；endState 和 transitions 只用于动作及视频，不得提前出现在首帧。"}`;
+    const cues = scene.dialogue.map(({ speaker }, i) => en ? `Line ${i + 1} ${speaker}` : `第${i + 1}句${speaker}`).join(en ? ", " : "、");
+    const design = await cache.read({
       title: `${en ? "Scene design" : "场次视听设计"} ${scene.sceneNumber}`,
       status: `${en ? "Designing scene" : "正在设计第"} ${scene.sceneNumber}/${draft.firstEpisode.scenes.length}…`,
       context: {
@@ -266,42 +325,19 @@ export async function generateStoryPackageFirstEpisode(input: {
         story: input.context,
       },
       schema: sceneDesignSchema,
-      normalizeRaw: (value) => compileSceneDesignReferences(value, imageReferenceSlots, input.locale),
-      task: `${input.designTask}\n${en ? "Use the frozen dialogueLedger in exact order with explicit speakers. The image depicts only continuity.startState, a single starting moment; endState and transitions belong to motion/video, never the starting image." : "dialogueLedger 是唯一台词合同，逐字、按顺序、注明说话人写入视频正文。图片只描写 continuity.startState 的单一开始瞬间；endState 和 transitions 只用于动作及视频，不得提前出现在首帧。"}`,
+      previousTask: cues ? previousTask : undefined,
+      task: !cues ? previousTask : cache.designTask + "\n" + (en
+        ? `The server supplies the complete spoken track from dialogueLedger. In videoPrompt write only the timed performance, camera and sound. Stage these turns in order: ${cues}. Show when each speaker starts, pauses and reacts. Refer to the line number and speaker only. Do not quote, paraphrase or repeat any dialogue. Show only continuity.startState in imagePrompt.`
+        : `服务端会把 dialogueLedger 中每句原话和署名作为配音段自动写入视频提示词。你在 videoPrompt 中只写带时间的表演、运镜、环境声。按顺序安排开口、停顿和反应：${cues}。用角色原名和句序描述表演，留足说话时间，不复述台词，不使用引号，不另写配音段。imagePrompt 只描写 continuity.startState 的单一开始瞬间。`),
       validate: (value) =>
-        [...input.validate({
+        [...cache.validate({
           ...draft.firstEpisode,
-          scenes: [{ ...scene, ...value, imageReferenceSlots }],
-        }), ...validateSceneReferenceAnnotations(value.videoPrompt, imageReferenceSlots),
-        ...Object.entries(scene.continuity.startState).flatMap(([key, fact]) => value.productionDesign.startState[key as keyof typeof value.productionDesign.startState] === fact ? [] : [{
-          code: "frozen_start_state_changed", path: `productionDesign.startState.${key}`, message: `Preserve the approved starting fact exactly: ${fact}. The image and motion must start here.`,
-        }])],
+          scenes: [completeGeneratedScene({ ...scene, ...value, imageReferenceSlots })],
+        }), ...validateSceneReferenceAnnotations(value.videoPrompt, imageReferenceSlots)],
       preview: (value) => value.videoPrompt,
     });
-    scenes.push({ ...scene, ...design, imageReferenceSlots });
+    scenes.push(design ? completeGeneratedScene({ ...scene, ...design, imageReferenceSlots })
+      : { ...compiled.scenes[scenes.length], continuity: scene.continuity });
   }
   return { ...draft.firstEpisode, scenes };
-}
-
-function normalizeDraftNames(value: unknown, names: { characters: string[]; props: string[]; locations: string[] }) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const raw = value as Record<string, unknown>;
-  if (!raw.firstEpisode || typeof raw.firstEpisode !== "object" || Array.isArray(raw.firstEpisode)) return value;
-  const episode = raw.firstEpisode as Record<string, unknown>;
-  if (!Array.isArray(episode.scenes)) return value;
-  const canonical = (value: unknown, list: string[]) => typeof value === "string" ? canonicalStoryAssetName(value, list) : value;
-  return { ...raw, firstEpisode: { ...episode, scenes: episode.scenes.map(value => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-    const scene = value as Record<string, unknown>;
-    return { ...scene,
-      characters: Array.isArray(scene.characters) ? scene.characters.map(name => canonical(name, names.characters)) : scene.characters,
-      props: Array.isArray(scene.props) ? scene.props.map(name => canonical(name, names.props)) : scene.props,
-      location: canonical(scene.location, names.locations),
-      dialogue: Array.isArray(scene.dialogue) ? scene.dialogue.map(value => {
-        if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-        const line = value as Record<string, unknown>;
-        return { ...line, speaker: canonical(line.speaker, names.characters) };
-      }) : scene.dialogue,
-    };
-  }) } };
 }

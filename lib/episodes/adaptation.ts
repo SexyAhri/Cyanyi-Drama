@@ -41,7 +41,9 @@ export async function listEpisodeSources(input: {
   const manuscript = manuscriptId
     ? await prisma.manuscript.findUnique({ where: { id: manuscriptId } })
     : null;
+  const production = await findOwnedEpisodeWithDownstream(input);
   return {
+    hasProduction: !!production && downstreamLabels(production).length > 0,
     activeSourceId: episode.activeSourceId,
     activeSourceKind: sourceKind(episode.activeSourceKind),
     sources: sources.map(toSourceRecord),

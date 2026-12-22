@@ -47,14 +47,12 @@ function mockPhases(responses: unknown[]) {
 }
 
 describe("story package generation phases", () => {
-  it("checks frozen start states in shared validation and keeps legacy episodes readable", () => {
+  it("reads legacy episodes without requiring a second copy of the opening facts", () => {
     const episode = makePackage().firstEpisode;
     expect(validateFirstEpisode(episode, "zh")).toEqual([]);
     const changed = structuredClone(episode);
     changed.scenes[0].productionDesign!.startState.hands = "工具已放下";
-    expect(validateFirstEpisode(changed, "zh")).toContainEqual(expect.objectContaining({
-      code: "scene_start_state_changed", path: "firstEpisode.scenes.0.productionDesign.startState.hands",
-    }));
+    expect(validateFirstEpisode(changed, "zh")).toEqual([]);
     const legacy = structuredClone(episode);
     for (const scene of legacy.scenes) delete scene.continuity;
     expect(validateFirstEpisode(legacy, "zh")).toEqual([]);
@@ -73,7 +71,7 @@ describe("story package generation phases", () => {
 
     const result = await generateAndSaveStoryPackage({ ...input, onProgress: (event) => progress.push(event) });
 
-    expect(mocks.request).toHaveBeenCalledTimes(16);
+    expect(mocks.request).toHaveBeenCalledTimes(10);
     const prompts = mocks.request.mock.calls.map(([call]) => call.prompt.text as string);
     expect(prompts[1]).toContain('"priorEpisodeOutlines": []');
     expect(prompts[2]).toContain("独有集纲事件 5");
@@ -123,9 +121,32 @@ describe("story package generation phases", () => {
     expect(artifacts.size).toBe(6);
     const result = await generateAndSaveStoryPackage({ ...input, workflowId: "run", hooks });
     expect(result.storyPackage.episodeOutlines).toHaveLength(20);
-    expect(mocks.request).toHaveBeenCalledTimes(17); // 16 successes + exactly one failed request
+    expect(mocks.request).toHaveBeenCalledTimes(11); // 10 successes + exactly one failed request
     expect(hooks.recordRequest.mock.calls.filter(([event]) => (event as { reused?: boolean }).reused)).toHaveLength(3);
     expect(mocks.save.mock.calls[0][2].idempotencyKey).toBe("story-package:run");
+  });
+
+  it("keeps a failed first episode separate from validated phases and repairs it without rerunning earlier requests", async () => {
+    const story = makePackage();
+    const phases = phaseResponses(story);
+    const raw = structuredClone(phases[9]) as { firstEpisode: { scenes: Array<{ dialogue: Array<{ speaker: string; line: string }> }> } };
+    raw.firstEpisode.scenes[1].dialogue = [{ speaker: "", line: "开门。" }];
+    const artifacts = new Map<string, unknown>();
+    const hooks = {
+      assertActive: async () => {},
+      loadArtifact: async (type: string, key: string) => artifacts.get(type + key) ?? null,
+      persistArtifact: async (type: string, key: string, value: unknown) => { artifacts.set(type + key, value); },
+    };
+    mockPhases([...phases.slice(0, 9), raw]);
+    await expect(generateAndSaveStoryPackage({ ...input, hooks })).rejects.toThrow();
+    expect([...artifacts.keys()].filter(key => key.startsWith("story-package.phase"))).toHaveLength(9);
+    expect([...artifacts.keys()].filter(key => key.startsWith("story-package.episode.draft"))).toHaveLength(1);
+    expect(mocks.save).not.toHaveBeenCalled();
+    mockPhases([{ firstEpisode: { scenes: [story.firstEpisode.scenes[1]] } }]);
+    const result = await generateAndSaveStoryPackage({ ...input, hooks });
+    expect(mocks.request).toHaveBeenCalledTimes(11);
+    expect(mocks.request.mock.calls.at(-1)?.[0].prompt.text).toContain("只返回第 2 场");
+    expect(result.storyPackage.firstEpisode.scenes.map(s => s.action)).toEqual(story.firstEpisode.scenes.map(s => s.action));
   });
 
   it("plans 100 episodes in bounded batches and does not force a serial finale", async () => {
@@ -137,7 +158,7 @@ describe("story package generation phases", () => {
     mockPhases(phaseResponses(story));
     const result = await generateAndSaveStoryPackage({ ...input, setup: { ...input.setup, episodeCount: 100, storyIdea: "长篇治愈种田连载" } });
     expect(result.storyPackage.episodeOutlines).toHaveLength(100);
-    expect(mocks.request).toHaveBeenCalledTimes(32);
+    expect(mocks.request).toHaveBeenCalledTimes(26);
     const outlinePrompts = mocks.request.mock.calls.slice(1, 21).map(([call]) => call.prompt.text as string);
     expect(outlinePrompts[19]).toContain("第 96-100 集");
     expect(outlinePrompts[19]).toContain("不强行全剧完结");
@@ -154,31 +175,64 @@ describe("story package generation phases", () => {
     mockPhases(phaseResponses(makePackage()));
     mocks.save.mockRejectedValueOnce(new Error("SAVE_TEMPORARILY_UNAVAILABLE"));
     await expect(generateAndSaveStoryPackage({ ...input, workflowId: "run", hooks })).rejects.toThrow("SAVE_TEMPORARILY_UNAVAILABLE");
+    expect([...artifacts.values()]).toContainEqual(expect.objectContaining({
+      data: { firstEpisode: expect.objectContaining({ scenes: expect.arrayContaining([
+        expect.objectContaining({ sceneNumber: 6, action: "阿青检查零件。" }),
+      ]) }) },
+    }));
     await generateAndSaveStoryPackage({ ...input, workflowId: "run", hooks });
-    expect(mocks.request).toHaveBeenCalledTimes(16);
+    expect(mocks.request).toHaveBeenCalledTimes(10);
     mockPhases(phaseResponses(makePackage()));
     await generateAndSaveStoryPackage({ ...input, workflowId: "run", hooks, setup: { ...input.setup, storyIdea: "修改后的新创意" } });
-    expect(mocks.request).toHaveBeenCalledTimes(32);
+    expect(mocks.request).toHaveBeenCalledTimes(20);
     mockPhases(phaseResponses(makePackage()));
     await generateAndSaveStoryPackage({ ...input, workflowId: "run", hooks: { ...hooks, reusePreviousResults: false } });
-    expect(mocks.request).toHaveBeenCalledTimes(48);
+    expect(mocks.request).toHaveBeenCalledTimes(30);
   });
 
-  it("keeps the frozen project config and dramatic dialogue while designing individual scenes", async () => {
+  it("finishes a legacy script with only one valid saved design without requesting more designs", async () => {
+    const story = makePackage();
+    // v3 saved every paid phase separately. Simulate a failure during the second design.
+    const saved = phaseResponses(story).slice(0, 11);
+    const hooks = {
+      assertActive: async () => {}, reusePreviousResults: true,
+      loadArtifact: async () => saved.length ? { data: saved.shift(), trace: {
+        correctionAttempts: 0, tokenUsage: null, outputHash: "saved",
+      } } : null,
+      persistArtifact: vi.fn(async () => {}),
+    };
+    const { storyPackage } = await generateAndSaveStoryPackage({ ...input, hooks });
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.provider).not.toHaveBeenCalled();
+    expect(storyPackage.firstEpisode.scenes[0].productionDesign).toEqual(story.firstEpisode.scenes[0].productionDesign);
+    expect(storyPackage.firstEpisode.scenes[1].shotCues?.opening).toBe("站立");
+    expect(storyPackage.firstEpisode.scenes.map(scene => scene.dialogue)).toEqual(story.firstEpisode.scenes.map(scene => scene.dialogue));
+    expect(storyPackage.firstEpisode.scenes.map(scene => scene.continuity)).toEqual(story.firstEpisode.scenes.map(scene => scene.continuity));
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps frozen project settings and writes the script without per-scene model calls", async () => {
     const frozen = { id: "project-1", name: "冻结的项目名", description: null, config: {
       episodeTargetDurationSeconds: 95, artStyle: "anime", videoRatio: "9:16", videoResolution: "720p",
       visualEra: "source", visualEraCustom: "", workflowMode: "novel-promotion",
     } };
     mocks.project.mockResolvedValue({ ...frozen, name: "编辑后的项目名", config: { ...frozen.config, episodeTargetDurationSeconds: 180 } });
-    mockPhases(phaseResponses(makePackage()));
+    const story = makePackage();
+    story.format.aspectRatio = "16:9";
+    story.format.episodeDurationSeconds = 180;
+    mockPhases(phaseResponses(story));
     const result = await generateAndSaveStoryPackage({ ...input, projectSnapshot: frozen });
     expect(result.storyPackage.firstEpisode.scenes.map(scene => scene.dialogue)).toEqual(makePackage().firstEpisode.scenes.map(scene => scene.dialogue));
     expect(mocks.request.mock.calls[0][0].prompt.text).toContain("冻结的项目名");
     expect(mocks.request.mock.calls[0][0].prompt.text).not.toContain("编辑后的项目名");
-    const design = mocks.request.mock.calls[10][0].prompt.text;
-    expect(design).toContain("只输出 imagePrompt、videoPrompt、productionDesign 三项");
-    expect(design).toContain("imageReferenceSlots 已由服务端从冻结正文生成");
-    expect(design).not.toContain("至少 4 场可拍正文");
+    expect(mocks.request).toHaveBeenCalledTimes(10);
+    const script = mocks.request.mock.calls[9][0].prompt.text;
+    expect(script).toContain("每拍以 2–6 秒为主");
+    expect(script).toContain("action 和 camera 不写对白原文或复述");
+    expect(script).not.toContain("只输出 imagePrompt、videoPrompt、productionDesign 三项");
+    expect(result.storyPackage.firstEpisode.scenes[0].videoPrompt).toContain("9:16");
+    expect(result.storyPackage.format).toMatchObject({ aspectRatio: "9:16", episodeDurationSeconds: 95 });
+    expect(result.storyPackage.firstEpisode.scenes.reduce((sum, scene) => sum + scene.durationSeconds, 0)).toBe(95);
   });
 
   it("bounds each asset request to two exact registered entities", async () => {
@@ -187,7 +241,7 @@ describe("story package generation phases", () => {
     mockPhases(phaseResponses(story));
     const result = await generateAndSaveStoryPackage(input);
     expect(result.storyPackage.characters.map(character => character.name)).toEqual(["阿青", "大伯", "老猎户", "苏晚秋"]);
-    expect(mocks.request).toHaveBeenCalledTimes(17);
+    expect(mocks.request).toHaveBeenCalledTimes(11);
     const firstDossier = mocks.request.mock.calls[6][0].schema.safeParse({ characters: story.characters });
     expect(firstDossier.success).toBe(false);
     const validation = mocks.request.mock.calls[7][0].validate({ characters: story.characters.slice(0, 2) });

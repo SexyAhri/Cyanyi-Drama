@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateStoryPackageAssets, generateStoryPackageFirstEpisode, type StoryPhaseRunner } from "./story-package-phases";
 import { makePackage, phaseResponses } from "./story-package-test-fixture";
-import { validateFirstEpisode } from "./story-package-generation";
 
 function phaseRunner(responses: unknown[]) {
   const calls = vi.fn();
@@ -74,12 +73,13 @@ describe("prop policy in generation phases", () => {
     const { calls, request } = phaseRunner(phaseResponses(story).slice(-2));
     const episode = await generateStoryPackageFirstEpisode({
       request, locale: "zh", context: {}, assets: story, targetSeconds: 15,
-      constraints: { propPolicy: "inline", sceneCount: 1, targetDurationSeconds: 15 }, designTask: "Design",
-      validate: value => validateFirstEpisode(value, "zh", story),
+      style: story.format.artStyle, ratio: story.format.aspectRatio,
+      constraints: { propPolicy: "inline", sceneCount: 1, targetDurationSeconds: 15 },
     });
     expect(episode.scenes[0].action).toContain("普通工具装入工具袋");
     expect(episode.scenes[0].props).toEqual([]);
     expect(episode.scenes[0].imageReferenceSlots.map(slot => slot.kind)).toEqual(["character", "location"]);
     expect(calls.mock.calls[0][0].task).toContain("只有已单独建档的关键道具才列入 props");
+    expect(calls).toHaveBeenCalledTimes(1);
   });
 });

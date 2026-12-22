@@ -73,6 +73,21 @@ describe("frozen story quality contract", () => {
     expect(validateSceneDialoguePrompt("阿宁看着乙。乙说：“这是我妈那把伞。”老周说：“我给它理好了。”", lines)[0].code)
       .toBe("dialogue_prompt_speaker_missing");
   });
+  it("reads the speaker inside Chinese quotes independently of the preceding action", () => {
+    const lines = [{ speaker: "阿宁", content: "这是我妈那把伞。" }, { speaker: "老周", content: "我给它理好了。" }];
+    expect(validateSceneDialoguePrompt("“阿宁：这是我妈那把伞。”阿宁抬头。接第二句：‘老周：我给它理好了。’", lines)).toEqual([]);
+    expect(validateSceneDialoguePrompt("阿宁抬头：“老周：这是我妈那把伞。”“老周：我给它理好了。”", lines))
+      .toEqual([expect.objectContaining({ code: "dialogue_prompt_speaker_missing", path: "dialogue.0.speaker" })]);
+  });
+  it("keeps the speaking subject through a facial expression and a voice cue", () => {
+    const lines = [{ speaker: "沈砚", content: "老伯，先尝半勺。" }, { speaker: "老杂役", content: "行，我试。" }];
+    const prompt = "2.0—5.5秒：沈砚把勺递向老人，眼神不躲，说：“老伯，先尝半勺。”5.5—8.0秒：老杂役咳了一声，沙哑开口：“行，我试。”";
+    expect(validateSceneDialoguePrompt(prompt, lines)).toEqual([]);
+    expect(validateSceneDialoguePrompt(prompt.replace("眼神不躲，说", "老杂役说"), lines))
+      .toEqual([expect.objectContaining({ path: "dialogue.0.speaker" })]);
+    expect(validateSceneDialoguePrompt(prompt.replace("沙哑开口", "路人沙哑开口"), lines))
+      .toEqual([expect.objectContaining({ path: "dialogue.1.speaker" })]);
+  });
   it("preserves the speaker through long performance notes and consecutive sentences", () => {
     const lines = [{ speaker: "阿宁", content: "这是我妈那把伞。" }, { speaker: "阿宁", content: "我一直留着它。" }];
     const action = "手指贴着磨损的伞柄，肩膀绷紧又松开，视线仍落在伞面上。".repeat(6);
