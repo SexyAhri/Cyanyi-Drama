@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 
 import type { MediaTask, MediaAsset } from "@/lib/media/task-contract";
+import { isOfficialVideoProtocol } from "@/lib/providers/media/official/catalog";
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { assertMediaTaskWithinBudgets, getMediaBudgetSummary, MediaBudgetError } from "./media-budget";
@@ -404,7 +405,8 @@ export async function settleMediaTaskCharge(
 }
 
 /** Settle media quantities from measured output using the reserved price snapshot. */
-export async function settleMediaTaskProviderOutput(userId: string, taskId: string, output: MediaAsset[]) {
+export async function settleMediaTaskProviderOutput(userId: string, taskId: string, output: MediaAsset[],
+  download?: { verifiedVideos: Map<string, Uint8Array>; signal?: AbortSignal }) {
   const freeze = await prisma.balanceFreeze.findFirst({ where: { userId, taskId, source: "media_task", status: "pending" }, orderBy: { createdAt: "desc" } });
   if (!freeze) return null;
   const metadata = JSON.parse(freeze.metadata ?? "{}") as { meteredDuration?: boolean; components?: Array<{ unit: string }> };
@@ -415,7 +417,22 @@ export async function settleMediaTaskProviderOutput(userId: string, taskId: stri
   const media = output.filter(asset => asset.kind === "audio" || asset.kind === "video");
   if (metered && !media.length) throw new BillingError("媒体响应缺少可测量产物，无法结算", 409);
   let seconds: number | undefined;
-  if (metered) { seconds = 0; for (const asset of media) seconds += await probeAudioUrlDuration(asset.url); }
+  if (metered) {
+    seconds = 0;
+    for (const asset of media) {
+      if (asset.kind === "video" && isOfficialVideoProtocol(asset.metadata?.protocol)) {
+        const { downloadOfficialVideo } = await import("@/lib/providers/media/official/download");
+        const { inspectVideoBytes } = await import("@/lib/providers/local/ffmpeg-video");
+        const bytes = await downloadOfficialVideo(asset.url, download?.signal);
+        const inspection = await inspectVideoBytes(bytes, { requireAudio: false });
+        seconds += inspection.durationSeconds;
+        // Save exactly the bytes measured, even for a single-use output URL.
+        download?.verifiedVideos.set(asset.id, bytes);
+      } else {
+        seconds += await probeAudioUrlDuration(asset.url);
+      }
+    }
+  }
   const task = await prisma.mediaTask.findFirstOrThrow({ where: { id: taskId, userId } });
   const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload : {};
   await prisma.mediaTask.update({ where: { id: taskId }, data: { payload: { ...payload, ...(seconds ? { billingDurationSeconds: seconds } : {}), ...(imageCount !== undefined ? { billingImageCount: imageCount } : {}) } } });

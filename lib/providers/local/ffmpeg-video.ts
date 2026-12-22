@@ -113,14 +113,18 @@ export async function inspectVideoBytes(
 }
 
 export async function stripAudioFromVideoUrl(url: string) {
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok)
+    throw new Error(`VIDEO_AUDIO_STRIP_DOWNLOAD_FAILED:${response.status}`);
+  return stripAudioFromVideoBytes(new Uint8Array(await response.arrayBuffer()));
+}
+
+export async function stripAudioFromVideoBytes(bytes: Uint8Array) {
   const root = await mkdtemp(join(tmpdir(), "cyanyi-video-strip-"));
   try {
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok)
-      throw new Error(`VIDEO_AUDIO_STRIP_DOWNLOAD_FAILED:${response.status}`);
     const inputPath = join(root, "input.mp4");
     const outputPath = join(root, "output.mp4");
-    await writeFile(inputPath, Buffer.from(await response.arrayBuffer()));
+    await writeFile(inputPath, bytes);
     try {
       await execFileAsync(
         resolveFfmpegExecutable(),

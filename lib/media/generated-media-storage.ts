@@ -1,10 +1,13 @@
 import type { MediaAsset } from "@/lib/media/task-contract";
-import { stripAudioFromVideoUrl, inspectVideoBytes } from "@/lib/providers/local/ffmpeg-video";
+import { stripAudioFromVideoUrl, stripAudioFromVideoBytes, inspectVideoBytes } from "@/lib/providers/local/ffmpeg-video";
+import { isOfficialVideoProtocol } from "@/lib/providers/media/official/catalog";
+import { downloadOfficialVideo } from "@/lib/providers/media/official/download";
 import { storeMediaBytes } from "@/lib/storage";
 import { inspectImageBytes } from "@/lib/providers/local/image-inspection";
 
 export async function storeGeneratedMediaAsset(input: {
   asset: MediaAsset;
+  verifiedVideo?: Uint8Array;
   storageKey: string;
   stripVideoAudio: boolean;
   expectedImageRatio?: string;
@@ -12,14 +15,27 @@ export async function storeGeneratedMediaAsset(input: {
   videoValidation?: { requireAudio: boolean; expectedDurationSeconds?: number };
   onExecutionPhase?: (phase: "downloading" | "saving") => Promise<void>;
 }) {
-  if (input.asset.kind === "video" && input.videoValidation && !input.stripVideoAudio) {
+  const official = isOfficialVideoProtocol(input.asset.metadata?.protocol);
+  if (input.asset.kind === "video" && (official || input.videoValidation || input.stripVideoAudio)) {
     await input.onExecutionPhase?.("downloading");
-    const response = await fetch(input.asset.url, { cache: "no-store", signal: input.signal ?? AbortSignal.timeout(120_000) });
-    if (!response.ok) throw new Error(`VIDEO_OUTPUT_DOWNLOAD_FAILED:${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const inspection = await inspectVideoBytes(bytes, input.videoValidation);
-    input.asset.durationSeconds = inspection.durationSeconds;
-    input.asset.metadata = { ...input.asset.metadata, audioValidation: inspection };
+    let bytes: Uint8Array;
+    if (official) {
+      bytes = input.verifiedVideo ?? await downloadOfficialVideo(input.asset.url, input.signal);
+      if (input.stripVideoAudio) bytes = await stripAudioFromVideoBytes(bytes);
+    } else if (input.stripVideoAudio) {
+      bytes = await stripAudioFromVideoUrl(input.asset.url);
+    } else {
+      const response = await fetch(input.asset.url, { cache: "no-store", signal: input.signal ?? AbortSignal.timeout(120_000) });
+      if (!response.ok) throw new Error(`VIDEO_OUTPUT_DOWNLOAD_FAILED:${response.status}`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+    }
+    if (input.videoValidation) {
+      const inspection = await inspectVideoBytes(bytes, input.stripVideoAudio
+        ? { ...input.videoValidation, requireAudio: false } : input.videoValidation);
+      if (input.stripVideoAudio && inspection.hasAudio) throw new Error("VIDEO_OUTPUT_AUDIO_NOT_REMOVED");
+      input.asset.durationSeconds = inspection.durationSeconds;
+      input.asset.metadata = { ...input.asset.metadata, audioValidation: inspection };
+    }
     await input.onExecutionPhase?.("saving");
     return storeMediaBytes(bytes, input.storageKey, input.asset.mimeType ?? "video/mp4");
   }
@@ -48,22 +64,7 @@ export async function storeGeneratedMediaAsset(input: {
     if (!isDataUrl) await input.onExecutionPhase?.("saving");
     return storeMediaBytes(bytes, input.storageKey, contentType);
   }
-  if (input.asset.kind !== "video")
-    throw new Error(`VIDEO_AUDIO_STRIP_KIND_INVALID:${input.asset.kind}`);
-  await input.onExecutionPhase?.("downloading");
-  const bytes = await stripAudioFromVideoUrl(input.asset.url);
-  if (input.videoValidation) {
-    const inspection = await inspectVideoBytes(bytes, { ...input.videoValidation, requireAudio: false });
-    if (inspection.hasAudio) throw new Error("VIDEO_OUTPUT_AUDIO_NOT_REMOVED");
-    input.asset.durationSeconds = inspection.durationSeconds;
-    input.asset.metadata = { ...input.asset.metadata, audioValidation: inspection };
-  }
-  await input.onExecutionPhase?.("saving");
-  return storeMediaBytes(
-    bytes,
-    input.storageKey,
-    input.asset.mimeType ?? "video/mp4",
-  );
+  throw new Error(`VIDEO_AUDIO_STRIP_KIND_INVALID:${input.asset.kind}`);
 }
 
 function dataUrlBytes(value: string) {

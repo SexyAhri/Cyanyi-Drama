@@ -20,6 +20,7 @@ import {
   probeAudioUrlDuration,
 } from "@/lib/providers/local/ffmpeg-audio";
 import { planConfiguredSpeechTiming } from "@/lib/media/configured-speech-timing";
+import { isOfficialVideoProtocol } from "@/lib/providers/media/official/catalog";
 import { sanitizeMediaProviderRequest } from "@/lib/media/provider-prompt-safety";
 import { resolveStoredReferenceImages } from "@/lib/media/reference-inputs";
 import { renderTimelineVideo } from "@/lib/providers/local/ffmpeg-render";
@@ -227,7 +228,8 @@ export async function processQueuedMediaTask(
   }
   // Model output is billable even if later validation, downloading or saving fails.
   await persistMediaTaskProviderOutput({ userId, taskId: task.id, output });
-  await settleMediaTaskProviderOutput(userId, task.id, output);
+  const verifiedVideos = new Map<string, Uint8Array>();
+  await settleMediaTaskProviderOutput(userId, task.id, output, { verifiedVideos, signal: deadline.signal });
   const stripProviderAudio = shouldStripProviderVideoAudio({
     kind: task.kind,
     targetType: task.targetType,
@@ -268,6 +270,7 @@ export async function processQueuedMediaTask(
       try {
         storedKey = await deadline.run(storeGeneratedMediaAsset({
           asset,
+          verifiedVideo: verifiedVideos.get(asset.id),
           storageKey,
           expectedImageRatio: typeof request.ratio === "string" ? request.ratio : undefined,
           stripVideoAudio: stripProviderAudio,
@@ -282,7 +285,7 @@ export async function processQueuedMediaTask(
           } } : {}),
         }));
       } catch (error) {
-        if (asset.kind === "image" || validateVideo || stripProviderAudio || isSourceMediaDownloadFailure(error) ||
+        if (asset.kind === "image" || isOfficialVideoProtocol(asset.metadata?.protocol) || validateVideo || stripProviderAudio || isSourceMediaDownloadFailure(error) ||
             storagePhase === "saving" ||
             (error instanceof Error && error.message.startsWith("MEDIA_PHASE_TIMEOUT:")) ||
             (error instanceof Error && error.message.startsWith("MEDIA_TASK_")))
