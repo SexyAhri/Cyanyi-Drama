@@ -17,12 +17,15 @@ vi.mock("@/lib/server/prisma", () => ({ prisma: {
   workflowRun: { findFirst: mocks.findFirst, create: mocks.create },
 } }));
 vi.mock("@/lib/production-configuration/store", () => ({ resolveProductionConfiguration: mocks.resolveConfiguration }));
+vi.mock("@/lib/settings/runtime-store", () => ({ loadUserRuntimeSettings: vi.fn(async () => DEFAULT_RUNTIME_SETTINGS) }));
 vi.mock("@/lib/production-configuration/execution", () => ({ assertPreviewConfiguration: mocks.assertPreview }));
 vi.mock("@/lib/model-catalog/resolver", () => ({ captureBillingSnapshotSet: vi.fn(async () => ({ schemaVersion: 1, models: [] })) }));
 vi.mock("@/lib/media/storyboard-prompt-design", () => ({ captureStoryboardPromptContext: mocks.captureContext }));
 vi.mock("@/lib/production/story-package-generation", () => ({ captureStoryPackageProject: mocks.captureProject }));
 
-import { DEFAULT_SOUND_POLICY, DEFAULT_WORKFLOW_POLICY } from "@/lib/production-configuration/contract";
+import { configurationSnapshotSchema, DEFAULT_SOUND_POLICY, DEFAULT_WORKFLOW_POLICY } from "@/lib/production-configuration/contract";
+import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
+import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { createOrReuseWorkflowRun } from "./store";
 
 const configuration = () => ({
@@ -74,6 +77,28 @@ beforeEach(() => {
 });
 
 describe("workflow execution after configuration management removal", () => {
+  it.each(["storyboard_panel_prompt_video_reference", "storyboard_panel_prompt_video_first-last", "storyboard_panel_video_review"])(
+    "captures the selected shot and account runtime settings for %s", async targetType => {
+      const runtime = { ...DEFAULT_RUNTIME_SETTINGS, structuredRequestTimeoutSeconds: 31, structuredOutputStreaming: false, screenplayClipMaxChars: 800 };
+      vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce(runtime);
+      mocks.resolveConfiguration.mockImplementationOnce(async (_, scope) => ({
+        ...configuration(), sound: { ...DEFAULT_SOUND_POLICY, mode: scope.panelId === "shot" ? "silent" : "native" },
+      }));
+      mocks.captureContext.mockResolvedValue({ panel: { id: "shot" } });
+      await createOrReuseWorkflowRun({
+        id: "run-shot", userId: "user-1", projectId: "project-1", episodeId: "episode-1",
+        workflowType: "storyboard-prompt-design", targetType, targetId: "shot",
+        input: { panelId: "shot", productionConfiguration: configuration() },
+        steps: [{ key: "design", type: "design_storyboard_media_prompt" }],
+      });
+      expect(loadUserRuntimeSettings).toHaveBeenCalledWith("user-1");
+      expect(mocks.resolveConfiguration).toHaveBeenCalledWith("user-1", { projectId: "project-1", episodeId: "episode-1", panelId: "shot" });
+      const snapshot = configurationSnapshotSchema.parse(mocks.create.mock.calls[0][0].data.input.productionConfiguration);
+      expect(snapshot.sound.mode).toBe("silent");
+      expect(snapshot.workflow).toMatchObject({ requestTimeoutSeconds: 31, structuredOutputStreaming: false, screenplayClipMaxChars: 800 });
+      expect(snapshot.workflow).not.toHaveProperty("videoGenerationRatio");
+    },
+  );
   it("replaces forged story-package project snapshots with a server-owned frozen capture", async () => {
     const snapshot = { id: "project-1", name: "原项目", config: { artStyle: "anime", episodeTargetDurationSeconds: 90 } };
     mocks.captureProject.mockResolvedValue(snapshot);
@@ -91,7 +116,17 @@ describe("workflow execution after configuration management removal", () => {
       steps: [{ key: "design", type: "design_storyboard_media_prompt", input: { capturedContext: { fake: true } } }],
     });
     expect(mocks.captureContext).toHaveBeenCalledWith({ userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel" });
+    expect(mocks.resolveConfiguration).toHaveBeenCalledWith("user-1", { projectId: "project-1", episodeId: "episode-1", panelId: "panel" });
     expect(mocks.create.mock.calls[0][0].data.steps.create[0].input.capturedContext).toEqual({ panel: { id: "panel", imageAssetId: "owned-image" } });
+  });
+  it("rejects a step that would use the sound policy for another shot", async () => {
+    await expect(createOrReuseWorkflowRun({
+      id: "run-mismatch", userId: "user-1", projectId: "project-1", episodeId: "episode-1",
+      workflowType: "storyboard-prompt-design", targetType: "storyboard_panel_prompt_video_reference",
+      targetId: "first", input: { panelId: "first" },
+      steps: [{ key: "design", type: "design_storyboard_media_prompt", input: { panelId: "other" } }],
+    })).rejects.toThrow("WORKFLOW_PANEL_SCOPE_MISMATCH");
+    expect(mocks.create).not.toHaveBeenCalled();
   });
   it("uses the supplied execution graph and saves the immutable execution snapshot", async () => {
     const result = await createOrReuseWorkflowRun({

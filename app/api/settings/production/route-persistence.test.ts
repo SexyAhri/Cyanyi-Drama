@@ -15,7 +15,6 @@ type ConfigRow = {
 const state = vi.hoisted(() => ({
   rows: [] as ConfigRow[],
   auth: vi.fn(),
-  attach: vi.fn(),
   readSoundContext: vi.fn(),
   prisma: {
     project: { count: vi.fn() },
@@ -34,8 +33,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/server/auth", () => ({
-  ensureAnonymousUser: state.auth,
-  attachSessionCookie: state.attach,
+  getCurrentUser: state.auth,
 }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: state.prisma }));
 vi.mock("@/lib/production-configuration/agents", () => ({
@@ -66,8 +64,7 @@ const put = (body: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   state.rows = [];
-  state.auth.mockResolvedValue({ user: { id: "owner" }, sessionId: null });
-  state.attach.mockImplementation((response) => response);
+  state.auth.mockResolvedValue({ id: "owner" });
   state.readSoundContext.mockResolvedValue(null);
   state.prisma.project.count.mockResolvedValue(1);
   state.prisma.episode.count.mockResolvedValue(1);

@@ -1,13 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
-  attach: vi.fn(),
   read: vi.fn(),
   mutate: vi.fn(),
 }));
 vi.mock("@/lib/server/auth", () => ({
-  ensureAnonymousUser: mocks.auth,
-  attachSessionCookie: mocks.attach,
+  getCurrentUser: mocks.auth,
 }));
 vi.mock("@/lib/production-configuration/store", async (importOriginal) => ({
   ...(await importOriginal<
@@ -33,9 +31,8 @@ const valid = {
 };
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.auth.mockResolvedValue({ user: { id: "owner" }, sessionId: "session" });
+  mocks.auth.mockResolvedValue({ id: "owner" });
   const values = { agents: {}, sound: { mode: "native" }, sources: [] };
-  mocks.attach.mockImplementation((response) => response);
   mocks.mutate.mockResolvedValue({
     draft: {},
     version: 2,
@@ -50,6 +47,13 @@ beforeEach(() => {
   });
 });
 describe("retained management API boundaries", () => {
+  it("rejects expired sessions without reading or publishing a different account", async () => {
+    mocks.auth.mockResolvedValue(null);
+    expect((await GET(request(valid))).status).toBe(401);
+    expect((await PUT(request(valid))).status).toBe(401);
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
   it("uses session ownership and requires explicit section", async () => {
     expect((await PUT(request(valid))).status).toBe(200);
     expect(mocks.mutate).toHaveBeenCalledWith({ ...valid, userId: "owner" });

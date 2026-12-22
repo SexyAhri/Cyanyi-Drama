@@ -10,9 +10,13 @@ import { storySetupSchema } from "@/lib/studio/production-input";
 import { resolveProductionConfiguration } from "@/lib/production-configuration/store";
 import { configurationSnapshotSchema } from "@/lib/production-configuration/contract";
 import { assertPreviewConfiguration } from "@/lib/production-configuration/execution";
+import { captureWorkflowSettings } from "@/lib/production-configuration/context";
+import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import {
   assertWorkflowAction,
   assertWorkflowDefinition,
+  isStoryboardPanelStep,
+  workflowConfigurationScope,
   type WorkflowRunDefinition,
   type WorkflowRunStatus,
 } from "./contract";
@@ -104,11 +108,12 @@ export async function createOrReuseWorkflowRun(
     }))
   )
     return null;
+  const scope = workflowConfigurationScope(definition);
   const targetType =
     definition.targetType?.trim() ||
-    (definition.episodeId ? "episode" : "project");
+    (scope.panelId ? "storyboard_panel" : definition.episodeId ? "episode" : "project");
   const targetId =
-    definition.targetId?.trim() || definition.episodeId || definition.projectId;
+    definition.targetId?.trim() || scope.panelId || definition.episodeId || definition.projectId;
   const activeDedupeKey = buildActiveWorkflowDedupeKey({
     userId: definition.userId,
     projectId: definition.projectId,
@@ -120,10 +125,11 @@ export async function createOrReuseWorkflowRun(
   if (existing) return { workflow: toRun(existing), reused: true };
   const workflowInput = definition.input && typeof definition.input === "object" && !Array.isArray(definition.input)
     ? definition.input as Record<string, unknown> : {};
-  const productionConfiguration = await resolveProductionConfiguration(definition.userId, {
-    projectId: definition.projectId, episodeId: definition.episodeId ?? undefined,
-    ...(targetType === "storyboard_panel" && definition.episodeId ? { panelId: targetId } : {}),
-  });
+  const [published, runtime] = await Promise.all([
+    resolveProductionConfiguration(definition.userId, scope),
+    loadUserRuntimeSettings(definition.userId),
+  ]);
+  const productionConfiguration = captureWorkflowSettings(published, runtime);
   const normalizedWorkflowType = definition.workflowType.trim();
   const registeredTemplate = getWorkflowTemplate(normalizedWorkflowType);
   // Always replace caller-supplied context, including through the generic workflow API.
@@ -134,11 +140,12 @@ export async function createOrReuseWorkflowRun(
       const projectSnapshot = await captureStoryPackageProject(definition.userId, definition.projectId);
       return { ...step, input: { ...step.input, projectSnapshot } };
     }
-    if (!["design_storyboard_media_prompt", "review_storyboard_video"].includes(step.type)) return step;
+    if (!isStoryboardPanelStep(step.type)) return step;
     const stepInput = step.input && typeof step.input === "object" && !Array.isArray(step.input)
       ? step.input as Record<string, unknown> : {};
     const merged = { ...workflowInput, ...stepInput };
     if (!definition.episodeId || typeof merged.panelId !== "string") throw new Error("WORKFLOW_PANEL_REQUIRED");
+    if (scope.panelId && merged.panelId !== scope.panelId) throw new Error("WORKFLOW_PANEL_SCOPE_MISMATCH");
     const { captureStoryboardPromptContext } = await import("@/lib/media/storyboard-prompt-design");
     const capturedContext = await captureStoryboardPromptContext({
       userId: definition.userId, projectId: definition.projectId, episodeId: definition.episodeId, panelId: merged.panelId,

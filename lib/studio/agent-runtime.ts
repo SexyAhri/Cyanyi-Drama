@@ -1,3 +1,4 @@
+import { projectPromptSettings } from "@/lib/model-catalog/choices";
 import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
 import type { StorySetup, StudioProductionOptions } from "./production-input";
 import { ZodError } from "zod";
@@ -11,7 +12,7 @@ import { summarizeAgentTestRunCost } from "./agent-test-cost";
 import type { ModelChargeReceipt } from "@/lib/billing/model-charge";
 import { resolveProductionConfiguration, assertConfigurationScope, validateManagementConfiguration } from "@/lib/production-configuration/store";
 import { mergeProductionConfigurations, type ProductionConfigurationPatch, type ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
-import { withProductionConfiguration } from "@/lib/production-configuration/context";
+import { captureTextOptions, withProductionConfiguration } from "@/lib/production-configuration/context";
 import { supportsStoredStructuredOutputs } from "@/lib/agent/provider-types";
 import { requestOpenAiStructured } from "@/lib/llm/openai-structured";
 import { StructuredOutputError } from "@/lib/llm/structured-output";
@@ -994,6 +995,7 @@ async function decideStudioAgentAction(
     return decision.operation && !isStudioAgentOperationEnabled(decision.operation, disabled) ? { ...decision, operation: null, targetId: null } : decision;
   }
   const retrievedIds: string[] = [];
+  const requestConfiguration = captureTextOptions(configuration, provider.requestOptions);
   const receipts: ModelChargeReceipt[] = [];
   let result: Awaited<
     ReturnType<
@@ -1022,7 +1024,7 @@ async function decideStudioAgentAction(
       },
     });
     try {
-      result = await withProductionConfiguration(input.userId, configuration, () => requestOpenAiStructured({
+      result = await withProductionConfiguration(input.userId, requestConfiguration, () => requestOpenAiStructured({
         protocol: provider.protocol,
         baseUrl: provider.baseUrl,
         billing: { userId: input.userId, projectId: state.project.id, episodeId: state.episode?.id },
@@ -1488,7 +1490,7 @@ function buildModelState(state: AgentState, request: string) {
     project: {
       id: state.project.id,
       name: state.project.name,
-      settings: state.project.config,
+      settings: state.project.config && projectPromptSettings(state.project.config),
     },
     tasks: state.tasks
       .filter((task) => !focused || targetIds.has(task.targetId))

@@ -21,6 +21,34 @@ export const WORKFLOW_STEP_STATUSES = [
 ] as const;
 export type WorkflowStepStatus = (typeof WORKFLOW_STEP_STATUSES)[number];
 
+export function isStoryboardPanelStep(type: string) {
+  return type === "design_storyboard_media_prompt" || type === "review_storyboard_video";
+}
+
+export function workflowConfigurationScope(target: {
+  projectId: string;
+  episodeId?: string | null;
+  targetType?: string | null;
+  targetId?: string | null;
+  input?: Record<string, unknown>;
+  steps?: Pick<WorkflowStepInput, "type" | "input">[];
+}) {
+  const { projectId, episodeId } = target;
+  const targetId = target.targetId?.trim();
+  const targetType = target.targetType?.trim();
+  const panel = targetType === "storyboard_panel" || targetType === "storyboard_panel_video_review"
+    || targetType?.startsWith("storyboard_panel_prompt_");
+  // The generic workflow endpoint can supply only the step's panel ID.
+  const step = target.steps?.length === 1 ? target.steps[0] : undefined;
+  const stepPanelId = step && isStoryboardPanelStep(step.type) ? step.input?.panelId ?? target.input?.panelId : undefined;
+  const panelId = panel && targetId ? targetId : stepPanelId;
+  return {
+    projectId,
+    ...(episodeId ? { episodeId } : {}),
+    ...(episodeId && typeof panelId === "string" && panelId ? { panelId } : {}),
+  };
+}
+
 export type WorkflowStepInput = {
   key: string;
   type: string;

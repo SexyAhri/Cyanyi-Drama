@@ -25,6 +25,7 @@ import { decryptSecret } from "@/lib/server/crypto";
 import { prisma } from "@/lib/server/prisma";
 import { structuredRequestOptions } from "@/lib/settings/runtime-contract";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { currentProductionConfiguration } from "@/lib/production-configuration/context";
 import { listNovelCharacters, listNovelLocations } from "./domain-store";
 import { loadPreviousEpisodeHandoff } from "./episode-continuity";
 import { splitApprovedScreenplayScenes } from "./approved-screenplay-parser";
@@ -623,7 +624,7 @@ export async function loadStoryContext(
       storyWorldDirective,
       productionPlan ? JSON.stringify(productionPlan) : "",
     ].join("\n"),
-    screenplayClipMaxChars: runtimeSettings.screenplayClipMaxChars,
+    screenplayClipMaxChars: currentProductionConfiguration()?.snapshot.workflow.screenplayClipMaxChars ?? runtimeSettings.screenplayClipMaxChars,
     workflowConcurrency: runtimeSettings.workflowConcurrency,
     provider: {
       protocol: frozen?.protocol ?? channel!.protocol,
@@ -674,7 +675,7 @@ export async function loadLocalScreenplayContext(
       props: props.map((prop) => prop.name),
     },
     workflowConcurrency: runtimeSettings.workflowConcurrency,
-    screenplayClipMaxChars: runtimeSettings.screenplayClipMaxChars,
+    screenplayClipMaxChars: currentProductionConfiguration()?.snapshot.workflow.screenplayClipMaxChars ?? runtimeSettings.screenplayClipMaxChars,
   };
 }
 

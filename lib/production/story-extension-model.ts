@@ -55,8 +55,7 @@ export async function prepareExtension(
   return {
     quote,
     generate: (id: string) => execute("story_extension", id, provider => requestOpenAiStructured({
-      ...provider, prompt, schema: extensionProposal, temperature: 0.65, stream: true,
-      timeoutMs: 270_000, maxCorrectionAttempts: 1,
+      ...provider, prompt, schema: extensionProposal, temperature: 0.65, maxCorrectionAttempts: 1,
       validate: proposal => extensionRangeIssues(proposal, start, input.count),
     })),
   };

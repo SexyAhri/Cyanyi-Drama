@@ -8,6 +8,8 @@ import { getWorkflowTemplate } from "@/lib/workflow/registry";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { assertConfigurationScope, resolveProductionConfiguration } from "@/lib/production-configuration/store";
 import { productionConfigurationFingerprint } from "@/lib/production-configuration/execution";
+import { captureWorkflowSettings } from "@/lib/production-configuration/context";
+import { workflowConfigurationScope } from "@/lib/workflow/contract";
 
 type Context = { params: Promise<{ projectId: string }> };
 
@@ -30,6 +32,8 @@ export async function POST(request: Request, context: Context) {
   const workflowType =
     typeof body.workflowType === "string" ? body.workflowType.trim() : "";
   const episodeId = typeof body.episodeId === "string" ? body.episodeId : undefined;
+  const targetType = typeof body.targetType === "string" ? body.targetType.trim() : undefined;
+  const targetId = typeof body.targetId === "string" ? body.targetId.trim() : undefined;
   const explicitSteps = Array.isArray(body.steps)
     ? body.steps.filter(isStep)
     : [];
@@ -47,9 +51,9 @@ export async function POST(request: Request, context: Context) {
   try {
     const productionConfiguration = template
       ? await (async () => {
-          const scope = { projectId, ...(episodeId ? { episodeId } : {}) };
+          const scope = workflowConfigurationScope({ projectId, episodeId, targetType, targetId });
           await assertConfigurationScope(user.id, scope);
-          return resolveProductionConfiguration(user.id, scope);
+          return captureWorkflowSettings(await resolveProductionConfiguration(user.id, scope), runtimeSettings);
         })()
       : null;
     if (productionConfiguration)
@@ -65,9 +69,8 @@ export async function POST(request: Request, context: Context) {
       projectId,
       episodeId,
       workflowType,
-      targetType:
-        typeof body.targetType === "string" ? body.targetType : undefined,
-      targetId: typeof body.targetId === "string" ? body.targetId : undefined,
+      targetType,
+      targetId,
       input: {
         ...(isRecord(body.input) ? body.input : {}),
         ...(productionConfiguration

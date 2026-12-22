@@ -32,6 +32,7 @@ export async function configureProductionRequest<
     temperature?: number;
     fallbackProvider?: ProductionFallbackProvider;
     timeoutMs?: number;
+    stream?: boolean;
     maxTransportAttempts?: number;
     maxCorrectionAttempts?: number;
     structuredOutputMode?: "text" | "json_object" | "json_schema";
@@ -51,6 +52,7 @@ export async function configureProductionRequest<
     prompt: applyConfiguredAgentPrompt(input.prompt, snapshot),
     temperature: agent?.temperature ?? input.temperature,
     timeoutMs: snapshot.workflow.requestTimeoutSeconds * 1000,
+    stream: snapshot.workflow.structuredOutputStreaming ?? input.stream,
     maxTransportAttempts: snapshot.workflow.transportAttempts,
     maxCorrectionAttempts:
       agent?.maxCorrections ?? snapshot.workflow.maxCorrections,

@@ -17,6 +17,7 @@ vi.mock("@/lib/production-configuration/store", () => ({ assertConfigurationScop
 vi.mock("@/lib/settings/runtime-store", () => ({ loadUserRuntimeSettings: mocks.settings }));
 
 import { POST } from "./route";
+import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
 
 const request = (body: unknown) => new Request("http://localhost/api/projects/project/workflows", {
   method: "POST",
@@ -28,7 +29,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.mockResolvedValue({ user: { id: "owner" }, sessionId: "session" });
   mocks.attach.mockImplementation((response) => response);
-  mocks.settings.mockResolvedValue({ workflowStepMaxAttempts: 3 });
+  mocks.settings.mockResolvedValue({ ...DEFAULT_RUNTIME_SETTINGS, workflowStepMaxAttempts: 3 });
   mocks.resolve.mockResolvedValue({ workflow: {
     retryMode: "restart",
     requestTimeoutSeconds: 600,
@@ -49,6 +50,15 @@ beforeEach(() => {
 });
 
 describe("project workflow template settings", () => {
+  it("includes the selected shot and the account's text settings in the preview hash", async () => {
+    const body = { workflowType: "story-to-script", episodeId: "episode", targetType: "storyboard_panel", targetId: "shot" };
+    const submit = () => POST(request(body), { params: Promise.resolve({ projectId: "project" }) });
+    expect((await submit()).status).toBe(202);
+    expect(mocks.assertScope).toHaveBeenCalledWith("owner", { projectId: "project", episodeId: "episode", panelId: "shot" });
+    mocks.settings.mockResolvedValue({ ...DEFAULT_RUNTIME_SETTINGS, structuredOutputStreaming: false });
+    expect((await submit()).status).toBe(202);
+    expect(mocks.create.mock.calls[1][0].expectedConfigurationHash).not.toBe(mocks.create.mock.calls[0][0].expectedConfigurationHash);
+  });
   it("pins the published config hash and uses the registered graph instead of a client supplied graph", async () => {
     const response = await POST(request({
       workflowType: "story-to-script",

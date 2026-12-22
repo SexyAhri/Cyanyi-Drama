@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
+import { getCurrentUser } from "@/lib/server/auth";
 import { configurationScopeSchema } from "@/lib/production-configuration/contract";
 import {
   managementConfigurationPatchSchema,
@@ -53,7 +53,8 @@ const mutationSchema = z
     }
   });
 export async function GET(request: Request) {
-  const { user, sessionId } = await ensureAnonymousUser();
+  const user = await getCurrentUser();
+  if (!user) return Response.json({ message: "请先登录" }, { status: 401 });
   try {
     const url = new URL(request.url);
     const scope = scopeSchema.parse(
@@ -64,19 +65,14 @@ export async function GET(request: Request) {
       ),
     );
     const configuration = await readProductionConfiguration(user.id, scope);
-    return attachSessionCookie(
-      Response.json({
-        configuration: managementRecord(configuration),
-        agents: getConfigurationAgentCatalog(),
-      }),
-      sessionId,
-    );
+    return Response.json({ configuration: managementRecord(configuration), agents: getConfigurationAgentCatalog() });
   } catch (error) {
-    return failure(error, sessionId);
+    return failure(error);
   }
 }
 export async function PUT(request: Request) {
-  const { user, sessionId } = await ensureAnonymousUser();
+  const user = await getCurrentUser();
+  if (!user) return Response.json({ message: "请先登录" }, { status: 401 });
   try {
     const data = mutationSchema.parse(await request.json());
     if (data.patch) validateConfigurationAgents(data.patch);
@@ -84,12 +80,9 @@ export async function PUT(request: Request) {
       ...data,
       userId: user.id,
     });
-    return attachSessionCookie(
-      Response.json({ configuration: managementRecord(configuration) }),
-      sessionId,
-    );
+    return Response.json({ configuration: managementRecord(configuration) });
   } catch (error) {
-    return failure(error, sessionId);
+    return failure(error);
   }
 }
 function managementRecord(
@@ -101,7 +94,7 @@ function managementRecord(
     inherited: managementValues(record.inherited),
   };
 }
-function failure(error: unknown, sessionId: string | null) {
+function failure(error: unknown) {
   const status =
     error instanceof ConfigurationError
       ? error.status
@@ -111,18 +104,15 @@ function failure(error: unknown, sessionId: string | null) {
         ? 400
         : 500;
   if (status === 500) console.error("Production configuration failed");
-  return attachSessionCookie(
-    Response.json(
-      {
-        message:
-          status === 500
-            ? "制作配置服务暂时不可用，请稍后重试"
-            : error instanceof Error
-              ? error.message
-              : "制作配置操作失败",
-      },
-      { status },
-    ),
-    sessionId,
+  return Response.json(
+    {
+      message:
+        status === 500
+          ? "制作配置服务暂时不可用，请稍后重试"
+          : error instanceof Error
+            ? error.message
+            : "制作配置操作失败",
+    },
+    { status },
   );
 }

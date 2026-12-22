@@ -8,6 +8,8 @@ import {
 } from "./execution";
 import { configurationSnapshotSchema, soundPolicyAudioMode } from "./contract";
 import { createOrReuseWorkflowRun, getWorkflowRun } from "@/lib/workflow/store";
+import { workflowConfigurationScope } from "@/lib/workflow/contract";
+import { captureWorkflowSettings } from "./context";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
 import { createDatabaseMediaTaskStore } from "@/lib/media/task-store";
 import { createMediaTask } from "@/lib/media/task-contract";
@@ -17,7 +19,7 @@ import {
   previewStoryboardPanelPrompt,
 } from "@/lib/media/project-asset-tasks";
 import { createVoiceLineAudioTask, prepareVoiceLineAudioTask, voiceRequestFingerprint } from "@/lib/media/voice-tasks";
-import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults, loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { lockVideoAudioPerformance } from "@/lib/media/director-prompt-locks";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
@@ -78,13 +80,11 @@ export async function regenerateWithPublishedConfiguration(
         "请先停止当前工作流，再使用新配置重新生成",
         409,
       );
-    const snapshot = await resolveProductionRequestConfiguration(userId, {
-      projectId: prior.projectId,
-      episodeId: prior.episodeId,
-      ...(prior.targetType === "storyboard_panel"
-        ? { panelId: prior.targetId }
-        : {}),
-    });
+    const [published, runtime] = await Promise.all([
+      resolveProductionRequestConfiguration(userId, workflowConfigurationScope(prior)),
+      loadUserRuntimeSettings(userId),
+    ]);
+    const snapshot = captureWorkflowSettings(published, runtime);
     const version =
       typeof prior.input?.executionVersion === "number"
         ? prior.input.executionVersion + 1

@@ -6,11 +6,23 @@ vi.mock("@/lib/model-catalog/resolver", () => ({ billingRates: async (input: { p
 vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPrice: { findMany: mocks.prices }, providerModel: { findFirst: mocks.model } } }));
 import { PROMPT_IDS, renderPrompt } from "@/lib/prompts";
 import { requestOpenAiStructured } from "@/lib/llm/openai-structured";
-import { withProductionConfiguration } from "./context";
-import { mergeProductionConfigurations } from "./contract";
+import { captureTextOptions, captureWorkflowSettings, withProductionConfiguration } from "./context";
+import { configurationSnapshotSchema, mergeProductionConfigurations } from "./contract";
+import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
+import { configureProductionRequest } from "./request";
 const input = { baseUrl: "https://default.test/v1", apiKeys: ["default-key"], model: "default-model", stream: false,
   prompt: renderPrompt({ id: PROMPT_IDS.STORY_CHARACTER_ANALYSIS, variables: { source_text: "saved source", character_library: "[]" } }), schema: z.object({ value: z.number() }) };
 describe("Agent configuration at the actual LLM request boundary", () => {
+  it("uses the submitted workflow's timeout and response mode even after the account changes", async () => {
+    const base = { ...mergeProductionConfigurations([]), format: "production-configuration-v1" as const, sources: [] };
+    const runtime = { ...DEFAULT_RUNTIME_SETTINGS, structuredRequestTimeoutSeconds: 31, structuredOutputStreaming: false };
+    const submitted = configurationSnapshotSchema.parse(captureWorkflowSettings(base, runtime));
+    const next = captureTextOptions(base, { timeoutMs: 94000, stream: true });
+    const request = () => configureProductionRequest({ ...input, timeoutMs: 270000, stream: true });
+    expect(await withProductionConfiguration("owner", submitted, request)).toMatchObject({ timeoutMs: 31000, stream: false });
+    expect(await withProductionConfiguration("owner", next, request)).toMatchObject({ timeoutMs: 94000, stream: true });
+    expect(await withProductionConfiguration("owner", base, request)).toMatchObject({ timeoutMs: 600000, stream: true });
+  });
   it("rejects a text-only effective Agent override before any paid request", async () => {
     mocks.provider.mockResolvedValue({ baseUrl: "https://configured.test/v1", apiKeys: ["key"], model: "text-only" });
     mocks.model.mockResolvedValue({ capabilitiesJson: '{"supportsReferenceImages":false}' });

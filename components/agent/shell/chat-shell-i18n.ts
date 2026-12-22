@@ -129,6 +129,7 @@ export type ShellCopy = {
   settingsClipMaxChars: string;
   settingsClipMaxCharsHint: string;
   settingsRuntimeLoadError: string;
+  settingsRuntimeReload: string;
   settingsRuntimeSaveError: string;
   settingsRuntimeSaveSuccess: string;
   settingsRuntimeSaving: string;
@@ -323,7 +324,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
       "Control model request reliability and workflow execution defaults.",
     settingsRuntimeRequests: "Model requests",
     settingsRuntimeRequestsDescription:
-      "Global request behavior for all model calls. Network failures stop the current attempt.",
+      "New project text requests use these limits. Submitted workflows keep their original settings. Streaming depends on the provider.",
     settingsStructuredTimeout: "Request timeout (seconds)",
     settingsStructuredTimeoutHint: "10-3600 seconds per request.",
     settingsStructuredStreaming: "Response mode",
@@ -331,20 +332,21 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsStreamingDisabled: "Non-streaming",
     settingsWorkflowExecution: "Script segmentation",
     settingsWorkflowExecutionDescription:
-      "Maximum source characters per screenplay segment.",
+      "Only applies to Split approved scenes. AI script organization follows scene boundaries.",
     settingsClipMaxChars: "Clip character limit",
     settingsClipMaxCharsHint: "400-4000 source characters per screenplay clip.",
     settingsRuntimeLoadError: "Failed to load runtime settings.",
+    settingsRuntimeReload: "Reload",
     settingsRuntimeSaveError: "Failed to save runtime settings.",
     settingsRuntimeSaveSuccess: "Runtime settings saved.",
     settingsRuntimeSaving: "Saving...",
     settingsRuntimeReset: "Restore defaults",
     settingsImageGeneration: "Image generation",
     settingsImageGenerationDescription:
-      "Defaults used by image tasks and the /chat image composer unless a request overrides them.",
+      "Image tasks and AI chat use these defaults unless you choose other values for a request.",
     settingsVideoGeneration: "Video generation",
     settingsVideoGenerationDescription:
-      "Defaults used by video tasks and the /chat video composer unless a request overrides them.",
+      "New projects and AI chat use this aspect ratio and resolution. Existing projects keep their own values. Request settings take priority.",
     settingsGenerationRatio: "Aspect ratio",
     settingsGenerationResolution: "Resolution",
     settingsImageCount: "Image count",
@@ -527,7 +529,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsRuntimeDescription: "控制模型请求可靠性和工作流执行默认值。",
     settingsRuntimeRequests: "模型请求",
     settingsRuntimeRequestsDescription:
-      "统一作用于所有模型调用；网络故障会停止当前 attempt，不会自动重试。",
+      "用于项目中的新文本请求，已提交的工作流沿用原设置。流式响应取决于渠道支持。",
     settingsStructuredTimeout: "单次请求超时（秒）",
     settingsStructuredTimeoutHint: "范围 10-3600 秒。",
     settingsStructuredStreaming: "响应模式",
@@ -535,20 +537,21 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsStreamingDisabled: "非流式响应",
     settingsWorkflowExecution: "剧本分段",
     settingsWorkflowExecutionDescription:
-      "设置每段剧本来源文本的字符数上限。",
+      "仅用于「按场次拆分」任务。AI 整理按剧本场次划分，不受此上限影响。",
     settingsClipMaxChars: "剧本分段字符上限",
     settingsClipMaxCharsHint: "每段原文 400-4000 字符。",
     settingsRuntimeLoadError: "运行设置加载失败。",
+    settingsRuntimeReload: "重新加载",
     settingsRuntimeSaveError: "运行设置保存失败。",
     settingsRuntimeSaveSuccess: "运行设置已保存。",
     settingsRuntimeSaving: "保存中...",
     settingsRuntimeReset: "恢复默认值",
     settingsImageGeneration: "图片生成",
     settingsImageGenerationDescription:
-      "图片任务和 /chat 图片模式的默认参数，请求显式选择时优先使用本次参数。",
+      "用于图片任务和 AI 对话中的图片生成，优先使用本次选择。",
     settingsVideoGeneration: "视频生成",
     settingsVideoGenerationDescription:
-      "视频任务和 /chat 视频模式的默认参数，请求显式选择时优先使用本次参数。",
+      "新项目和 AI 对话默认使用这里的比例与分辨率。已有项目沿用各自设置，生成时优先使用本次选择。",
     settingsGenerationRatio: "画面比例",
     settingsGenerationResolution: "分辨率",
     settingsImageCount: "生成数量",

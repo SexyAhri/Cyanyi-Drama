@@ -6,7 +6,7 @@ import { resolveEpisodeTextProvider } from "@/lib/episodes/provider";
 import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 import { applyConfiguredAgentPrompt, getConfiguredAgentForPrompt } from "@/lib/production-configuration/agents";
 import type { ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
-import { withProductionConfiguration } from "@/lib/production-configuration/context";
+import { captureTextOptions, withProductionConfiguration } from "@/lib/production-configuration/context";
 import type { RenderedPrompt } from "@/lib/prompts";
 
 type Provider = Awaited<ReturnType<typeof resolveEpisodeTextProvider>>;
@@ -40,8 +40,10 @@ export async function prepareDirectorText(
     execute<T>(sourceType: string, sourceId: string, run: (provider: Provider) => Promise<T>) {
       return withModelBilling({
         ...owner, sourceType, sourceId, billingSnapshots: { schemaVersion: 1, models },
-      }, () => withProductionConfiguration(owner.userId, configuration, async () =>
-        run(await resolveEpisodeTextProvider({ ...owner, ...primary }))));
+      }, async () => {
+        const provider = await resolveEpisodeTextProvider({ ...owner, ...primary });
+        return withProductionConfiguration(owner.userId, captureTextOptions(configuration, provider), () => run(provider));
+      });
     },
   };
 }

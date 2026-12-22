@@ -4,12 +4,27 @@ vi.mock("@/lib/workflow/store", () => ({ getWorkflowRun: mocks.get, createOrReus
 vi.mock("@/lib/queue/workflow-queue", () => ({ enqueueWorkflowJob: mocks.enqueue }));
 vi.mock("./execution", async importOriginal => ({ ...await importOriginal<typeof import("./execution")>(), resolveProductionRequestConfiguration: mocks.resolve }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/settings/runtime-store", () => ({ loadUserRuntimeSettings: vi.fn(async () => DEFAULT_RUNTIME_SETTINGS) }));
+import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
+import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { regenerateWithPublishedConfiguration, regenerationRequestSchema } from "./regeneration";
 import { mergeProductionConfigurations } from "./contract";
 const fresh = () => ({ ...mergeProductionConfigurations([{ sound: { music: "off" } }]), format: "production-configuration-v1" as const, sources: [{ scopeKey: "project:p", version: 2 }] });
 const prior = () => ({ id: "old", userId: "user", projectId: "p", targetId: "p", workflowType: "production", status: "succeeded", updatedAt: "2026-10-13", input: { productionConfiguration: { ...fresh(), sound: { ...fresh().sound, music: "designed" } }, concurrency: 8, instructions: "Keep source facts" }, steps: [{ id: "old-step", key: "design", type: "design_asset_visual", input: { targetId: "asset" }, dependsOn: [], artifactTypes: [], maxAttempts: 3, retryable: true, status: "succeeded", output: { cached: true } }] });
 beforeEach(() => { vi.clearAllMocks(); mocks.get.mockImplementation(async (_user, id) => id === "old" ? prior() : null); mocks.resolve.mockResolvedValue(fresh()); mocks.create.mockResolvedValue({ workflow: { id: "new", status: "queued" }, reused: false }); });
 describe("new execution versions", () => {
+  it("previews the original shot scope and requires new confirmation when account limits change", async () => {
+    const shot = { ...prior(), episodeId: "e", targetType: "storyboard_panel_prompt_video_reference", targetId: "shot" };
+    mocks.get.mockResolvedValue(shot);
+    const result = await regenerateWithPublishedConfiguration("user", { kind: "workflow", id: "old", preview: true });
+    if (!("preview" in result) || !result.preview) throw new Error("preview missing");
+    expect(mocks.resolve).toHaveBeenCalledWith("user", { projectId: "p", episodeId: "e", panelId: "shot" });
+    vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce({ ...DEFAULT_RUNTIME_SETTINGS, structuredRequestTimeoutSeconds: 31 });
+    await expect(regenerateWithPublishedConfiguration("user", {
+      kind: "workflow", id: "old", preview: false, token: result.preview.token, idempotencyKey: "123e4567-e89b-42d3-a456-426614174000",
+    })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
   it("previews exact scope without writes or enqueueing", async () => {
     const result = await regenerateWithPublishedConfiguration("user", { kind: "workflow", id: "old", preview: true });
     expect(result).toMatchObject({ preview: { count: 1, executionVersion: 2, steps: ["design"], configuration: { sound: { music: "off" } } } });

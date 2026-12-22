@@ -123,6 +123,9 @@ export const workflowPolicySchema = z
   .strict();
 export const resolvedWorkflowPolicySchema = workflowPolicySchema.extend({
   templates: workflowTemplatePoliciesSchema.default({}),
+  // Earlier tasks only captured the timeout. Missing values keep their original execution behavior.
+  structuredOutputStreaming: z.boolean().optional(),
+  screenplayClipMaxChars: z.number().int().min(400).max(4_000).optional(),
 });
 export const DEFAULT_WORKFLOW_POLICY: z.infer<typeof resolvedWorkflowPolicySchema> = {
   retryMode: "restart",

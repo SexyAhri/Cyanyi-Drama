@@ -58,10 +58,14 @@ import {
   mapWithConcurrency,
   MAX_SCREENPLAY_CLIP_CHARS,
   normalizeScreenplayClipSizes,
+  loadLocalScreenplayContext,
   restoreSourceBackedClips,
   splitEpisodeIntoClips,
 } from "./story-to-script-runtime";
 import type { EpisodeProductionPlan } from "@/lib/episodes/production-plan";
+import { mergeProductionConfigurations } from "@/lib/production-configuration/contract";
+import { captureWorkflowSettings, withProductionConfiguration } from "@/lib/production-configuration/context";
+import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
 
 const runtimeInput = {
   projectId: "project-1",
@@ -106,6 +110,13 @@ let currentClips: Array<{
 }> = [];
 
 describe("story-to-script runtime", () => {
+  it("segments using the submitted clip limit and keeps historical tasks compatible", async () => {
+    const base = { ...mergeProductionConfigurations([]), format: "production-configuration-v1" as const, sources: [] };
+    const frozen = captureWorkflowSettings(base, { ...DEFAULT_RUNTIME_SETTINGS, screenplayClipMaxChars: 700 });
+    const load = () => loadLocalScreenplayContext("owner", runtimeInput);
+    expect((await withProductionConfiguration("owner", frozen, load)).screenplayClipMaxChars).toBe(700);
+    expect((await withProductionConfiguration("owner", base, load)).screenplayClipMaxChars).toBe(1600);
+  });
   it("builds one reusable VFX motif per recurring technique", () => {
     const screenplay = JSON.stringify({
       scenes: [

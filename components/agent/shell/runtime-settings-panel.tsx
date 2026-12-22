@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -29,6 +30,8 @@ export const RUNTIME_SETTINGS_FORM_ID = "agent-runtime-settings-form";
 export type RuntimeSettingsPanelStatus = {
   loading: boolean;
   saving: boolean;
+  dirty?: boolean;
+  failed?: boolean;
 };
 
 type RuntimeSettingsPanelProps = {
@@ -43,24 +46,29 @@ export function RuntimeSettingsPanel({
   onStatusChange,
 }: RuntimeSettingsPanelProps) {
   const [settings, setSettings] = useState(DEFAULT_RUNTIME_SETTINGS);
+  const [savedSettings, setSavedSettings] = useState(DEFAULT_RUNTIME_SETTINGS);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
+  const dirty = (Object.keys(settings) as Array<keyof RuntimeSettings>)
+    .some(field => settings[field] !== savedSettings[field]);
 
   useEffect(() => {
-    onStatusChange({ loading, saving });
-  }, [loading, onStatusChange, saving]);
+    onStatusChange({ loading, saving, dirty, failed });
+  }, [loading, onStatusChange, saving, dirty, failed]);
 
   useEffect(() => {
     let active = true;
     void loadRuntimeSettings()
       .then((next) => {
-        if (active) setSettings(next);
+        if (active) {
+          setSettings(next);
+          setSavedSettings(next);
+        }
       })
-      .catch((error) => {
-        if (active)
-          toast.error(
-            error instanceof Error ? error.message : copy.settingsRuntimeLoadError,
-          );
+      .catch(() => {
+        if (active) setFailed(true);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -68,7 +76,7 @@ export function RuntimeSettingsPanel({
     return () => {
       active = false;
     };
-  }, [copy.settingsRuntimeLoadError]);
+  }, [revision]);
 
   function update<K extends keyof RuntimeSettings>(
     field: K,
@@ -78,10 +86,12 @@ export function RuntimeSettingsPanel({
   }
 
   async function save() {
+    if (loading || saving || failed || !dirty) return;
     setSaving(true);
     try {
       const saved = await saveRuntimeSettings(settings);
       setSettings(saved);
+      setSavedSettings(saved);
       toast.success(copy.settingsRuntimeSaveSuccess);
     } catch (error) {
       toast.error(
@@ -92,11 +102,30 @@ export function RuntimeSettingsPanel({
     }
   }
 
+  if (failed) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive" role="alert">
+        {copy.settingsRuntimeLoadError}
+        <Button type="button" size="sm" variant="outline" onClick={() => {
+          setFailed(false);
+          setLoading(true);
+          setRevision(value => value + 1);
+        }}>
+          {copy.settingsRuntimeReload}
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <form
+      aria-busy={loading || saving}
       className="grid gap-7"
       id={formId}
-      onReset={() => setSettings(DEFAULT_RUNTIME_SETTINGS)}
+      onReset={(event) => {
+        event.preventDefault();
+        setSettings(DEFAULT_RUNTIME_SETTINGS);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -142,7 +171,6 @@ export function RuntimeSettingsPanel({
             label={copy.settingsClipMaxChars}
             max={4_000}
             min={400}
-            step={100}
             onChange={(value) => update("screenplayClipMaxChars", value)}
             value={settings.screenplayClipMaxChars}
           />
@@ -273,7 +301,6 @@ function NumberField({
   max,
   min,
   onChange,
-  step = 1,
   value,
 }: {
   disabled: boolean;
@@ -282,13 +309,15 @@ function NumberField({
   max: number;
   min: number;
   onChange: (value: number) => void;
-  step?: number;
   value: number;
 }) {
+  const id = useId();
   return (
     <div className="grid min-w-0 gap-1.5">
-      <Label className="text-xs">{label}</Label>
+      <Label className="text-xs" htmlFor={id}>{label}</Label>
       <Input
+        id={id}
+        aria-describedby={`${id}-hint`}
         className="h-9"
         disabled={disabled}
         max={max}
@@ -297,11 +326,10 @@ function NumberField({
           const next = Number(event.target.value);
           if (Number.isInteger(next)) onChange(next);
         }}
-        step={step}
         type="number"
         value={value}
       />
-      <p className="text-xs leading-5 text-muted-foreground">{hint}</p>
+      <p className="text-xs leading-5 text-muted-foreground" id={`${id}-hint`}>{hint}</p>
     </div>
   );
 }
@@ -319,15 +347,16 @@ function SelectField({
   options: Array<{ label: string; value: string }>;
   value: string;
 }) {
+  const id = useId();
   return (
     <div className="grid min-w-0 gap-1.5">
-      <Label className="text-xs">{label}</Label>
+      <Label className="text-xs" htmlFor={id}>{label}</Label>
       <Select
         disabled={disabled}
         onValueChange={(next) => next && onChange(next)}
         value={value}
       >
-        <SelectTrigger className="h-9 w-full text-sm data-[size=default]:h-9">
+        <SelectTrigger id={id} className="h-9 w-full text-sm data-[size=default]:h-9">
           <SelectValue>
             {options.find((option) => option.value === value)?.label}
           </SelectValue>
