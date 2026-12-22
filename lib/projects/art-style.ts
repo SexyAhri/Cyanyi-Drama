@@ -1,6 +1,7 @@
 const REFERENCE_ART_STYLES = [
   {
     id: "beautiful-chinese-3d",
+    mediaPromptZh: "唯美国风 3D，清雅造型，柔和光影与层叠远景。",
     label: { en: "Beautiful Chinese 3D", zh: "唯美国风 3D" },
     direction: {
       en: "polished Chinese-inspired 3D illustration, graceful Eastern features, ornate but believable costume design, luminous atmospheric depth, and elegant cinematic lighting",
@@ -9,6 +10,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "2d-3d-anime",
+    mediaPromptZh: "三渲二动漫，轮廓清晰，立体造型配平涂阴影。",
     label: { en: "2D/3D Hybrid Anime", zh: "三渲二动漫" },
     direction: {
       en: "2D/3D hybrid animation with expressive drawn contours, simplified graphic shading over dimensional forms, crisp silhouettes, and feature-animation composition",
@@ -17,6 +19,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "ultra-realistic-3d",
+    mediaPromptZh: "超写实 3D，细腻材质，自然镜头与光线衰减。",
     label: { en: "Ultra-realistic 3D", zh: "超写实 3D" },
     direction: {
       en: "ultra-realistic 3D rendering with lifelike anatomy, physically based skin and fabric, fine surface detail, natural lens response, and cinematic light falloff",
@@ -25,6 +28,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "dark-fantasy-cg",
+    mediaPromptZh: "暗调奇幻 CG，雕塑感轮廓，风化材质与幽微冷光。",
     label: { en: "Dark Fantasy CG", zh: "暗调奇幻 CG" },
     direction: {
       en: "dark fantasy CG with sculpted silhouettes, weathered materials, restrained spectral accents, deep shadow detail, and dramatic low-key lighting",
@@ -33,6 +37,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "eastern-fantasy-3d",
+    mediaPromptZh: "东方玄幻 3D，云雾层叠，细节轻盈飘逸。",
     label: { en: "Eastern Fantasy 3D", zh: "东方玄幻 3D" },
     direction: {
       en: "Eastern fantasy 3D with culturally grounded architecture and costume, elegant supernatural scale, layered atmospheric perspective, and controlled magical effects",
@@ -41,6 +46,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "classic-chinese-art",
+    mediaPromptZh: "经典国产美术，手绘造型，温润配色。",
     label: { en: "Classic Chinese Animation Art", zh: "经典国产美术" },
     direction: {
       en: "classic Chinese animation art with distinctive hand-designed shapes, expressive faces, painterly backgrounds, warm color harmony, and clear visual storytelling",
@@ -49,6 +55,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "chinese-mural",
+    mediaPromptZh: "国风壁画，流动线描，矿物色与斑驳墙面肌理。",
     label: { en: "Chinese Mural Painting", zh: "国风壁画" },
     direction: {
       en: "Chinese mural-inspired painting with mineral pigments, aged plaster texture, flowing contour lines, flattened decorative space, and balanced traditional motifs",
@@ -57,6 +64,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "realistic-wuxia",
+    mediaPromptZh: "写实江湖武侠，自然光，细腻胶片颗粒。",
     label: { en: "Live-action Wuxia", zh: "写实江湖武侠" },
     direction: {
       en: "live-action wuxia cinematography with practical costume and weapon detail, grounded martial movement, atmospheric landscapes, tactile film grain, and shaped natural light",
@@ -65,6 +73,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "high-key-studio-advertising",
+    mediaPromptZh: "高调棚拍广告，明亮柔光，清晰焦点与大幅留白。",
     label: { en: "High-key Studio Advertising", zh: "高调棚拍广告" },
     direction: {
       en: "high-key studio advertising photography with clean bright backgrounds, precise softbox reflections, polished product-grade surfaces, crisp focus, and deliberate negative space",
@@ -73,6 +82,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "classic-hollywood",
+    mediaPromptZh: "经典好莱坞电影，塑形主光，浓郁色彩与纵深构图。",
     label: { en: "Classic Hollywood Cinema", zh: "经典好莱坞" },
     direction: {
       en: "classic Hollywood cinematic photography with sculpted key lighting, expressive blocking, rich but disciplined color, dimensional production design, and composed widescreen framing",
@@ -81,6 +91,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "cyberpunk-sci-fi",
+    mediaPromptZh: "赛博科幻，冷色反光材质，局部霓虹。",
     label: { en: "Cyberpunk Sci-fi", zh: "赛博科幻" },
     direction: {
       en: "cyberpunk science-fiction imagery with coherent futuristic materials, layered urban depth, selective neon accents, reflective surfaces, and readable practical lighting",
@@ -89,6 +100,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "cool-literary-film",
+    mediaPromptZh: "冷感文艺片，蓝灰色调，自然窗光与安静构图。",
     label: { en: "Cool Literary Film", zh: "冷感文艺" },
     direction: {
       en: "cool literary film photography with quiet compositions, restrained blue-gray palette, natural window light, subtle texture, and emotionally observant distance",
@@ -97,6 +109,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "dark-horror",
+    mediaPromptZh: "暗黑恐怖电影，暗部保留质感，不对称留白。",
     label: { en: "Dark Horror", zh: "暗黑恐怖" },
     direction: {
       en: "dark horror cinematography with controlled darkness, motivated practical light, uneasy negative space, tactile shadow detail, and suspenseful framing without graphic excess",
@@ -105,6 +118,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "fantasy-3d-animation",
+    mediaPromptZh: "3D 奇幻动画，轮廓鲜明，材质统一，光影层次丰富。",
     label: { en: "3D Fantasy Animation", zh: "3D 奇幻动画" },
     direction: {
       en: "3D fantasy animation with appealing readable forms, expressive character design, richly layered environments, coherent material response, and cinematic animated lighting",
@@ -113,6 +127,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "industrial-texture",
+    mediaPromptZh: "工业质感，拉丝金属与混凝土，硬光与中性色。",
     label: { en: "Industrial Texture", zh: "工业质感" },
     direction: {
       en: "industrial visual design with functional geometry, brushed metal and concrete textures, visible construction logic, hard-edged practical light, and disciplined neutral colors",
@@ -121,6 +136,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "retro-hong-kong-cinema",
+    mediaPromptZh: "怀旧港片，实景霓虹，潮湿反光与胶片颗粒。",
     label: { en: "Retro Hong Kong Cinema", zh: "怀旧港片" },
     direction: {
       en: "retro Hong Kong cinema photography with expressive practical neon, humid urban atmosphere, tactile analog grain, saturated accents, and energetic but legible framing",
@@ -129,6 +145,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "cold-court-intrigue",
+    mediaPromptZh: "冷峻宫廷权谋，对称构图，冷调矿物色。",
     label: { en: "Cold Court Intrigue", zh: "冷峻宫廷权谋" },
     direction: {
       en: "restrained court-intrigue drama with formal symmetry, precise costume silhouettes, cool mineral palette, measured chiaroscuro, and composed power dynamics",
@@ -137,6 +154,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "chinese-cool-mystery",
+    mediaPromptZh: "国产冷调悬疑，实景光源，低饱和中性色。",
     label: { en: "Chinese Cool-toned Mystery", zh: "国产冷调悬疑" },
     direction: {
       en: "contemporary Chinese mystery-drama photography with cool neutral grading, practical urban light, precise spatial clues, realistic production design, and controlled suspense",
@@ -145,6 +163,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "urban-realism",
+    mediaPromptZh: "都市写实，实景光线，低饱和色彩与自然质感。",
     label: { en: "Urban Realism", zh: "都市写实" },
     direction: {
       en: "urban realist photography with natural skin and fabric, believable contemporary locations, available light, understated color, and candid human-scale framing",
@@ -153,6 +172,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "soft-light-costume-romance",
+    mediaPromptZh: "柔光古装言情，细腻织物，暖色柔光。",
     label: { en: "Soft-light Costume Romance", zh: "柔光古装言情" },
     direction: {
       en: "soft-light costume romance with historically grounded wardrobe, gentle luminous highlights, refined fabric detail, graceful blocking, and warm poetic color",
@@ -161,6 +181,7 @@ const REFERENCE_ART_STYLES = [
   },
   {
     id: "east-asian-youth-film",
+    mediaPromptZh: "日韩青春胶片，通透日光，柔和颗粒与粉彩点缀。",
     label: { en: "East Asian Youth Film", zh: "日韩青春胶片" },
     direction: {
       en: "East Asian youth-film photography with natural performances, airy daylight, soft analog grain, delicate pastel accents, and intimate compositions",
@@ -172,6 +193,7 @@ const REFERENCE_ART_STYLES = [
 const LEGACY_ART_STYLES = [
   {
     id: "chinese-comic",
+    mediaPromptZh: "国漫影视动画风格，清晰线稿，分层上色与电影光影。",
     label: { en: "Chinese animation", zh: "国漫影视动画" },
     direction: {
       en: "Chinese cinematic animation with refined Eastern facial design, clear animated linework, layered costume materials, and dramatic but controlled lighting",
@@ -180,6 +202,7 @@ const LEGACY_ART_STYLES = [
   },
   {
     id: "chinese-ink",
+    mediaPromptZh: "中国水墨动画风格，浓淡墨色，宣纸肌理与留白。",
     label: { en: "Chinese ink animation", zh: "中国水墨动画" },
     direction: {
       en: "Chinese ink animation with expressive brushwork, layered ink washes, restrained mineral colors, paper texture, and intentional negative space",
@@ -188,6 +211,7 @@ const LEGACY_ART_STYLES = [
   },
   {
     id: "american-comic",
+    mediaPromptZh: "美式漫画风格，明确墨线与图形化明暗。",
     label: { en: "American comic", zh: "美式漫画" },
     direction: {
       en: "American comic style with decisive ink contours, graphic shadow shapes, strong anatomy, and cinematic panel composition",
@@ -196,6 +220,7 @@ const LEGACY_ART_STYLES = [
   },
   {
     id: "japanese-anime",
+    mediaPromptZh: "日系动画风格，干净线稿与赛璐璐上色。",
     label: { en: "Japanese anime", zh: "日系动画" },
     direction: {
       en: "Japanese anime style with clean linework, controlled cel shading, readable silhouettes, and polished animation color design",
@@ -204,6 +229,7 @@ const LEGACY_ART_STYLES = [
   },
   {
     id: "stylized-3d",
+    mediaPromptZh: "风格化 3D 动画，造型简练，材质真实，电影布光。",
     label: { en: "Stylized 3D animation", zh: "风格化 3D 动画" },
     direction: {
       en: "Stylized 3D animation with production-ready forms, coherent physically based materials, controlled proportions, and cinematic lighting",
@@ -212,6 +238,7 @@ const LEGACY_ART_STYLES = [
   },
   {
     id: "realistic",
+    mediaPromptZh: "写实影视风格，自然材质与摄影布光。",
     label: { en: "Live-action realism", zh: "写实影视" },
     direction: {
       en: "Live-action cinematic realism with believable anatomy, physically plausible materials, natural skin and fabric detail, and photographic lighting",
@@ -300,12 +327,28 @@ export function getProjectArtStyleDirective(
   return `项目统一画风（最高优先级）：${direction}。所有角色、场景、道具、分镜图和视频必须全程使用这一画风；即使题材暗示其他风格，也禁止自行推断、切换或混入其他地域、绘画、三维或写实画风。`;
 }
 
+/** Image and video providers need a visual description, not the script writer's instructions. */
+export function getProjectArtStylePrompt(
+  value: string | null | undefined,
+  locale: ProjectArtStyleLocale,
+) {
+  const language = getLanguage(locale);
+  if (isCustomProjectArtStyle(value))
+    return getCustomProjectArtStyleDescription(value).trim();
+  const style = PROJECT_ART_STYLES.find((item) => item.id === value);
+  if (!style) return value?.trim() ?? "";
+  return language === "en" ? style.direction.en + "." : style.mediaPromptZh;
+}
+
 export function applyProjectArtStyle(
   prompt: string,
   value: string | null | undefined,
   locale: ProjectArtStyleLocale,
 ) {
-  return [getProjectArtStyleDirective(value, locale), prompt.trim()]
-    .filter(Boolean)
-    .join("\n");
+  const style = getProjectArtStylePrompt(value, locale);
+  if (!style) return prompt.trim();
+  const text = prompt.replaceAll(getProjectArtStyleDirective(value, locale), "").trim();
+  const label = PROJECT_ART_STYLES.find((item) => item.id === value)?.label[getLanguage(locale)];
+  if (text.includes(style) || (label && text.includes(label))) return text;
+  return [style, text].filter(Boolean).join("\n");
 }

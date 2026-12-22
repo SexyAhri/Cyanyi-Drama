@@ -1,5 +1,6 @@
 import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
 import { createProject, listProjects } from "@/lib/projects/queries";
+import { projectCreationSettings } from "@/lib/projects/creation";
 import {
   normalizeProjectDraft,
   validateProjectDraft,
@@ -45,7 +46,12 @@ export async function POST(request: Request) {
       ),
       sessionId,
     );
-  const project = await createProject(user.id, draft);
+  const config = projectCreationSettings.optional().safeParse(body.config);
+  if (!config.success)
+    return attachSessionCookie(Response.json({
+      message: "请检查画风、画幅、分辨率和单集时长，时长须为 60 到 180 秒之间的整数。",
+    }, { status: 400 }), sessionId);
+  const project = await createProject(user.id, { ...draft, config: config.data });
   return attachSessionCookie(
     Response.json({ project }, { status: 201 }),
     sessionId,

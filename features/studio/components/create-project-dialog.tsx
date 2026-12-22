@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { LoaderCircle, Plus } from "lucide-react";
+import { ChevronDown, LoaderCircle, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
@@ -16,41 +16,79 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ProjectArtStylePicker } from "@/components/projects/project-art-style-picker";
+import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
+import type { ProjectCreationIntent } from "@/lib/projects/creation-intent";
+import { defaultProjectSettings, type CreateProjectInput, type ProjectCreationSettings } from "@/lib/projects/creation";
+import { runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
+import { MIN_EPISODE_TARGET_SECONDS, MAX_EPISODE_DURATION_SECONDS, isEpisodeTargetDurationSeconds } from "@/lib/episodes/episode-duration";
 
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale } from "../types";
 
 export function CreateProjectDialog({
   createProject,
+  initialIntent,
   locale,
 }: {
-  createProject: (input: {
-    name: string;
-    description?: string;
-  }) => Promise<{ id: string }>;
+  createProject: (input: CreateProjectInput) => Promise<{ id: string }>;
+  initialIntent: ProjectCreationIntent | null;
   locale: StudioLocale;
 }) {
   const copy = getStudioCopy(locale);
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(initialIntent));
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [overrides, setOverrides] = useState<ProjectCreationSettings>(initialIntent ?? {});
+  const [seconds, setSeconds] = useState(String(defaultProjectSettings.episodeTargetDurationSeconds));
+  const settings = { ...defaultProjectSettings, ...overrides };
+  const style = getProjectArtStyleLabel(settings.artStyle, locale);
+  const en = locale === "en";
+  const validDuration = isEpisodeTargetDurationSeconds(Number(seconds));
+
+  function resetForm() {
+    setOpen(false);
+    setName("");
+    setDescription("");
+    setError(null);
+    setOverrides({});
+    setSeconds(String(defaultProjectSettings.episodeTargetDurationSeconds));
+  }
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (isSubmitting) return;
+    if (nextOpen) {
+      setOpen(true);
+      return;
+    }
+    resetForm();
+    if (initialIntent) router.replace("/projects", { scroll: false });
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const normalizedName = name.trim();
-    if (!normalizedName) return;
+    if (!normalizedName || !validDuration || isSubmitting) return;
     setError(null);
     setIsSubmitting(true);
     try {
       const project = await createProject({
         name: normalizedName,
         description: description.trim() || undefined,
+        config: {
+          ...overrides,
+          ...(Number(seconds) !== defaultProjectSettings.episodeTargetDurationSeconds
+            ? { episodeTargetDurationSeconds: Number(seconds) } : {}),
+        },
       });
-      setOpen(false);
-      router.push(`/projects/${encodeURIComponent(project.id)}`);
+      resetForm();
+      const href = `/projects/${encodeURIComponent(project.id)}`;
+      if (initialIntent) router.replace(href);
+      else router.push(href);
     } catch (submitError) {
       setError(
         submitError instanceof Error ? submitError.message : copy.loadFailed,
@@ -61,12 +99,12 @@ export function CreateProjectDialog({
   }
 
   return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      <DialogTrigger render={<Button size="lg" />}>
+    <Dialog onOpenChange={handleOpenChange} open={open}>
+      <DialogTrigger render={<Button size="default" />}>
         <Plus className="size-4" />
         {copy.newProject}
       </DialogTrigger>
-      <DialogContent className="rounded-lg sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-lg sm:max-w-md">
         <form className="contents" onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{copy.createProject}</DialogTitle>
@@ -96,6 +134,45 @@ export function CreateProjectDialog({
                 value={description}
               />
             </label>
+            <details className="border-t pt-3" open={Boolean(initialIntent?.artStyle)}>
+              <summary className="group flex cursor-pointer list-none flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="mr-auto text-sm font-medium text-foreground">{en ? "Production settings" : "制作规格"}</span>
+                <span>{style} · {settings.videoRatio} · {settings.videoResolution} · {seconds || "–"}s</span>
+                <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
+              </summary>
+              <fieldset disabled={isSubmitting} className="studio-enter mt-3 grid min-w-0 grid-cols-2 gap-3 text-xs">
+                <div className="grid min-w-0 gap-1.5">
+                  {copy.artStyle}
+                  <ProjectArtStylePicker locale={locale} value={settings.artStyle}
+                    onChange={artStyle => setOverrides(current => ({ ...current, artStyle }))}
+                    trigger={<Button type="button" variant="outline" className="min-w-0 justify-between">
+                      <span className="truncate">{style}</span><ChevronDown />
+                    </Button>} />
+                </div>
+                <label className="grid gap-1.5">
+                  {en ? "Episode length (s)" : "单集时长（秒）"}
+                  <Input type="number" step="1" required min={MIN_EPISODE_TARGET_SECONDS} max={MAX_EPISODE_DURATION_SECONDS}
+                    value={seconds} aria-invalid={!validDuration} onChange={event => setSeconds(event.target.value)} />
+                </label>
+                {(["videoRatio", "videoResolution"] as const).map(field => {
+                  const label = field === "videoRatio" ? copy.ratio : copy.resolution;
+                  const values = field === "videoRatio" ? runtimeSettingsSchema.shape.videoGenerationRatio.options
+                    : runtimeSettingsSchema.shape.videoGenerationResolution.options;
+                  return <div className="grid gap-1.5" key={field}>
+                    {label}
+                    <Select value={settings[field]} onValueChange={value => {
+                      if (value) setOverrides(current => ({ ...current, [field]: value }));
+                    }}>
+                      <SelectTrigger className="w-full" aria-label={label}><SelectValue /></SelectTrigger>
+                      <SelectContent>{values.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>;
+                })}
+              </fieldset>
+            </details>
+            {!validDuration && <p role="alert" className="text-xs text-destructive">
+              {en ? "Enter a whole number from 60 to 180 seconds." : "单集时长请填 60 到 180 秒之间的整数。"}
+            </p>}
             {error ? (
               <p className="text-sm text-destructive" role="alert">
                 {error}
@@ -106,13 +183,13 @@ export function CreateProjectDialog({
           <DialogFooter className="rounded-b-lg">
             <Button
               disabled={isSubmitting}
-              onClick={() => setOpen(false)}
+              onClick={() => handleOpenChange(false)}
               type="button"
               variant="outline"
             >
               {copy.cancel}
             </Button>
-            <Button disabled={!name.trim() || isSubmitting} type="submit">
+            <Button disabled={!name.trim() || isSubmitting || !validDuration} type="submit">
               {isSubmitting ? (
                 <LoaderCircle className="size-4 animate-spin" />
               ) : (

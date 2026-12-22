@@ -4,6 +4,7 @@ import { useState } from "react";
 import { FolderOpen, Grid2X2, List, RotateCcw, Search, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import type { ProjectCreationIntent } from "@/lib/projects/creation-intent";
 import type { AuthUser } from "@/lib/server/auth";
 import {
   Empty,
@@ -30,7 +31,13 @@ import { CreateProjectDialog } from "./create-project-dialog";
 import { ProjectItem } from "./project-item";
 import { StudioAppHeader } from "./studio-app-header";
 
-export function ProjectsPage({ user }: { user: AuthUser }) {
+export function ProjectsPage({
+  user,
+  creationIntent,
+}: {
+  user: AuthUser;
+  creationIntent: ProjectCreationIntent | null;
+}) {
   const { locale, toggleLocale } = useStudioLocale();
   const copy = getStudioCopy(locale);
   const [search, setSearch] = useState("");
@@ -48,29 +55,15 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
           user={user}
         />
 
-        <main className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-7xl px-4 py-7 sm:px-6 sm:py-10">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h1 className="text-2xl font-semibold">{copy.projects}</h1>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {data
-                    ? `${data.pagination.total} ${copy.projectUnit}`
-                    : "\u00a0"}
-                </p>
-              </div>
-              <CreateProjectDialog
-                createProject={createProject}
-                locale={locale}
-              />
-            </div>
-
-            <div className="mt-8 flex items-center gap-2 border-y py-3">
-              <div className="relative max-w-md flex-1">
+        <main className="studio-enter min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-7xl px-4 pb-6 sm:px-6">
+            <h1 className="sr-only">{copy.projects}</h1>
+            <div className="flex items-center gap-2 border-b py-3">
+              <div className="relative min-w-0 max-w-md flex-1">
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   aria-label={copy.searchProjects}
-                  className="pl-8 pr-8"
+                  className={cn("pl-8", search ? "pr-8" : "pr-2")}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder={copy.searchProjects}
                   value={search}
@@ -89,6 +82,11 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
                 ) : null}
               </div>
 
+              {data && (
+                <span className="hidden px-2 text-xs text-muted-foreground sm:block">
+                  {data.pagination.total} {copy.projectUnit}
+                </span>
+              )}
               <div className="ml-auto flex h-8 items-center rounded-md border p-0.5">
                 <Tooltip>
                   <TooltipTrigger
@@ -127,6 +125,12 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
                   <TooltipContent>{copy.listView}</TooltipContent>
                 </Tooltip>
               </div>
+              <CreateProjectDialog
+                key={creationIntent ? creationIntent.artStyle ?? "new" : "closed"}
+                createProject={createProject}
+                initialIntent={creationIntent}
+                locale={locale}
+              />
             </div>
 
             {isLoading && !data ? (
@@ -150,7 +154,7 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
             ) : projects.length ? (
               <div
                 className={cn(
-                  "mt-6",
+                  "mt-4",
                   view === "grid"
                     ? "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
                     : "grid gap-3",
@@ -159,6 +163,7 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
                 {projects.map((project) => (
                   <ProjectItem
                     key={project.id}
+                    userId={user.id}
                     locale={locale}
                     onDelete={deleteProject}
                     project={project}
@@ -176,19 +181,14 @@ export function ProjectsPage({ user }: { user: AuthUser }) {
                     {search ? copy.noSearchResults : copy.noProjects}
                   </EmptyTitle>
                 </EmptyHeader>
-                <EmptyContent>
-                  {search ? (
+                {search && (
+                  <EmptyContent>
                     <Button onClick={() => setSearch("")} variant="outline">
                       <X className="size-4" />
                       {copy.clearSearch}
                     </Button>
-                  ) : (
-                    <CreateProjectDialog
-                      createProject={createProject}
-                      locale={locale}
-                    />
-                  )}
-                </EmptyContent>
+                  </EmptyContent>
+                )}
               </Empty>
             )}
           </div>

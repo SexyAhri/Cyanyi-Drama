@@ -1,48 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactElement } from "react";
-import { Check, Image as ImageIcon, Pencil, Search } from "lucide-react";
+import { useState, type ReactElement } from "react";
+import { Check, Pencil, Search, X } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import {
   buildCustomProjectArtStyle,
-  CUSTOM_PROJECT_ART_STYLE_ID,
   getCustomProjectArtStyleDescription,
   isCustomProjectArtStyle,
   MAX_CUSTOM_PROJECT_ART_STYLE_LENGTH,
   PROJECT_ART_STYLES,
   type ProjectArtStyleLocale,
 } from "@/lib/projects/art-style";
-
-const previewPalettes = [
-  "from-rose-300/80 via-amber-700/50 to-indigo-950",
-  "from-cyan-300/80 via-blue-700/50 to-slate-950",
-  "from-stone-300/80 via-amber-700/50 to-zinc-950",
-  "from-violet-300/70 via-fuchsia-950 to-black",
-  "from-sky-300/70 via-indigo-700/60 to-slate-950",
-  "from-amber-200/80 via-orange-800/60 to-stone-950",
-  "from-orange-200/80 via-red-900/50 to-stone-950",
-  "from-stone-300/70 via-emerald-950 to-slate-950",
-  "from-white via-slate-200 to-slate-500",
-  "from-amber-200/80 via-red-800/60 to-stone-950",
-  "from-cyan-300/80 via-fuchsia-700/50 to-indigo-950",
-  "from-slate-200/80 via-blue-900/60 to-slate-950",
-  "from-zinc-300/70 via-red-950 to-black",
-  "from-violet-300/80 via-blue-800/60 to-indigo-950",
-  "from-slate-300/70 via-emerald-950 to-zinc-950",
-  "from-amber-200/80 via-orange-900/60 to-stone-950",
-  "from-rose-300/80 via-amber-800/60 to-slate-950",
-  "from-slate-300/80 via-sky-950 to-zinc-950",
-  "from-gray-200/80 via-blue-900/50 to-slate-950",
-  "from-pink-200/80 via-rose-700/50 to-amber-950",
-  "from-sky-200/80 via-indigo-700/50 to-violet-950",
-];
 
 export function ProjectArtStylePicker({
   locale,
@@ -58,149 +31,128 @@ export function ProjectArtStylePicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [customDraft, setCustomDraft] = useState("");
+  const [editingCustom, setEditingCustom] = useState(false);
   const en = locale === "en";
   const customSelected = isCustomProjectArtStyle(value);
-  const customDescription = getCustomProjectArtStyleDescription(value);
   const customLabel = en ? "Custom" : "自定义";
-  const showCustom =
-    !query.trim() ||
-    `${customLabel} custom 自定义画风`
-      .toLocaleLowerCase()
-      .includes(query.trim().toLocaleLowerCase());
-  const styles = useMemo(() => {
-    const search = query.trim().toLocaleLowerCase();
-    if (!search) return PROJECT_ART_STYLES;
-    return PROJECT_ART_STYLES.filter((style) =>
-      `${style.label[en ? "en" : "zh"]} ${style.direction[en ? "en" : "zh"]}`
-        .toLocaleLowerCase()
-        .includes(search),
-    );
-  }, [en, query]);
+  const searchLabel = en ? "Search art styles" : "搜索画风";
+  const search = query.trim().toLocaleLowerCase();
+  const styles = PROJECT_ART_STYLES.filter(style =>
+    [style.label.zh, style.label.en, style.direction[en ? "en" : "zh"]]
+      .some(text => text.toLocaleLowerCase().includes(search)),
+  );
 
-  useEffect(() => {
-    setCustomDraft(customDescription);
-  }, [customDescription]);
+  function choose(style: string) {
+    onChange(style);
+    setOpen(false);
+  }
 
   return (
-    <Popover
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        if (!nextOpen) setQuery("");
-      }}
+    <Dialog
       open={open}
+      onOpenChange={nextOpen => {
+        if (nextOpen) {
+          setQuery("");
+          setEditingCustom(customSelected);
+          setCustomDraft(getCustomProjectArtStyleDescription(value));
+        }
+        setOpen(nextOpen);
+      }}
     >
-      <PopoverTrigger render={trigger} />
-      <PopoverContent
-        align="center"
-        className="w-[min(38rem,calc(100vw-2rem))] p-3 sm:p-4"
-      >
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2">
-            <h3 className="text-sm font-semibold">{en ? "Art style" : "画风"}</h3>
-            <span className="text-[10px] text-muted-foreground">
-              {en ? "Single select" : "单选"}
-            </span>
-          </div>
-          <span className="text-[10px] text-muted-foreground">
-            {en ? `${PROJECT_ART_STYLES.length + 1} styles` : `共 ${PROJECT_ART_STYLES.length + 1} 种`}
-          </span>
-        </div>
-        <label className="relative mb-3 block">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="h-9 pl-9 text-xs"
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={en ? "Search art styles..." : "搜索画风..."}
-            value={query}
-          />
-        </label>
-        <div className="grid max-h-[min(55dvh,420px)] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-          {showCustom ? (
-            <StyleCard
-              active={customSelected}
-              icon={<Pencil className="size-5" />}
-              label={customLabel}
-              onClick={() => onChange(CUSTOM_PROJECT_ART_STYLE_ID)}
-              preview="from-neutral-700 via-neutral-800 to-neutral-950"
-            />
-          ) : null}
-          {styles.map((style, index) => (
-            <StyleCard
-              active={value === style.id}
-              icon={<ImageIcon className="size-5" />}
-              key={style.id}
-              label={style.label[en ? "en" : "zh"]}
-              onClick={() => {
-                onChange(style.id);
-                setOpen(false);
-              }}
-              preview={previewPalettes[index % previewPalettes.length]}
-            />
-          ))}
-          {styles.length === 0 && query.trim() && !showCustom ? (
-            <p className="col-span-full py-8 text-center text-xs text-muted-foreground">
-              {en ? "No matching styles" : "没有找到匹配的画风"}
-            </p>
-          ) : null}
-        </div>
-        {customSelected ? (
-          <label className="mt-3 grid gap-1.5 border-t pt-3 text-xs font-medium">
-            {en ? "Custom visual direction" : "自定义画风描述"}
-            <Textarea
-              className="min-h-20 resize-y text-xs leading-5"
-              maxLength={MAX_CUSTOM_PROJECT_ART_STYLE_LENGTH}
-              onBlur={() => onChange(buildCustomProjectArtStyle(customDraft))}
-              onChange={(event) => setCustomDraft(event.target.value)}
-              placeholder={
-                en
-                  ? "Describe the rendering style, palette, materials, and lighting. This will be used throughout the project."
-                  : "描述渲染风格、配色、材质与光线；该画风会统一用于整个项目。"
-              }
-              value={customDraft}
+      <DialogTrigger render={trigger} />
+      <DialogContent showCloseButton={false}
+        className="flex h-[min(48rem,calc(100dvh-2rem))] min-h-0 w-[calc(100%-1.5rem)] max-w-[58rem] flex-col gap-3 overflow-hidden bg-[var(--canvas)] p-3 sm:max-w-[58rem] sm:gap-4 sm:p-5 2xl:h-[min(54rem,calc(100dvh-2rem))] 2xl:max-w-[84rem]">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 sm:gap-4">
+          <DialogTitle className="mr-auto text-base">{en ? "Art style" : "画风"}</DialogTitle>
+          <label className="relative order-last w-full sm:order-none sm:w-64">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              aria-label={searchLabel}
+              className="h-9 pl-9"
+              onChange={event => setQuery(event.target.value)}
+              placeholder={searchLabel}
+              value={query}
             />
           </label>
-        ) : null}
-      </PopoverContent>
-    </Popover>
+          <Button
+            type="button" size="sm" className="h-8"
+            variant={editingCustom || customSelected ? "secondary" : "ghost"}
+            aria-expanded={editingCustom}
+            onClick={() => setEditingCustom(open => !open)}
+          >
+            {customSelected ? <Check /> : <Pencil />}{customLabel}
+          </Button>
+          <DialogClose render={<Button type="button" variant="ghost" size="icon-sm" />}
+            aria-label={en ? "Close" : "关闭"}>
+            <X />
+          </DialogClose>
+        </div>
+        {editingCustom && (
+          <div className="grid shrink-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <label className="grid min-w-0 gap-1.5 text-xs font-medium">
+              {en ? "Custom visual direction" : "自定义画风描述"}
+              <Textarea
+                className="h-20 max-h-[22dvh] min-h-12 resize-y text-sm leading-5"
+                maxLength={MAX_CUSTOM_PROJECT_ART_STYLE_LENGTH}
+                onChange={event => setCustomDraft(event.target.value)}
+                placeholder={en ? "Describe the style, palette, materials and lighting." : "描述渲染风格、配色、材质与光线"}
+                value={customDraft}
+              />
+            </label>
+            <Button type="button" disabled={!customDraft.trim()}
+              onClick={() => choose(buildCustomProjectArtStyle(customDraft))}>
+              {en ? "Use custom style" : "使用自定义画风"}
+            </Button>
+          </div>
+        )}
+        <div key={search} data-art-style-grid
+          className="grid min-h-0 flex-1 grid-cols-2 content-start items-start gap-3 overflow-y-auto overscroll-contain p-1 sm:grid-cols-3 md:grid-cols-4 md:gap-4 2xl:grid-cols-6">
+          {styles.map(style => (
+            <StyleCard
+              key={style.id}
+              active={value === style.id}
+              label={style.label[en ? "en" : "zh"]}
+              preview={`/art-styles/${style.id}.webp`}
+              onClick={() => choose(style.id)}
+            />
+          ))}
+          {!styles.length && (
+            <p role="status" className="col-span-full py-8 text-center text-sm text-muted-foreground">
+              {en ? "No matching styles" : "没有找到匹配的画风"}
+            </p>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function StyleCard({
-  active,
-  icon,
-  label,
-  onClick,
-  preview,
+  active, label, onClick, preview,
 }: {
   active: boolean;
-  icon: ReactElement;
   label: string;
   onClick: () => void;
   preview: string;
 }) {
   return (
-    <button
-      aria-pressed={active}
-      className={`group overflow-hidden rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "border-primary ring-1 ring-primary" : "hover:border-primary/50"}`}
-      onClick={onClick}
-      type="button"
-    >
-      <span
-        className={`relative flex aspect-[1.7] items-center justify-center overflow-hidden bg-gradient-to-br ${preview} text-white`}
-      >
-        <span className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/60 to-transparent" />
-        <span className="relative drop-shadow-md transition-transform group-hover:scale-110">
-          {icon}
-        </span>
-        {active ? (
-          <span className="absolute right-1.5 top-1.5 rounded-full bg-background/90 p-1 text-foreground">
-            <Check className="size-3" />
+    <button type="button" aria-pressed={active} onClick={onClick}
+      className="group min-w-0 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)]">
+      <span className={cn(
+        "relative block aspect-video overflow-hidden rounded-lg bg-muted",
+        active && "ring-2 ring-primary ring-offset-2 ring-offset-[var(--canvas)]",
+      )}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={preview} width={512} height={288} alt="" loading="lazy" decoding="async"
+          className="size-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-105" />
+        {active && (
+          <span className="absolute top-2 right-2 rounded-full bg-primary p-1 text-primary-foreground">
+            <Check className="size-3.5" />
           </span>
-        ) : null}
+        )}
       </span>
-      <span className="block truncate px-2 py-1.5 text-center text-[10px] font-medium sm:text-[11px]">
-        {label}
-      </span>
+      <span className="mt-2 block px-0.5 text-xs leading-5 font-medium wrap-anywhere sm:text-sm">{label}</span>
     </button>
   );
 }

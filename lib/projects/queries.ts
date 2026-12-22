@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import { assertEpisodeHasNoDownstream } from "@/lib/episodes/adaptation";
-import { DEFAULT_EPISODE_TARGET_SECONDS } from "@/lib/episodes/production-plan";
+import { defaultProjectSettings, type ProjectCreationSettings } from "./creation";
 import { prisma } from "@/lib/server/prisma";
 import type { EpisodeRecord, ProjectRecord } from "./types";
 
@@ -47,13 +47,27 @@ export async function listProjects(
     prisma.project.count({ where }),
     prisma.project.findMany({
       where,
-      include: projectInclude,
+      include: {
+        ...projectInclude,
+        episodes: { select: {
+          id: true, episodeNumber: true,
+          storyboard: { select: { _count: { select: { panels: true } } } },
+        } },
+      },
       orderBy: { updatedAt: "desc" },
       skip: (options.page - 1) * options.pageSize,
       take: options.pageSize,
     }),
   ]);
-  return { projects: rows.map(toProject), total };
+  return {
+    projects: rows.map(row => ({
+      ...toProject(row),
+      episodeSummaries: row.episodes.map(({ id, episodeNumber, storyboard }) => ({
+        id, episodeNumber, shots: storyboard?._count.panels ?? 0,
+      })),
+    })),
+    total,
+  };
 }
 
 export async function getProject(
@@ -76,7 +90,7 @@ export async function getProject(
 
 export async function createProject(
   userId: string,
-  input: { name: string; description: string | null },
+  input: { name: string; description: string | null; config?: ProjectCreationSettings },
 ) {
   const project = await prisma.project.create({
     data: {
@@ -84,7 +98,7 @@ export async function createProject(
       userId,
       name: input.name,
       description: input.description,
-      config: { create: { id: randomUUID() } },
+      config: { create: { id: randomUUID(), ...input.config } },
     },
     include: projectInclude,
   });
@@ -284,9 +298,9 @@ function toProject(row: ProjectWithRelations): ProjectRecord {
       editModel: config?.editModel ?? null,
       videoModel: config?.videoModel ?? null,
       audioModel: config?.audioModel ?? null,
-      videoRatio: config?.videoRatio ?? "9:16",
-      videoResolution: config?.videoResolution ?? "720p",
-      artStyle: config?.artStyle ?? "american-comic",
+      videoRatio: config?.videoRatio ?? defaultProjectSettings.videoRatio,
+      videoResolution: config?.videoResolution ?? defaultProjectSettings.videoResolution,
+      artStyle: config?.artStyle ?? defaultProjectSettings.artStyle,
       visualEra:
         config?.visualEra === "premodern" ||
         config?.visualEra === "contemporary" ||
@@ -296,7 +310,7 @@ function toProject(row: ProjectWithRelations): ProjectRecord {
       visualEraCustom: config?.visualEraCustom ?? null,
       ttsRate: config?.ttsRate ?? "+50%",
       episodeTargetDurationSeconds:
-        config?.episodeTargetDurationSeconds ?? DEFAULT_EPISODE_TARGET_SECONDS,
+        config?.episodeTargetDurationSeconds ?? defaultProjectSettings.episodeTargetDurationSeconds,
       workflowMode: config?.workflowMode ?? "novel-promotion",
       globalAssetText: config?.globalAssetText ?? null,
       capabilityOverrides: parseJsonObject(config?.capabilityOverridesJson),

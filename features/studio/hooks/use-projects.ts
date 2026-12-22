@@ -45,7 +45,7 @@ export function useProjects(search: string) {
   }, [requestVersion, search]);
 
   const createProject = useCallback(
-    async (input: { name: string; description?: string }) => {
+    async (input: Parameters<typeof createStudioProject>[0]) => {
       const result = await createStudioProject(input);
       reload();
       return result.project;

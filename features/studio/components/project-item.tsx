@@ -39,16 +39,19 @@ import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
 import type { ProjectRecord } from "@/lib/projects/types";
 import { cn } from "@/lib/utils";
 
-import { formatStudioDate, getStudioCopy } from "../i18n";
+import { formatStudioDate, getStageCopy, getStudioCopy } from "../i18n";
+import { forgetPosition, projectDestination } from "../workspace-position";
 import type { StudioLocale, StudioStageStatus } from "../types";
 import { StatusIndicator } from "./status-indicator";
 
 export function ProjectItem({
+  userId,
   locale,
   onDelete,
   project,
   view,
 }: {
+  userId: string;
   locale: StudioLocale;
   onDelete: (projectId: string) => Promise<void>;
   project: ProjectRecord;
@@ -59,13 +62,22 @@ export function ProjectItem({
   const updatedAt = project.latestWorkflow?.updatedAt ?? project.updatedAt;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const href = `/projects/${encodeURIComponent(project.id)}`;
+  const { href, stage, episodeNumber, canvas, image } = projectDestination(userId, project);
+  const en = locale === "en";
+  const shots = project.episodeSummaries?.reduce((count, episode) => count + episode.shots, 0);
+  const section = canvas ? en ? "Canvas" : "画布"
+    : stage === "shots" ? image ? en ? "Frames" : "首帧图" : en ? "Video" : "视频制作"
+    : stage ? getStageCopy(locale, stage).short : "";
+  const resume = episodeNumber && section
+    ? (en ? `Resume Ep. ${episodeNumber}` : `继续第 ${episodeNumber} 集`) + " · " + section
+    : null;
   const artStyleLabel = getProjectArtStyleLabel(project.config.artStyle, locale);
 
   async function handleDelete() {
     setIsDeleting(true);
     try {
       await onDelete(project.id);
+      forgetPosition(userId, project.id);
       setDeleteOpen(false);
       toast.success(copy.projectDeleted);
     } catch (error) {
@@ -84,11 +96,11 @@ export function ProjectItem({
         )}
       >
         <Link
-          aria-label={`${copy.openProject}: ${project.name}`}
+          aria-label={[`${copy.openProject} ${project.name}`, resume].filter(Boolean).join(" · ")}
           className={cn(
             "block h-full p-4 pr-14 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             view === "list" &&
-              "sm:grid sm:grid-cols-[minmax(15rem,1fr)_minmax(14rem,0.8fr)_auto] sm:items-center sm:gap-6",
+              "lg:grid lg:grid-cols-[minmax(15rem,1fr)_minmax(14rem,0.8fr)_auto] lg:items-center lg:gap-6",
           )}
           href={href}
         >
@@ -103,9 +115,12 @@ export function ProjectItem({
                 </h2>
                 <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100" />
               </div>
-              <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-                <StatusIndicator locale={locale} status={status} />
-                <span aria-hidden="true">·</span>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                {project.latestWorkflow && <>
+                  <span>{en ? "Last task" : "上次任务"}</span>
+                  <StatusIndicator locale={locale} status={status} />
+                  <span aria-hidden="true">·</span>
+                </>}
                 <span>{project.config.videoRatio}</span>
                 <span aria-hidden="true">·</span>
                 <span>{project.config.videoResolution}</span>
@@ -117,7 +132,7 @@ export function ProjectItem({
             className={cn(
               "mt-4 min-w-0 border-t pt-3 sm:min-h-14",
               view === "list" &&
-                "sm:mt-0 sm:border-t-0 sm:border-l sm:py-1 sm:pl-6",
+                "lg:mt-0 lg:border-t-0 lg:border-l lg:py-1 lg:pl-6",
             )}
           >
             <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
@@ -135,20 +150,22 @@ export function ProjectItem({
             className={cn(
               "mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 text-xs text-muted-foreground",
               view === "list" &&
-                "sm:mt-0 sm:flex-col sm:items-start sm:border-t-0 sm:pt-0",
+                "lg:mt-0 lg:flex-col lg:items-start lg:border-t-0 lg:pt-0",
             )}
           >
             <Metadata icon={Layers3}>
               {project.episodeCount} {copy.episodeCount}
             </Metadata>
             <Metadata icon={Clock3}>{formatStudioDate(locale, updatedAt)}</Metadata>
+            {shots ? <Metadata icon={Film}>{en ? shots + " shots" : shots + " 镜"}</Metadata> : null}
             {project.failedTaskCount > 0 ? (
               <Metadata className="text-destructive" icon={AlertTriangle}>
                 {project.failedTaskCount} {copy.failedTasks}
               </Metadata>
-            ) : (
-              <Metadata icon={Film}>{project.config.videoRatio}</Metadata>
-            )}
+            ) : null}
+            {resume && <span className="inline-flex items-center gap-1 font-medium text-foreground">
+              {resume}<ArrowUpRight className="size-3" />
+            </span>}
           </div>
         </Link>
 

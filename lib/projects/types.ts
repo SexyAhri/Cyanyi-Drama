@@ -27,6 +27,7 @@ export type ProjectRecord = {
   updatedAt: string;
   config: ProjectConfig;
   episodeCount: number;
+  episodeSummaries?: { id: string; episodeNumber: number; shots: number }[];
   failedTaskCount: number;
   latestWorkflow: {
     episodeId: string | null;
