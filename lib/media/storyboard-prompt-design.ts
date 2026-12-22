@@ -23,6 +23,7 @@ import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { withProductionRules } from "@/lib/prompts/production-rules";
 import { resolveVideoAudio, visualVideoPrompt } from "./director-prompt-locks";
 import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-contract";
+import { videoPromptHeading } from "@/lib/production/initial-video-prompt";
 import { captureVideoTarget, prepareVideoDirection } from "./video-prompt-direction";
 import { StoryboardPromptDesignError, type VideoPromptOptions } from "./video-prompt-options";
 
@@ -192,8 +193,10 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
         : panel.videoPrompt) ||
     panel.description ||
     "";
-  const direction = input.kind === "video" && input.videoOptions ? prepareVideoDirection({
-    options: input.videoOptions, prompt: input.currentPrompt ?? "", target: videoTarget,
+  const direction = input.kind === "video" ? prepareVideoDirection({
+    options: input.videoOptions ?? { style: "auto", operation: "redesign" },
+    prompt: input.currentPrompt ?? currentPrompt, target: videoTarget,
+    heading: videoPromptHeading(project.config?.artStyle, panel.locationName, locale), shotType: panel.shotType || panel.cameraMove,
     frameCount: imageUrls.length, durationSeconds: panel.durationSeconds, beats: parseJson(panel.motionBeatsJson), locale,
     speakers: configuration.sound.mode === "post" || (configuration.sound.mode === "native" && configuration.sound.dialogue)
       ? dialogueLedger.filter(line => line.delivery === "dialogue").map(({ speaker, startSeconds, endSeconds }) =>
@@ -219,12 +222,10 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
   const prompt = input.kind === "video"
     ? withProductionRules(basePrompt, "video-prompt-generation")
     : basePrompt;
-  if (input.kind === "video") {
+  if (direction) {
     const constraints = [
       soundPolicyInstructions(configuration.sound, locale),
-      direction?.instructions ?? (locale === "en"
-        ? "Write one continuous shot without timestamps."
-        : "只写一个连续镜头，不按秒分段。"),
+      direction.instructions,
     ].join("\n\n");
     prompt.platformContract = [prompt.platformContract, constraints].filter(Boolean).join("\n\n");
     prompt.text += `\n\n${constraints}`;
@@ -240,12 +241,12 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
   const design: StoryboardMediaPromptDesign = "data" in result
     ? { ...result.data, spatialAudit: { ...result.data.spatialAudit, referenceAssetIds } }
     : parseStoryboardMediaPromptDesignText(result.text);
-  if (input.kind === "video") {
+  if (direction) {
     // Store only editable directions. The preview and production request compile
     // the same approved speech and sound policy from the shot at submission time.
     design.prompt = visualVideoPrompt(design.prompt);
     if (!design.prompt) throw new StoryboardPromptDesignError(locale === "en" ? "Missing shot description" : "未生成镜头画面描述", 422);
-    if (direction) design.prompt = direction.apply(design.prompt);
+    design.prompt = direction.apply(design.prompt, design.designNotes);
     const includesScript = enabledSpeech.some(({ speaker, content }) =>
       [`${speaker}：${content}`, `${speaker}: ${content}`, `${speaker}:${content}`,
         `“${content}”`, `"${content}"`, `「${content}」`].some(phrase => design.prompt.includes(phrase)));

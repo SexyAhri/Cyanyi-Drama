@@ -5,6 +5,7 @@ import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
 import { isOfficialVideoProtocol, officialVideoModel } from "@/lib/providers/media/official/catalog";
 import { resolveVideoProductionCapabilities } from "./video-production-capabilities";
 import { videoRequestDurations } from "./video-duration";
+import { shortCamera } from "@/lib/production/initial-video-prompt";
 
 type Target = NonNullable<VideoPromptOptions["target"]>;
 
@@ -47,6 +48,8 @@ type DirectionInput = {
   target?: Awaited<ReturnType<typeof captureVideoTarget>>;
   durationSeconds: number | null;
   prompt: string;
+  heading: string;
+  shotType: string | null;
   frameCount: number;
   beats: unknown;
   speakers: Array<{ speaker: string; startSeconds?: number; endSeconds?: number }>;
@@ -57,7 +60,20 @@ type DirectionInput = {
 const range = /(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~～至到]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)(?![a-z])/giu;
 const ranges = (text: string) => [...text.matchAll(range)];
 
-function formatTimeline(text: string, duration: number, boundaries: number[], maxRows: number, en: boolean) {
+type ActionBeat = { startSecond: number; endSecond: number; action: string; camera?: string };
+// Providers may join the lens and movement ("手部特写固定") or separate
+// them with a middle dot. Normalize only the leading camera cue.
+const joinedLens = /^([\p{Script=Han}]{0,10}(?:近景|中景|远景|全景|特写|过肩|微距|空镜)(?:镜头)?)\s*[·，,]?\s*((?:手持|微微|缓慢|缓缓|轻微|慢|轻)?(?:固定(?:机位|镜头)?|推进|推近|推镜|拉远|拉镜|跟拍|轻跟|横移|移焦|侧拍|俯拍|仰拍|手持))(?=[，,。；;：:\s]|$)/u;
+const framing = /^(?:[^，,。；;：:·\n]{0,10}(?:近景|中景|远景|全景|特写|过肩|微距|空镜)(?:镜头)?(?=[，,。；;：:·\s]|$)|(?:extreme |medium |wide |tight |long |full )*(?:close[ -]?up|shot|insert|wide|medium)\b)/iu;
+
+function formatTimeline(text: string, duration: number, boundaries: number[], maxRows: number, en: boolean,
+  redesign?: { heading: string; shotType: string | null; single: boolean; beats: ActionBeat[]; reuseAction: boolean; onFallback: () => void }) {
+  // A single untimed gesture has exactly one unambiguous interval. Never
+  // invent timings for a sequence or silently repair explicit timecodes.
+  if (redesign?.single && !ranges(text).length) {
+    const body = text.startsWith(redesign.heading) ? text.slice(redesign.heading.length).trim() : text;
+    text = `0–${duration}${en ? "s " : "秒　"}${body}`;
+  }
   const rows = ranges(text);
   // Some providers put the setting and all beats on one line. Reflow only full
   // designs after checking the supplied timecodes, never an in-place selection.
@@ -73,8 +89,27 @@ function formatTimeline(text: string, duration: number, boundaries: number[], ma
   if (!valid) throw new VideoPromptConstraintError(en
     ? `The response needs consecutive action rows from 0 to ${duration}s, with a row at each clip boundary. Redesign the prompt.`
     : `时间轴应从 0 秒连续覆盖至 ${duration} 秒，每段有独立动作并对齐视频分段。请重新设计。`, 422);
-  const setting = text.slice(0, rows[0].index).trim().replace(/[【[(]$/u, "").trim();
-  const lines = rows.map((row, i) => `${row[1]}–${row[2]}${en ? "s " : "秒　"}${actions[i]}`);
+  const setting = redesign?.heading ?? text.slice(0, rows[0].index).trim().replace(/[【[(]$/u, "").trim();
+  const shot = shortCamera(redesign?.shotType ?? "");
+  const lines = rows.map((row, i) => {
+    let action = actions[i].replace(/\s*\n\s*/gu, en ? " " : "");
+    if (redesign) {
+      if (setting && action.startsWith(setting)) action = action.slice(setting.length).replace(/^[，,。.:：\s]+/u, "") || action;
+      const beat = redesign.beats.find(beat => beat.startSecond === Number(row[1]) && beat.endSecond === Number(row[2]));
+      // Never truncate an action or assign it to a different point in time.
+      const limit = en ? 240 : 72;
+      if (redesign.reuseAction && action.length > limit && beat && beat.action.length <= limit) {
+        action = beat.action.trim();
+        redesign.onFallback();
+      }
+      action = action.replace(joinedLens, "$1 · $2");
+      if (!en) action = action.replace(/^([^，。]{1,16} · [^，。]{1,10})。(?=.)/u, "$1，");
+      const lens = (typeof beat?.camera === "string" && shortCamera(beat.camera)) || shot;
+      if (lens && !action.startsWith(lens) && !framing.test(action))
+        action = [lens, action].join(en ? ", " : "，");
+    }
+    return `${row[1]}–${row[2]}${en ? "s " : "秒　"}${action}`;
+  });
   return [setting, ...lines].filter(Boolean).join("\n");
 }
 
@@ -113,28 +148,41 @@ export function prepareVideoDirection(input: DirectionInput) {
   const duration = durations.reduce((sum, seconds) => sum + seconds, 0);
   let cursor = 0;
   const boundaries = durations.slice(0, -1).map(seconds => cursor += seconds);
-  const count = Array.isArray(beats) ? beats.filter(beat => typeof beat?.action === "string" && beat.action.trim()).length : 0;
-  const autoTimeline = shorten ? ranges(prompt).length > 0
-    : durations.length > 1 || (!frameCount && duration >= 6 && count >= 2);
+  const actions: ActionBeat[] = Array.isArray(beats) ? beats.filter(beat => Number.isFinite(beat?.startSecond)
+    && Number.isFinite(beat.endSecond) && typeof beat.action === "string" && beat.action.trim()) : [];
+  const autoTimeline = !shorten || ranges(prompt).length > 0;
   const timeline = options.style === "timeline" || (options.style === "auto" && autoTimeline);
-  const maxRows = Math.max(durations.length, Math.ceil(duration / 2));
+  const automatic = options.style === "auto" && options.operation === "redesign";
+  const single = automatic && durations.length === 1 && actions.length <= 1 && ranges(prompt).length <= 1;
+  const maxRows = single && duration <= 4 ? 1 : Math.max(durations.length, Math.ceil(duration / 2));
+  const useBeats = actions.length <= maxRows && actions.at(-1)?.endSecond === duration
+    && actions.every((beat, i) => beat.startSecond === (actions[i - 1]?.endSecond ?? 0) && beat.endSecond > beat.startSecond)
+    && boundaries.every(start => actions.some(beat => beat.startSecond === start));
   const instructions = [
     t(`本次实际目标时长 ${duration} 秒。按动作次序调整节奏，停顿留给表演。只在设计要点中解释取舍。`,
       `Target length is ${duration}s. Pace the approved actions in order. Reserve pauses for reactions. Explain decisions only in designNotes.`),
     target && t(`视频模型能力 ${JSON.stringify(target)}。时间用于指导节奏，不能保证逐帧执行。`,
       `Video constraints ${JSON.stringify(target)}. Timing guides pacing without guaranteeing frame accuracy.`),
-    frameCount && t("沿用画面身份和构图，重点写动作路径和表演变化。", "Preserve the frame composition and identities. Focus on motion and performance."),
-    t("逐段检查当前机位看得见什么。肩后、背影或被遮挡的人无法同时展示正脸与嘴型。若需先见表情再过肩，先从正侧面交代表情，再用有依据的机位变化过渡到肩后，否则用可见的肩背、手势或停步表现。拍手部特写时不描写脸或嘴型，先交代开口再下移到手。画中画明确屏框边界，分别写屏内与现场的动作。",
-      "Check what the camera can see in each beat. A rear view cannot show that person's face or lip movements. Show the face in profile before a motivated transition over the shoulder, or use visible posture or hands instead. Establish speech before tilting down to a hand close-up, where the face is out of frame. Distinguish the screen frame, the actions in it and actions in the room."),
+    frameCount && t("沿用画面身份和构图，沿一条连续运动路径完成表演。分行只表示节拍，不为分段换机位或跳切。", "Preserve the frame composition and identities. Follow one continuous motion path. Time rows are beats, without extra cuts or camera setups."),
+    t("逐段检查当前机位看得见什么。肩后、背影或被遮挡的人无法同时展示正脸与嘴型。若需先见表情再过肩，先从正侧面交代表情，再用有依据的机位变化过渡到肩后，否则用可见的肩背、手势或停步表现。手部特写只写手和物件，不描写脸或嘴型，不为对白增加移镜。画中画明确屏框边界，分别写屏内与现场的动作。",
+      "Check what the camera can see in each beat. A rear view cannot show that person's face or lip movements. Show the face in profile before a motivated transition over the shoulder, or use visible posture or hands instead. In a hand close-up, show hands and objects only. Do not add faces, lips or a camera move for speech. Distinguish the screen frame, the actions in it and actions in the room."),
     !selection && (input.speakers.length
       ? t(`必须在 prompt 的对应动作段逐一写明这些人按顺序开口，列出姓名、说话对象或朝向，听者在画内才写反应。物件或屏幕特写中说话者在画外时，明确画外发问或回应，不要把人脸挤进特写。时间轴在对应区间写，连续叙事写明开口时的动作。角色应先入场再开口，画外说话不虚构可见嘴型。不得抄写台词。对白顺序 ${JSON.stringify(input.speakers)}`,
         `In prompt, explicitly name each speaker in this order, the person addressed or eyeline, and the listener's reaction only if visible. For insert shots of screens or objects, keep off-screen speakers off camera and identify who is talking. Show each speaking action in its matching time row or narrative beat after the speaker appears. No visible lips for off-screen speech. Do not quote the lines. Speaker order ${JSON.stringify(input.speakers)}`)
       : t("本镜不安排开口对白。只写可见动作与表情，旁白或内心活动不驱动嘴型。", "No on-screen dialogue. Show actions and expressions. Narration and inner monologue do not move lips.")),
     selection ? t(`局部优化。prompt 只输出选区的替换文字，保留选中部分已有的时间标记原文。不得重写整条提示词或重复前后文。选区原文 ${JSON.stringify(selectedText)}`,
       `Selection edit. Return only the replacement fragment in prompt. Preserve time labels verbatim. Do not repeat the surrounding text. Selected text ${JSON.stringify(selectedText)}`)
-      : timeline ? t(`精确时间轴。允许一行画风环境。动作按时间分行，每行以“起点–终点秒”开头，再写景别、必要运镜、角色姓名和可见变化。从 0 秒开始，无间隙、无重叠地覆盖至 ${duration} 秒。最多 ${maxRows} 行动作。每个视频分段边界均须另起一行，分段点（秒）${JSON.stringify(boundaries)}。`,
-        `Timeline. Optional one-line style and setting. Each action row starts with start–end followed immediately by s, then framing, camera movement if needed, named actor and visible action. Cover 0 to ${duration}s without gaps or overlaps in at most ${maxRows} rows. Start a new row at each clip boundary in seconds ${JSON.stringify(boundaries)}.`)
+      : timeline ? t(`精确时间轴。动作按时间分行，每行以“起点–终点秒”开头，再写景别、必要运镜、角色姓名和可见变化。从 0 秒开始，无间隙、无重叠地覆盖至 ${duration} 秒。最多 ${maxRows} 行动作。每个视频分段边界均须另起一行，分段点（秒）${JSON.stringify(boundaries)}。`,
+        `Timeline. Each action row starts with start–end followed immediately by s, then framing, camera movement if needed, named actor and visible action. Cover 0 to ${duration}s without gaps or overlaps in at most ${maxRows} rows. Start a new row at each clip boundary in seconds ${JSON.stringify(boundaries)}.`)
         : t("连续叙事。只写一个连续镜头，不按秒分段。用自然语言描述动作、反应和落点，不写时间码。", "Narrative. Describe one continuous shot in natural prose with actions, reactions and an end pose. No timecodes."),
+    timeline && options.operation === "redesign" && t(
+      "只输出动作行，画风和地点由平台加一次。每行围绕一个变化，尽量在 40 字内写清谁对什么做了什么，停在哪里。短特写只写取景内的主体和动作。不复述衣着、布景、灯光、镜头参数或约束，解释放入 designNotes。",
+      "Return action rows only. The platform adds style and location once. Aim for one change per row in 20 words or fewer. Name the actor, object, action and landing pose. In a short close-up, include only details visible in frame. Omit repeated wardrobe, set, lighting, technical and constraint lists. Explain choices in designNotes."),
+    automatic && useBeats && t(
+      `优先沿用已有节拍 ${actions.map(beat => `${beat.startSecond}–${beat.endSecond}秒`).join("、")}。`,
+      `Prefer the established beats ${actions.map(beat => `${beat.startSecond}–${beat.endSecond}s`).join(", ")}.`),
+    automatic && duration >= 8 && duration <= 12 && durations.length <= 4 && t(
+      "连续动作和反应优先组织为 2–4 行，单一动作不硬拆，不增加剧情。", "Prefer 2–4 rows for a sequence of actions and reactions. Keep a single gesture intact and do not add events."),
     shorten && t(`精简现有提示词。合并重复修饰，保留动作归属、关键反应和落点。正文必须短于原文的 ${prompt.trim().length} 个字符。`,
       `Shorten the current prompt to fewer than ${prompt.trim().length} characters. Remove repetition. Preserve actors, reactions and end pose.`),
     options.instruction && t(`在上述约束内参考用户的修改意图 ${JSON.stringify(options.instruction)}`, `User direction within these constraints ${JSON.stringify(options.instruction)}`),
@@ -142,9 +190,16 @@ export function prepareVideoDirection(input: DirectionInput) {
 
   return {
     instructions,
-    apply(result: string) {
+    apply(result: string, notes: string[]) {
+      let fallback = false;
       const next = selection ? applySelection(prompt, selection, result, en)
-        : timeline ? formatTimeline(result, duration, boundaries, maxRows, en) : result;
+        : timeline ? formatTimeline(result, duration, boundaries, maxRows, en, shorten ? undefined : {
+          heading: input.heading, shotType: input.shotType, single,
+          beats: useBeats ? actions : [],
+          reuseAction: automatic && !options.instruction && !input.speakers.length && !frameCount,
+          onFallback: () => { fallback = true; },
+        }) : result;
+      if (fallback) notes.unshift(t("部分动作描述过长，已沿用对应时段的原分镜动作。", "Kept original storyboard actions where the proposed beats were too long."));
       if (next.length > 12000)
         throw new VideoPromptConstraintError(t("优化结果超过 12000 字符。", "The result exceeds 12,000 characters."), 422);
       if (!selection && !timeline && ranges(next).length)
