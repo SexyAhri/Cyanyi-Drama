@@ -31,4 +31,5 @@ USER node
 
 EXPOSE 3000
 
+ENTRYPOINT ["/bin/sh", "/app/scripts/docker-entrypoint.sh"]
 CMD ["pnpm", "start"]
