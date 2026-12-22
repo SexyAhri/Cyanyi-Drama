@@ -102,6 +102,10 @@ export const PROMPT_CANARY_MANIFEST = {
     "96016471a9b025a9ae45d86e1ab265c4a44ea70782487ea1de98388d737fe25c",
   "story_package_generation:en":
     "63f02cd637befe5b68890e83c9089705ef5d91ccd3fed960fc803d1e3d9995d6",
+  "director_shot:zh":
+    "939354b8d3b8afd8c4ced8a3ab4b7b69bc347027f94f39de27353d5b64f05d2e",
+  "director_shot:en":
+    "917155b333a93295e1b420f24848616b34a0d3625badaaa87cdf0436d76b3177",
   "studio_workflow_agent:zh":
     "49a6f0f050ff567aa7b28186612402aaad521d5a1fc1f6f6b0595c65d8bf5f42",
   "studio_workflow_agent:en":

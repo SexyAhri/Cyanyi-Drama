@@ -153,6 +153,7 @@ function contractError(code: string, id: PromptId, detail: string) {
 
 function expectedVersion(id: PromptId) {
   const versions: Record<PromptId, number> = {
+    [PROMPT_IDS.DIRECTOR_SHOT]: 1,
     [PROMPT_IDS.SOURCE_NOTES]: 1,
     [PROMPT_IDS.PRODUCTION_SCRIPT_ORGANIZATION]: 2,
     [PROMPT_IDS.STORY_CHARACTER_ANALYSIS]: 3,

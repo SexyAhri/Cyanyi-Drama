@@ -28,7 +28,7 @@ function revisionScope({ userId, projectId, episodeId }: Scope) {
 }
 
 /** Called with the board version locked, in the same transaction as replacement. */
-export async function archiveStoryboard(tx: Transaction, scope: Scope) {
+export async function archiveStoryboard(tx: Transaction, scope: Scope, editedPanelId?: string) {
   const { projectId, episodeId, userId } = scope;
   const board = await tx.storyboard.findFirst({
     where: { projectId, episodeId, project: { userId } }, include,
@@ -37,6 +37,7 @@ export async function archiveStoryboard(tx: Transaction, scope: Scope) {
   await tx.productionDeliverable.create({
     data: {
       ...revisionScope(scope), id: randomUUID(), department: "previs",
+      ...(editedPanelId ? { sourceRefs: { directorShot: editedPanelId } } : {}),
       title: String(board.panels.length), version: board.version,
       dependencyHash: board.sourceHash ?? board.id,
       payload: JSON.parse(JSON.stringify(board)) as Prisma.InputJsonValue,

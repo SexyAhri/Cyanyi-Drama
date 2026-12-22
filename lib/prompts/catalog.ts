@@ -2,6 +2,15 @@ import { PROMPT_IDS, type PromptId } from "./ids";
 import type { AgentContract, PromptCatalogEntry } from "./types";
 
 export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
+  [PROMPT_IDS.DIRECTOR_SHOT]: {
+    pathStem: "domain/director_shot", version: 1,
+    variables: ["instruction", "shot_json", "neighbors_json", "output_schema"],
+    agent: defineAgent({
+      id: "single_shot_director",
+      responsibility: "Propose a specific camera move, performance and sound cue for one selected shot.",
+      prohibited: ["changing dialogue or timing", "changing adjacent shots", "introducing new characters"],
+    }),
+  },
   [PROMPT_IDS.SOURCE_NOTES]: {
     pathStem: "domain/source_notes",
     version: 1,

@@ -848,7 +848,15 @@ export const studioWorkflowAgentSchema = z.object({
   canvasPrompt: z.string().trim().min(1).max(30_000).nullable().default(null),
 });
 
+export const directorShotSchema = z.object({
+  cameraMove: z.string().trim().min(1).max(800),
+  performance: z.string().trim().min(1).max(1200),
+  sound: z.string().trim().min(1).max(800),
+  rationale: z.string().trim().min(1).max(500),
+}).strict();
+
 export const PROMPT_SCHEMAS: Record<PromptId, z.ZodType> = {
+  [PROMPT_IDS.DIRECTOR_SHOT]: directorShotSchema,
   [PROMPT_IDS.SOURCE_NOTES]: SourceNotesSchema,
   [PROMPT_IDS.PRODUCTION_SCRIPT_ORGANIZATION]:
     productionScriptOrganizationSchema,

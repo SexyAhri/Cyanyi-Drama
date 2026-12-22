@@ -1,4 +1,5 @@
 export const PROMPT_IDS = {
+  DIRECTOR_SHOT: "director_shot",
   SOURCE_NOTES: "source_notes",
   PRODUCTION_SCRIPT_ORGANIZATION: "production_script_organization",
   STORY_CHARACTER_ANALYSIS: "story_character_analysis",
