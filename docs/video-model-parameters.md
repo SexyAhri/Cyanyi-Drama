@@ -6,7 +6,7 @@
 
 ## AutoDL H3 多图生视频 15 秒
 
-对照用户提供的工作流参数截图，工作流 ID 为 `minimax_h3_lightx2v_v5_15s`。
+工作流 ID 为 `minimax_h3_lightx2v_v5_15s`。
 
 | 接口参数 | 实际支持 | 项目提交行为 |
 | --- | --- | --- |
@@ -16,14 +16,14 @@
 | `ref_image_0` | 必填图片 URL | 第一张参考图片 |
 | `ref_image_1`–`ref_image_8` | 可选图片 URL | 按顺序最多提交 9 张，超限报错 |
 | `seed` | 可选整数 | 请求提供整数时透传，不强制固定 |
-| 音频开关 | 截图未列出 | 不发送 `audioMode` 或 `generate_audio` 等未列出的字段；在提示词要求声音，保留工作流返回的原声 |
-| 音频参考 | 截图未列出 | 此工作流不接受 `ref_audio_*`；需要音频参考时使用对应的多图多音频工作流 |
+| 音频开关 | 未声明 | 不发送 `audioMode` 或 `generate_audio` 等未列出的字段；在提示词要求声音，保留工作流返回的原声 |
+| 音频参考 | 未声明 | 此工作流不接受 `ref_audio_*`；需要音频参考时使用对应的多图多音频工作流 |
 
 提交：`POST /api/v1/comfyui/comfyui_workflow/minimax_h3_lightx2v_v5_15s`。
 
 查询：`GET /api/v1/comfyui/comfyui_workflow/result/{task_id}`。按 `data.status` 判断完成，读取 `data.results[].url` 的视频结果。
 
-截图中的价格：480p 高峰 ¥0.030/秒、空闲 ¥0.020/秒；768p 高峰 ¥0.040/秒、空闲 ¥0.030/秒。高峰 08:00–24:00，空闲 00:00–08:00。这里只记录截图信息，实际计费以服务商为准。
+项目售价由管理员在[模型配置](model-catalog-configuration.md)中维护。服务商实际收费以其账单为准。
 
 ## 其他协议
 

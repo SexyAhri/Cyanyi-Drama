@@ -1,6 +1,6 @@
 # 媒体、资产与任务接入
 
-本页合并原资产生成、M5 外部能力和 M6 质量说明。用户入口与钱包规则见 [README](../README.md)，实际视频参数见 [视频声音与实际模型参数](video-model-parameters.md)。API 的最新输入校验以对应路由和服务端合同为准。
+从[项目制作流程](../README.md)进入各环节。渠道和售价见[模型配置](model-catalog-configuration.md)，音频与规格见[视频声音与实际模型参数](video-model-parameters.md)。API 的最新输入校验以对应路由和服务端合同为准。
 
 ## 执行和权限边界
 
@@ -8,7 +8,7 @@
 - 媒体请求、工作流步骤尝试和产物保留请求 ID、冻结输入、配置来源及关联对象。任务状态与执行阶段分别记录，查询和 SSE 消费持久化状态；恢复复用已保存的 provider task ID 和检查点。
 - 生成结果保留为可选择的版本。采用素材走现有选择服务；重试不得清空已采用素材，过期来源的结果不能自动覆盖当前制作对象。
 - 媒体字节存于 PostgreSQL，哈希可以复用，业务引用仍需逐项检查项目权限。
-- 外部模型请求统一通过 `lib/billing/` 预留和结算。输出生成完成后的下载/保存失败仍可产生费用；交付重试复用产物，不再请求模型。详细单位、数量和失败边界见 README 的模型价格与钱包章节。
+- 外部模型请求统一通过 `lib/billing/` 预留和结算。输出生成完成后的下载/保存失败仍可产生费用；交付重试复用产物，不再请求模型。失败后的恢复条件和计费边界见[媒体任务恢复](model-media-recovery-contract.md)。
 
 ## 项目资产接口
 
@@ -46,6 +46,10 @@
 
 | 接口 | 用途 |
 | --- | --- |
+| `GET /storyboard/history` | 查看本集分镜历史版本 |
+| `POST /storyboard/history` | 提交 `revisionId` 和 `expectedVersion` 恢复版本，发生冲突时返回 409 |
+| `POST /storyboard/:panelId/prompt-preview` | 查看镜头提交前的提示词与参数 |
+| `POST /storyboard/batch-preflight` | 批量生成前检查镜头和请求配置 |
 | `POST /storyboard/:panelId/generate` | 读取图片提示词和已确认参考素材，创建镜头图片任务 |
 | `POST /storyboard/generate-batch` | 批量镜头图片任务 |
 | `POST /storyboard/:panelId/generate-video` | 按镜头提示词、参数和当前声音方式创建视频任务 |
@@ -60,11 +64,13 @@
 
 ## 原著分集与资料提取
 
-`POST /api/projects/:projectId/episodes/split` 支持明确标记、AI 和自动选择模式。边界由服务端重新定位和校验；已有下游制作结果的剧集不能被静默覆盖。AI 拆集、资料提取及长篇改编保存分块结果，重试可复用已完成分块。工作流及分块并发设置见 README。
+`POST /api/projects/:projectId/episodes/split` 支持明确标记、AI 和自动选择模式。边界由服务端重新定位和校验；已有下游制作结果的剧集不能被静默覆盖。AI 拆集、资料提取及长篇改编保存分块结果，重试可复用已完成分块。并发设置按阶段读取 `SOURCE_ANALYSIS_CONCURRENCY` 和 `MANUSCRIPT_ANALYSIS_CONCURRENCY`。
 
 ## OpenAI Compatible 媒体模板
 
-模板保存在渠道的 `models[].capabilities.mediaTemplate`。API Key 不进入模板数据；运行时注入鉴权，也可用 `{{api_key}}` 映射自定义 Header。模板端点必须与渠道 Base URL 同源。
+模板保存在渠道的 `models[].capabilities.mediaTemplate`。端点必须和渠道基础地址同源，生产环境使用 HTTPS，鉴权请求不跟随重定向。不要把凭据写进模板、路径、查询参数或请求体。
+
+默认由服务端注入鉴权。需要显式映射时，每个端点至多选择 `Authorization`、`X-API-Key`、`X-Goog-Api-Key`、`Xi-Api-Key` 中的一个，值使用 `{{api_key}}`。仅 `Authorization` 可加 `Bearer`、`Key` 或 `Token` 前缀。
 
 ```json
 {
@@ -96,4 +102,4 @@ Prompt Canary 在 Worker 启动时检查模板版本、语言、变量及契约�
 
 时间线渲染统一尺寸、帧率和像素格式，输出 H.264、`yuv420p`、AAC/48kHz/双声道、带 `faststart` 的 MP4。缺视频的镜头可使用所选图片和明确时长。可配置 `720p`、`1080p`、`2160p`/`4k` 及横竖/方形比例，也可提交经服务端校验的尺寸。
 
-FFmpeg 按 `FFMPEG_PATH`、`ffmpeg-static`、系统 PATH 的顺序查找。部署系统须有可用二进制。口型同步按已接入供应商能力执行；音频合并和时间线渲染使用已有 FFmpeg 实现，不需要伪装成外部模型请求。
+FFmpeg 按 `FFMPEG_PATH`、`ffmpeg-static`、系统 PATH 的顺序查找。部署系统须有可用二进制。口型同步按已接入供应商能力执行；音频合并和时间线渲染使用已有 FFmpeg 实现，无需请求外部模型。
