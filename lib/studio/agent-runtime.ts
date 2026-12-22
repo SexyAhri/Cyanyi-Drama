@@ -46,6 +46,7 @@ import {
 import { getWorkflowRun, listWorkflowRuns } from "@/lib/workflow/store";
 import { loadAgentAssetContext } from "./agent-asset-context";
 import { loadAgentProjectContext } from "./agent-project-context";
+import { directorIntent, isProjectQuestion } from "./director-intent";
 import { prioritizeDirectorRow, recentDirectorTurns, serializeBudgetedContext } from "./context-budget";
 import {
   applyStudioAgentContextScopes,
@@ -172,6 +173,13 @@ export async function runStudioAgent(input: {
     configuration.agents[PROMPT_IDS.STUDIO_WORKFLOW_AGENT]?.contextScopes ??
     DEFAULT_STUDIO_AGENT_CONTEXT_SCOPES;
   const state = await loadAgentState({ ...input, contextScopes });
+  // An extension has its own versioned preview. Never issue a full rewrite token for it.
+  if (directorIntent(input.content) === "extension" && !input.productionOptions?.discussionOnly) {
+    const reply = input.locale === "en"
+      ? "Open Extend outline in the Director panel. Select the final episode count and preview the next batch. Confirm the new outlines before adding them. A new full package starts at episode 1."
+      : "打开导演助手的「追加策划」，设置目标总集数和本批集数，预览后再确认追加。原有大纲会保留。生成完整策划包会从第 1 集重新规划。";
+    return runStudioAgentEvents(input, state, { reply, operation: null, targetId: null });
+  }
   // No events are available until the model has decided. Resolve before committing streaming headers
   // so transport and validation failures reach the composer as an ordinary, retryable response.
   const decision = await decideStudioAgentAction(input, state, configuration);
@@ -535,6 +543,7 @@ export function getStudioAgentIntent(
 ): StudioAgentOperation | null {
   const normalized = content.trim().toLowerCase();
   if (!normalized) return null;
+  if (directorIntent(normalized) === "extension") return null;
   if (/续写|continue.*episode|write.*episode/i.test(normalized)) return "start_original_episode_generation";
   if (/原著.*资料|小说.*资料|source.*dossier|manuscript.*analy/i.test(normalized) &&
       /建立|提取|分析|生成|整理|build|extract|analy|generate/i.test(normalized)) return "start_manuscript_analysis";
@@ -1401,7 +1410,7 @@ function buildOperationCandidates(
 function buildModelState(state: AgentState, request: string) {
   const node = state.canvas?.selectedNode;
   const focused =
-    Boolean(node || state.asset || state.context.selection) &&
+    Boolean(node || state.asset || state.context.selection) && !isProjectQuestion(request) &&
     !/(整集|整个|项目|其他剧集|上一集|下一集|全部|所有|全局|制作进度|阶段进度|失败任务|工作流|all (?:tasks|shots|nodes)|whole (?:episode|project)|production (?:status|progress)|workflow)/i.test(
       request,
     );
@@ -1415,6 +1424,10 @@ function buildModelState(state: AgentState, request: string) {
   );
   return {
     scope: focused ? "selection" : state.episode ? "episode" : "project",
+    directorTools: {
+      usage: "操作问题先答真实入口与限制。仅指引用户打开独立面板，禁止表示已操作或承诺审批。20 集是默认值。追加策划与从第一集重做策划是独立操作。大纲、正文、已制作集数分别核对。",
+      tools: ["追加策划 / Extend outline", "剧本医生 / Script review", "制作计划 / Production plan", "选中镜头后调整镜头 / Direct shot"],
+    },
     projectData: state.projectContext,
     executionCoverage: {
       recentWorkflowLimit: 100,

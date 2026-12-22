@@ -3,6 +3,8 @@ import {
   listNovelLocations,
 } from "@/lib/novel/domain-store";
 import { STORYBOARD_REVISION } from "@/lib/novel/storyboard-history";
+import { loadDirectorMemory } from "./director-continuity-memory";
+import { isProjectQuestion } from "./director-intent";
 import { listProductionProps } from "@/lib/production/domain-store";
 import { parseAssetVisualProfile, isAssetVisualProfileComplete } from "@/lib/assets/visual-profile";
 import { buildAssetGenerationPrompt } from "@/lib/assets/generation-prompt";
@@ -178,7 +180,7 @@ export async function loadAgentProjectContext(input: {
       },
     }) : Promise.resolve([]),
     includeMaterials ? prisma.productionDeliverable.findMany({
-      where: { projectId: input.projectId, userId: input.userId, deliverableType: { not: STORYBOARD_REVISION } },
+      where: { projectId: input.projectId, userId: input.userId, deliverableType: { notIn: [STORYBOARD_REVISION, "story_extension"] } },
       orderBy: { updatedAt: "desc" },
       take: 100,
       select: {
@@ -353,7 +355,13 @@ export async function loadAgentProjectContext(input: {
       input.request.includes(`第${item.episodeNumber}集`) ||
       input.request.includes(`episode ${item.episodeNumber}`),
   );
+  const memory = includeMaterials && includeAssets && scopes.has("current_episode") &&
+    (!input.episodeId || isProjectQuestion(input.request) || /伏笔|人物关系|时间线|continuity|foreshadow/i.test(input.request))
+    ? await loadDirectorMemory({
+        userId: input.userId, projectId: input.projectId, request: input.request, episodeId: input.episodeId,
+      }) : [];
   return {
+    memory,
     coverage: {
       expandedObjectIds: input.detailIds ?? [],
       source: "saved_project_data",

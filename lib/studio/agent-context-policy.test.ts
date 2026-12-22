@@ -3,6 +3,7 @@ import { applyStudioAgentContextScopes } from "./agent-context-policy";
 
 const makeState = () => ({
   projectContext: {
+    memory: [{ origin: "script", episode: 2, text: "交出钥匙" }],
     assets: [{ id: "character-1" }],
     deliverables: [{ id: "bible-1" }],
     episodeIndex: [{ id: "episode-1" }, { id: "episode-2" }],
@@ -31,6 +32,14 @@ const makeState = () => ({
 });
 
 describe("studio Agent context scopes", () => {
+  it("omits mixed project memory when a source scope is disabled", () => {
+    const original = makeState();
+    const full = ["current_episode", "project_materials", "character_assets"] as const;
+    for (const omit of full) {
+      expect(applyStudioAgentContextScopes(original, full.filter(scope => scope !== omit)).projectContext.memory).toBeUndefined();
+    }
+    expect(applyStudioAgentContextScopes(original, full).projectContext.memory).toHaveLength(1);
+  });
   it("limits materials, episode, assets, selected shot and execution context on the server", () => {
     const state = applyStudioAgentContextScopes(makeState(), ["current_episode"]);
     expect(state.projectContext.manuscripts).toEqual([]);

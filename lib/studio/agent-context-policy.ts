@@ -54,6 +54,7 @@ export function applyStudioAgentContextScopes<
   const hasMaterials = enabled.has("project_materials");
   const hasAssets = enabled.has("character_assets");
   const hasSelectedShot = enabled.has("selected_shot");
+  if (!hasMaterials || !hasEpisode || !hasAssets) delete projectContext.memory;
 
   if (!hasMaterials) {
     projectContext.manuscripts = [];
