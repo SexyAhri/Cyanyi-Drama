@@ -36,6 +36,7 @@ export type AdminSettingsPanelStatus = {
 };
 
 type AdminSettingsPanelProps = {
+  actions?: React.ReactNode;
   formId: string;
   onStatusChange: (status: AdminSettingsPanelStatus) => void;
   showPricing?: boolean;
@@ -113,6 +114,7 @@ const EMPTY_SECRETS: SecretDraft = {
 };
 
 export function AdminSettingsPanel({
+  actions,
   formId,
   onStatusChange,
   showPricing = true,
@@ -268,12 +270,17 @@ export function AdminSettingsPanel({
       }}
     >
       <Tabs defaultValue="email" className={sectioned ? "min-h-0 flex-1 overflow-hidden" : "contents"}>
-      {sectioned ? <TabsList className="shrink-0" variant="line" aria-label="系统设置分类">
-        <TabsTrigger value="email">邮箱与注册</TabsTrigger>
-        <TabsTrigger value="oauth">第三方登录</TabsTrigger>
-        <TabsTrigger value="payment">支付网关</TabsTrigger>
-        {showPricing ? <TabsTrigger value="pricing">模型价格</TabsTrigger> : null}
-      </TabsList> : null}
+      {sectioned && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <TabsList className="max-w-full overflow-x-auto" variant="line" aria-label="系统设置分类">
+            <TabsTrigger value="email">邮箱与注册</TabsTrigger>
+            <TabsTrigger value="oauth">第三方登录</TabsTrigger>
+            <TabsTrigger value="payment">支付网关</TabsTrigger>
+            {showPricing ? <TabsTrigger value="pricing">模型价格</TabsTrigger> : null}
+          </TabsList>
+          {actions}
+        </div>
+      )}
       <SettingsTab sectioned={sectioned} value="email">
       <SettingsSection
         description="控制邮箱密码登录、开放注册和注册验证码。关闭邮箱登录前必须先启用一个 OAuth 服务。"

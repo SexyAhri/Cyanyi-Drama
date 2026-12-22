@@ -17,23 +17,24 @@ export function SystemPage() {
     saving: false,
   });
   const busy = status.loading || status.saving;
+  const saveLabel = status.saving ? "保存中..." : "保存设置";
 
   return (
-    <AdminPage
-      actions={
-        <Button disabled={busy} form={ADMIN_SETTINGS_FORM_ID} type="submit">
-          {status.saving ? (
-            <LoaderCircle className="animate-spin" />
-          ) : (
-            <Save />
-          )}
-          {status.saving ? "保存中..." : "保存设置"}
-        </Button>
-      }
-      description="管理登录注册、邮箱验证、第三方 OAuth 和易支付网关。敏感字段留空时保留原值。"
-      title="系统设置"
-    >
+    <AdminPage title="系统设置">
       <AdminSettingsPanel
+        actions={
+          <Button
+            aria-label={saveLabel}
+            className="max-[380px]:size-8 max-[380px]:px-0"
+            disabled={busy}
+            form={ADMIN_SETTINGS_FORM_ID}
+            title={saveLabel}
+            type="submit"
+          >
+            {status.saving ? <LoaderCircle className="animate-spin" /> : <Save />}
+            <span className="max-[380px]:hidden">{saveLabel}</span>
+          </Button>
+        }
         formId={ADMIN_SETTINGS_FORM_ID}
         onStatusChange={setStatus}
         showPricing={false}

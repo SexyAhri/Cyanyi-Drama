@@ -2,169 +2,154 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  Activity,
-  ArrowLeft,
-  CreditCard,
-  Landmark,
-  Menu,
-  Settings2,
-  SlidersHorizontal,
-} from "lucide-react";
+import { Activity, CreditCard, Landmark, LibraryBig, Network, Settings2 } from "lucide-react";
 
-import { AuthAccountMenu } from "@/components/auth/account-menu";
 import {
-  ProductBrand,
-  ProductNavigation,
-} from "@/components/navigation/product-navigation";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
+  Sidebar,
+  SidebarContent,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { StudioAppHeader } from "@/features/studio/components/studio-app-header";
+import { useStudioLocale } from "@/features/studio/hooks/use-studio-locale";
+import type { StudioLocale } from "@/features/studio/types";
 import type { AuthUser } from "@/lib/server/auth";
 
 const navigationGroups = [
   {
-    label: "模型服务",
+    label: { "zh-CN": "模型服务", en: "Model services" },
     items: [
-      { href: "/admin/models", label: "模型目录", icon: SlidersHorizontal },
-      { href: "/admin/channels", label: "模型渠道", icon: SlidersHorizontal },
-      { href: "/admin/usage", label: "用量记录", icon: Activity },
+      { href: "/admin/models", label: { "zh-CN": "模型目录", en: "Model catalog" }, icon: LibraryBig },
+      { href: "/admin/channels", label: { "zh-CN": "模型渠道", en: "Channels" }, icon: Network },
+      { href: "/admin/usage", label: { "zh-CN": "用量记录", en: "Usage" }, icon: Activity },
     ],
   },
   {
-    label: "资金管理",
+    label: { "zh-CN": "资金管理", en: "Finance" },
     items: [
-      { href: "/admin/billing", label: "计费与余额", icon: CreditCard },
-      { href: "/admin/topups", label: "充值订单", icon: Landmark },
+      { href: "/admin/billing", label: { "zh-CN": "计费与余额", en: "Billing & balances" }, icon: CreditCard },
+      { href: "/admin/topups", label: { "zh-CN": "充值订单", en: "Top-up orders" }, icon: Landmark },
     ],
   },
   {
-    label: "系统",
+    label: { "zh-CN": "系统", en: "System" },
     items: [
-      { href: "/admin/system", label: "系统设置", icon: Settings2 },
+      { href: "/admin/system", label: { "zh-CN": "系统设置", en: "System settings" }, icon: Settings2 },
     ],
   },
-] as const;
+];
 
-export function AdminShell({
-  children,
-  user,
-}: React.PropsWithChildren<{ user: AuthUser }>) {
-  const pathname = usePathname();
+const navigationCopy = {
+  "zh-CN": { navigation: "后台导航", open: "打开后台菜单", close: "关闭后台菜单", expand: "展开后台导航", collapse: "收起后台导航" },
+  en: { navigation: "Admin navigation", open: "Open admin menu", close: "Close admin menu", expand: "Expand admin navigation", collapse: "Collapse admin navigation" },
+};
 
+type AdminShellProps = React.PropsWithChildren<{ user: AuthUser }>;
+
+export function AdminShell(props: AdminShellProps) {
   return (
-    <div className="flex h-dvh min-h-0 overflow-hidden bg-background">
-      <aside className="hidden w-60 shrink-0 border-r bg-sidebar/70 lg:flex lg:flex-col">
-        <Link
-          className="flex h-14 items-center gap-2 border-b px-4 text-sm font-medium text-muted-foreground hover:text-foreground"
-          href="/projects"
-        >
-          <ArrowLeft className="size-4" />
-          <span>返回创作空间</span>
-        </Link>
-        <nav aria-label="后台导航" className="flex-1 overflow-y-auto p-3">
-          {navigationGroups.map((group, groupIndex) => (
-            <div
-              className={cn("grid gap-1", groupIndex > 0 && "mt-5")}
-              key={group.label}
-            >
-              <p className="px-3 pb-1 text-xs font-medium text-muted-foreground">
-                {group.label}
-              </p>
-              {group.items.map((item) => {
-                const active = pathname.startsWith(item.href);
-                const Icon = item.icon;
-                return (
-                  <Link
-                    aria-current={active ? "page" : undefined}
-                    className={cn(
-                      buttonVariants({
-                        variant: active ? "secondary" : "ghost",
-                      }),
-                      "h-9 justify-start gap-2 px-3",
-                    )}
-                    href={item.href}
-                    key={item.href}
-                  >
-                    <Icon className="size-4" />
-                    {item.label}
-                  </Link>
-                );
-              })}
-            </div>
-          ))}
-        </nav>
-      </aside>
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur sm:px-5">
-          <AdminMobileNavigation pathname={pathname} />
-          <ProductBrand />
-          <ProductNavigation isAdmin locale="zh-CN" />
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <ThemeToggle label="切换主题" />
-            <AuthAccountMenu compact locale="zh-CN" user={user} />
-          </div>
-        </header>
-        <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
-      </div>
-    </div>
+    <TooltipProvider>
+      <SidebarProvider
+        className="h-dvh min-h-0 flex-col overflow-hidden"
+        style={{ "--sidebar-width": "15rem" } as React.CSSProperties}
+      >
+        <AdminWorkspace {...props} />
+      </SidebarProvider>
+    </TooltipProvider>
   );
 }
 
-function AdminMobileNavigation({ pathname }: { pathname: string }) {
+function AdminWorkspace({ children, user }: AdminShellProps) {
+  const { locale, toggleLocale } = useStudioLocale();
+  const { open, isMobile, openMobile } = useSidebar();
+  const pathname = usePathname();
+  const current = navigationGroups.flatMap(group => group.items)
+    .find(item => pathname === item.href || pathname.startsWith(item.href + "/"));
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            aria-label="打开后台菜单"
-            className="lg:hidden"
-            size="icon-sm"
-            title="后台菜单"
-            type="button"
-            variant="ghost"
+    <>
+      <StudioAppHeader
+        locale={locale}
+        mobileMenu={
+          <SidebarTrigger
+            aria-expanded={openMobile}
+            aria-label={navigationCopy[locale].open}
+            className="md:hidden"
           />
         }
+        onLocaleChange={toggleLocale}
+        user={user}
       >
-        <Menu />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-48">
-        {navigationGroups.map((group) => (
-          <DropdownMenuGroup key={group.label}>
-            <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-            {group.items.map((item) => {
-              const active = pathname.startsWith(item.href);
-              const Icon = item.icon;
-              return (
-                <DropdownMenuItem
-                  key={item.href}
-                  render={
-                    <Link
-                      aria-current={active ? "page" : undefined}
-                      href={item.href}
-                    />
-                  }
-                >
-                  <Icon />
-                  <span className="flex-1">{item.label}</span>
-                  {active ? (
-                    <span className="text-xs text-muted-foreground">当前</span>
-                  ) : null}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuGroup>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        {(isMobile || !open) && (
+          <span className="min-w-0 flex-1 truncate text-center text-sm font-medium">
+            {current?.label[locale]}
+          </span>
+        )}
+      </StudioAppHeader>
+      <div className="relative flex min-h-0 flex-1">
+        <AdminSidebar activeHref={current?.href} locale={locale} />
+        <SidebarInset aria-label={current?.label[locale]} className="min-h-0 min-w-0 overflow-hidden">
+          {children}
+        </SidebarInset>
+      </div>
+    </>
+  );
+}
+
+function AdminSidebar({ activeHref, locale }: { activeHref?: string; locale: StudioLocale }) {
+  const { isMobile, open, setOpenMobile } = useSidebar();
+  const copy = navigationCopy[locale];
+  const toggleLabel = isMobile ? copy.close : open ? copy.collapse : copy.expand;
+
+  return (
+    <Sidebar className="absolute h-full overflow-hidden border-sidebar-border/80" collapsible="icon">
+      <SidebarContent className="overflow-x-hidden group-data-[collapsible=icon]:overflow-y-auto">
+        <nav aria-label={copy.navigation} className="pt-1">
+          {navigationGroups.map((group, index) => (
+            <SidebarGroup key={group.label.en}>
+              <div className="flex items-center justify-between">
+                <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">
+                  {group.label[locale]}
+                </SidebarGroupLabel>
+                {index === 0 && (
+                  <SidebarTrigger
+                    aria-expanded={isMobile || open}
+                    aria-label={toggleLabel}
+                    size="icon"
+                    title={toggleLabel}
+                  />
+                )}
+              </div>
+              <SidebarMenu className="gap-1">
+                {group.items.map(({ href, label, icon: Icon }) => (
+                  <SidebarMenuItem key={href}>
+                    <SidebarMenuButton
+                      aria-current={activeHref === href ? "page" : undefined}
+                      aria-label={label[locale]}
+                      className="h-9 data-active:text-sidebar-primary"
+                      isActive={activeHref === href}
+                      onClick={() => { if (isMobile) setOpenMobile(false); }}
+                      render={<Link href={href} />}
+                      tooltip={label[locale]}
+                    >
+                      <Icon />
+                      <span>{label[locale]}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroup>
+          ))}
+        </nav>
+      </SidebarContent>
+    </Sidebar>
   );
 }

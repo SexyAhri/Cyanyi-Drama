@@ -17,18 +17,23 @@ import { getStudioCopy } from "../i18n";
 import type { StudioLocale } from "../types";
 
 export function StudioAppHeader({
+  children,
   locale,
+  mobileMenu,
   onLocaleChange,
   user,
 }: {
+  children?: React.ReactNode;
   locale: StudioLocale;
+  mobileMenu?: React.ReactNode;
   onLocaleChange: () => void;
   user: AuthUser;
 }) {
   const copy = getStudioCopy(locale);
 
   return (
-    <ProductHeader isAdmin={user.role === "ADMIN"} locale={locale}>
+    <ProductHeader isAdmin={user.role === "ADMIN"} locale={locale} mobileMenu={mobileMenu}>
+      {children}
       <div className="ml-auto flex items-center gap-1">
         <ThemeToggle label={copy.theme} locale={locale} />
         <Tooltip>

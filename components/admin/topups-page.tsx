@@ -81,16 +81,7 @@ export function TopupsPage() {
   }, [load]);
 
   return (
-    <AdminPage
-      actions={
-        <Button disabled={loading} onClick={() => void load()} variant="outline">
-          <RefreshCw className={loading ? "animate-spin" : undefined} />
-          刷新
-        </Button>
-      }
-      description="查看易支付订单、到账额度、支付状态和第三方交易号。订单状态由支付回调更新。"
-      title="充值订单"
-    >
+    <AdminPage title="充值订单">
       <form
         className="flex shrink-0 flex-wrap gap-2"
         onSubmit={(event) => {
@@ -104,7 +95,7 @@ export function TopupsPage() {
             aria-label="搜索充值订单"
             className="pl-9"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索用户、站内订单号或第三方交易号"
+            placeholder="搜索用户、订单号或交易号"
             value={query}
           />
         </div>
@@ -117,6 +108,17 @@ export function TopupsPage() {
           </SelectContent>
         </Select>
         <Button type="submit">查询</Button>
+        <Button
+          aria-label="刷新充值订单"
+          disabled={loading}
+          onClick={() => void load()}
+          size="icon"
+          title="刷新充值订单"
+          type="button"
+          variant="outline"
+        >
+          <RefreshCw className={loading ? "animate-spin" : undefined} />
+        </Button>
       </form>
 
       <div className="grid shrink-0 grid-cols-3 border-y">
