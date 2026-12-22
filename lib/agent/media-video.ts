@@ -18,17 +18,17 @@ export function isSeedanceVideoModel(model?: string) {
   return value.includes("seedance") || value.includes("doubao-seedance");
 }
 
+export function openAICompatibleDurationOptions(model?: string) {
+  return model?.trim().toLowerCase().startsWith("grok-imagine-video") ? [6, 10] : undefined;
+}
+
 export function normalizeOpenAICompatibleVideoSeconds(
   value?: string,
   model?: string,
 ) {
   const seconds = Math.floor(parseDurationSeconds(value) ?? 6);
-  const normalizedModel = model?.trim().toLowerCase() ?? "";
-  const normalizedSeconds = String(seconds);
-
-  if (normalizedModel.startsWith("grok-imagine-video")) {
-    return normalizedSeconds === "10" ? "10" : "6";
-  }
+  const options = openAICompatibleDurationOptions(model);
+  if (options) return String(options.find(n => n >= seconds) ?? options.at(-1));
 
   return String(Math.max(1, Math.min(20, seconds)));
 }

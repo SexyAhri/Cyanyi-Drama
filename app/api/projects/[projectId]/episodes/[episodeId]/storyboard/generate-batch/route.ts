@@ -6,7 +6,7 @@ import {
   parseGenerationIterationDiagnostics,
   ProjectAssetTaskError,
 } from "@/lib/media/project-asset-tasks";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { submitBatchItems } from "@/lib/media/batch-submission";
 import { preflightStoryboardBatch } from "@/lib/media/storyboard-batch-preflight";
 import { getMediaBudgetSummary, setMediaBudgetLimit } from "@/lib/billing/media-budget";
@@ -40,7 +40,7 @@ export async function POST(request: Request, context: Context) {
   }
 
   const batchId = `storyboard_batch_${randomUUID()}`;
-  const mediaDefaults = await loadUserRuntimeSettings(user.id);
+  const mediaDefaults = await loadProjectMediaDefaults(user.id, projectId);
   try {
     productionRequestOptionsSchema.parse(body);
     items.forEach(item => productionRequestOptionsSchema.parse(item));

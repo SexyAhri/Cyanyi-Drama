@@ -1,11 +1,99 @@
 import type { MediaTask } from "@/lib/media/task-contract";
+import { videoRequestDurations } from "@/lib/media/video-duration";
 
 import type {
   ProjectMediaAsset,
+  StudioModelOption,
   StudioStoryboardPanel,
 } from "../types";
 
 export type ShotMediaKind = "image" | "video";
+
+export function shotDurationChange(seconds: number | null | undefined, model?: StudioModelOption) {
+  if (!model?.maxDurationSeconds || !seconds || seconds < 0) return null;
+  const durations = videoRequestDurations({
+    durationSeconds: seconds,
+    minDurationSeconds: model.minDurationSeconds,
+    maxDurationSeconds: model.maxDurationSeconds,
+    durationOptions: model.durationOptions,
+  });
+  return durations.length === 1 && durations[0] === seconds ? null : durations;
+}
+
+export function videoInputMode(
+  panels: Pick<StudioStoryboardPanel, "imageAssetId">[],
+  model?: StudioModelOption,
+) {
+  if (model?.maxReferenceImages === 0) return "text";
+  if (model?.requiresReference) return "reference";
+  const frames = panels.filter(panel => panel.imageAssetId).length;
+  return !frames ? "text" : frames === panels.length ? "reference" : "mixed";
+}
+
+export function canPairFrames(
+  panel: StudioStoryboardPanel,
+  next: StudioStoryboardPanel | undefined,
+  model?: StudioModelOption,
+) {
+  return Boolean(
+    panel.imageAssetId && next?.imageAssetId &&
+    (model?.maxReferenceImages ?? 2) >= 2 &&
+    (!panel.durationSeconds || !model?.maxDurationSeconds || panel.durationSeconds <= model.maxDurationSeconds),
+  );
+}
+
+export function isShotTaskActive(task: MediaTask) {
+  return ["queued", "running", "canceling"].includes(task.status) ||
+    (task.status === "failed" && Boolean(task.error?.retryable) && task.progressMessage === "Retrying task");
+}
+
+/** Keep uploads, unselected results and partial segment sets out of a fill-only batch. */
+export function shotBatchState(
+  panels: StudioStoryboardPanel[],
+  kind: ShotMediaKind,
+  assets: ProjectMediaAsset[],
+  tasks: MediaTask[],
+) {
+  const activePanelIds = new Set<string>();
+  const withMedia = new Set<string>();
+  const partial = new Set<string>();
+  for (const asset of assets) {
+    if (asset.kind === kind && asset.sourceTargetType === "storyboard_panel" &&
+        asset.sourceTargetId && asset.url) withMedia.add(asset.sourceTargetId);
+  }
+  for (const task of tasks) {
+    if (task.kind !== kind || task.targetType !== "storyboard_panel" || !task.targetId) continue;
+    if (isShotTaskActive(task)) activePanelIds.add(task.targetId);
+    if (task.output?.some(out => out.kind === kind && out.url)) withMedia.add(task.targetId);
+  }
+  for (const panel of panels) {
+    if (kind === "image" ? panel.imageAssetId : panel.videoAssetId) withMedia.add(panel.id);
+    if (kind === "video" && panel.videoSegments.length) {
+      if (panel.videoSegments.some(segment => segment.videoAssetId)) withMedia.add(panel.id);
+      if (withMedia.has(panel.id) && !panel.videoAssetId && panel.videoSegments.some(segment => !segment.videoAssetId))
+        partial.add(panel.id);
+    }
+  }
+  const missing = panels.filter(panel => !activePanelIds.has(panel.id) && !withMedia.has(panel.id));
+  return { activePanelIds, withMedia, partial, missing };
+}
+
+export function shotDialogue(panel: StudioStoryboardPanel) {
+  const ledger = panel.worldContext.dialogueLedger;
+  if (Array.isArray(ledger)) {
+    const lines = ledger.flatMap(item => {
+      const line = asRecord(item);
+      return typeof line?.content === "string" && line.content.trim()
+        ? [{ speaker: typeof line.speaker === "string" ? line.speaker : "", content: line.content }]
+        : [];
+    });
+    if (lines.length) return lines;
+  }
+  return [
+    ...(panel.lipSyncText ? [{ speaker: panel.speakingCharacter ?? "", content: panel.lipSyncText }] : []),
+    ...(panel.voiceoverText ? [{ speaker: "", content: panel.voiceoverText }] : []),
+  ];
+}
 
 export type ShotMediaCandidate = {
   assetId: string | null;

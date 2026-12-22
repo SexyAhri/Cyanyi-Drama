@@ -2,24 +2,25 @@
 
 import {
   Ban,
+  Eye,
+  CircleCheck,
   Clapperboard,
   GitBranch,
-  ImagePlus,
   Images,
   LoaderCircle,
   RotateCcw,
-  Sparkles,
-  Upload,
   Video,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
-import { StoryboardReviewNotice } from "../components/storyboard-review-notice";
+import { ShotGenerator } from "./shot-generator";
+import { ShotMonitor } from "./shot-monitor";
+import { ShotContext } from "./shot-context";
+import { ShotFramePicker } from "./shot-frame-picker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { MediaTask } from "@/lib/media/task-contract";
 import { cn } from "@/lib/utils";
 
@@ -49,21 +50,31 @@ import type {
   StudioStoryboardPanel,
   WorkspaceSnapshot,
 } from "../types";
-import { BatchGenerationDialog, PanelGenerationDialog } from "./generation-dialogs";
-import { ShotCandidateGrid } from "./shot-candidates";
-import { ShotPromptDesignPanel } from "./shot-prompt-design-panel";
+import { BatchGenerationDialog } from "./generation-dialogs";
 import { VfxWorkspace } from "./vfx-workspace";
 import { ShotContinuitySheet } from "./shot-continuity-sheet";
 import {
   buildShotMediaCandidates,
   latestShotBatchProgress,
   latestPanelTasks,
+  isShotTaskActive,
+  shotBatchState,
+  shotDurationChange,
   type ShotMediaCandidate,
   type ShotMediaKind,
 } from "./shot-view-model";
 
 export function ShotsWorkspace({
+  draftOwner,
+  initialKind = "video",
+  initialPreview = false,
+  onKindChange,
+  onOpenAsset,
+  onOpenAudio,
   focusedPanelId,
+  onPanelChange,
+  onEditStoryboard,
+  onConfigure,
   analysisModels,
   episode,
   imageModels,
@@ -73,7 +84,16 @@ export function ShotsWorkspace({
   snapshot,
   videoModels,
 }: {
+  draftOwner?: string;
+  initialKind?: ShotMediaKind;
+  initialPreview?: boolean;
+  onKindChange?: (kind: ShotMediaKind) => void;
+  onOpenAsset: (assetId: string, panelId: string, kind: ShotMediaKind) => void;
+  onOpenAudio: (panelId: string, kind: ShotMediaKind) => void;
   focusedPanelId?: string;
+  onPanelChange?: (id: string) => void;
+  onEditStoryboard?: () => void;
+  onConfigure?: () => void;
   analysisModels: StudioModelOption[];
   episode: WorkspaceSnapshot["project"]["episodes"][number];
   imageModels: StudioModelOption[];
@@ -88,14 +108,19 @@ export function ShotsWorkspace({
     useState<StudioStoryboardData | null>(null);
   const [assets, setAssets] = useState<ProjectMediaAsset[]>([]);
   const [catalog, setCatalog] = useState<ProductionDeliverableCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogRequest, setCatalogRequest] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [kind, setKind] = useState<ShotMediaKind>("image");
-  const [tab, setTab] = useState<ShotMediaKind | "vfx" | "continuity">("image");
+  const [kind, setKind] = useState<ShotMediaKind>(initialKind);
+  const [previewOpen, setPreviewOpen] = useState(initialPreview);
+  const [modelIds, setModelIds] = useState({ image: "", video: "" });
+  const [tab, setTab] = useState<ShotMediaKind | "vfx" | "continuity">(initialKind);
   const [selectedPanelId, setSelectedPanelId] = useState("");
-  useEffect(() => { if (focusedPanelId) setSelectedPanelId(focusedPanelId); }, [focusedPanelId]);
+
   const [checkedPanelIds, setCheckedPanelIds] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [framePanelId, setFramePanelId] = useState("");
   const [isSelecting, setIsSelecting] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState("");
   const [deletingAssetId, setDeletingAssetId] = useState("");
@@ -103,21 +128,21 @@ export function ShotsWorkspace({
   const imageUploadInputRef = useRef<HTMLInputElement>(null);
   const videoUploadInputRef = useRef<HTMLInputElement>(null);
   const projectId = snapshot.project.id;
-  const revision = getTaskOutputRevision(snapshot.tasks);
+  const revision = getTaskOutputRevision(snapshot.tasks) + snapshot.workflows
+    .filter(run => run.episodeId === episode.id && ["script-to-storyboard", "episode-preproduction"].includes(run.workflowType))
+    .map(run => run.updatedAt).join("|");
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
       setError(null);
       try {
-        const [nextStoryboard, nextAssets, nextCatalog] = await Promise.all([
+        const [nextStoryboard, nextAssets] = await Promise.all([
           loadStudioStoryboard(projectId, episode.id, signal),
           loadStudioProjectAssets(projectId, signal),
-          loadStudioDeliverables(projectId, signal),
         ]);
         if (!signal?.aborted) {
           setStoryboardData(nextStoryboard);
           setAssets(nextAssets);
-          setCatalog(nextCatalog);
         }
         return nextStoryboard;
       } catch (requestError) {
@@ -137,6 +162,18 @@ export function ShotsWorkspace({
   );
 
   useEffect(() => {
+    if (tab !== "vfx") return;
+    const controller = new AbortController();
+    setCatalogError("");
+    void loadStudioDeliverables(projectId, controller.signal).then(result => {
+      if (!controller.signal.aborted) setCatalog(result);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setCatalogError(cause instanceof Error ? cause.message : copy.loadFailed);
+    });
+    return () => controller.abort();
+  }, [projectId, tab, revision, catalogRequest, copy.loadFailed]);
+
+  useEffect(() => {
     const controller = new AbortController();
     setIsLoading(true);
     void load(controller.signal);
@@ -147,15 +184,15 @@ export function ShotsWorkspace({
     () => storyboardData?.storyboard?.panels ?? [],
     [storyboardData?.storyboard?.panels],
   );
-  const focusedOnce = useRef("");
-  useEffect(() => {
-    if (focusedPanelId && focusedOnce.current !== focusedPanelId && panels.some(panel => panel.id === focusedPanelId)) {
-      focusedOnce.current = focusedPanelId;
-      setSelectedPanelId(focusedPanelId);
-    }
-  }, [focusedPanelId, panels]);
+  const batchState = useMemo(() => shotBatchState(panels, kind, assets, snapshot.tasks),
+    [panels, kind, assets, snapshot.tasks]);
+  function choosePanel(id: string) {
+    setSelectedPanelId(id);
+    onPanelChange?.(id);
+  }
   const selectedPanel =
-    panels.find((panel) => panel.id === selectedPanelId) ?? panels[0];
+    panels.find((panel) => panel.id === (focusedPanelId || selectedPanelId)) ?? panels[0];
+  const framePanel = framePanelId ? panels.find(panel => panel.id === framePanelId) : undefined;
 
   useEffect(() => {
     if (tab === "vfx") return;
@@ -166,6 +203,7 @@ export function ShotsWorkspace({
             kind: "panel",
             label: `${copy.panel} ${String(selectedPanel.panelIndex + 1).padStart(2, "0")}`,
             metadata: {
+              clipId: selectedPanel.clipId,
               mediaKind: kind,
               shotType: selectedPanel.shotType ?? "",
             },
@@ -195,16 +233,16 @@ export function ShotsWorkspace({
         : [],
     [assets, kind, selectedPanel, snapshot.tasks],
   );
-  const checkedPanels = panels.filter((panel) =>
+  const checkedPanels = useMemo(() => panels.filter((panel) =>
     checkedPanelIds.includes(panel.id),
-  );
+  ), [checkedPanelIds, panels]);
   const latestCheckedTasks = latestPanelTasks(
     checkedPanelIds,
     kind,
     snapshot.tasks,
   );
   const failedTasks = latestCheckedTasks.filter(
-    (task) => task.status === "failed",
+    (task) => task.status === "failed" && !isShotTaskActive(task),
   );
   const checkedIds = new Set(checkedPanelIds);
   const activeTasks = snapshot.tasks.filter(
@@ -212,27 +250,35 @@ export function ShotsWorkspace({
       task.targetType === "storyboard_panel" &&
       Boolean(task.targetId && checkedIds.has(task.targetId)) &&
       task.kind === kind &&
-      ["queued", "running"].includes(task.status),
+      isShotTaskActive(task),
   );
-  const models = kind === "image" ? imageModels : videoModels;
+  const defaultVideo = modelIds.video || snapshot.project.config?.videoModel;
+  const models = useMemo(() => {
+    const options = kind === "image" ? imageModels : videoModels;
+    const id = kind === "image" ? modelIds.image : defaultVideo;
+    const chosen = options.find(m => m.id === id || m.modelId === id);
+    return chosen ? [chosen, ...options.filter(m => m !== chosen)] : options;
+  }, [kind, imageModels, videoModels, defaultVideo, modelIds.image]);
+  const durationModel = kind === "video" ? models[0] : undefined;
 
   async function refreshAll() {
     await Promise.all([load(), onRefresh()]);
   }
 
-  async function upload(file: File, mediaKind: ShotMediaKind) {
-    if (!selectedPanel) return;
+  async function upload(file: File, mediaKind: ShotMediaKind, target = selectedPanel) {
+    if (!target) return;
     setIsUploading(true);
     try {
       await uploadStudioPanelMedia(
         projectId,
         episode.id,
-        selectedPanel.id,
+        target.id,
         file,
         mediaKind,
       );
       toast.success(copy.mediaUploaded);
       await refreshAll();
+      setFramePanelId("");
     } catch (requestError) {
       toast.error(
         requestError instanceof Error ? requestError.message : copy.actionFailed,
@@ -247,18 +293,19 @@ export function ShotsWorkspace({
     }
   }
 
-  async function selectCandidate(candidate: ShotMediaCandidate) {
-    if (!selectedPanel || !candidate.assetId) return;
+  async function selectCandidate(candidate: ShotMediaCandidate, target = selectedPanel) {
+    if (!target || !candidate.assetId) return;
     setIsSelecting(true);
     try {
       await selectStudioPanelMedia(
         projectId,
-        selectedPanel.id,
+        target.id,
         candidate.assetId,
-        kind,
+        candidate.kind,
       );
       toast.success(copy.assetSelected);
       await refreshAll();
+      setFramePanelId("");
     } catch (requestError) {
       toast.error(
         requestError instanceof Error ? requestError.message : copy.actionFailed,
@@ -273,7 +320,7 @@ export function ShotsWorkspace({
     mode: "reference" | "first-last";
     prompt: string;
   }) {
-    if (!storyboardData?.storyboard || !selectedPanel) return;
+    if (!storyboardData?.storyboard || !selectedPanel) throw new Error(copy.loadFailed);
     const nextPanels = panels.map((panel) =>
       panel.id === selectedPanel.id
         ? {
@@ -295,13 +342,14 @@ export function ShotsWorkspace({
           }
         : panel,
     );
-    await saveStudioStoryboard(projectId, episode.id, {
+    const result = await saveStudioStoryboard(projectId, episode.id, {
       status: storyboardData.storyboard.status,
       sourceHash: storyboardData.storyboard.sourceHash,
       expectedVersion: storyboardData.storyboard.version,
       panels: nextPanels,
     });
-    await refreshAll();
+    setStoryboardData(result);
+    await onRefresh();
   }
 
   async function saveContinuityPanel(panel: StudioStoryboardPanel) {
@@ -389,7 +437,7 @@ export function ShotsWorkspace({
     );
   }
 
-  if (!storyboardData || error) {
+  if (!storyboardData) {
     return (
       <div className="flex min-h-96 flex-col items-center justify-center gap-3 px-5 text-center">
         <p className="text-sm text-destructive">{error ?? copy.loadFailed}</p>
@@ -403,16 +451,70 @@ export function ShotsWorkspace({
   const allChecked =
     panels.length > 0 && checkedPanelIds.length === panels.length;
 
+  const en = locale === "en";
+  if (!selectedPanel) {
+    const processing = ["queued", "running"].includes(storyboardData.progress?.status ?? "");
+    return (
+      <div className="flex size-full min-h-0 flex-col items-center justify-center gap-3 overflow-auto p-4 text-center">
+        {processing ? <LoaderCircle className="size-5 animate-spin" /> : <Clapperboard className="size-6 text-muted-foreground" />}
+        <p className="text-sm text-muted-foreground">{processing ? (en ? "Preparing storyboard…" : "正在生成分镜…") : (en ? "No shots in this episode yet" : "本集还没有分镜")}</p>
+        {onEditStoryboard && <Button onClick={onEditStoryboard}>
+          {processing ? (en ? "View progress" : "查看进度") : (en ? "Create shots from script" : "从剧本生成分镜")}
+        </Button>}
+      </div>
+    );
+  }
+  const tools = tab === "continuity" || tab === "vfx";
+  const frameUrl = assets.find(asset => asset.id === selectedPanel.imageAssetId)?.url;
+  const batch = latestShotBatchProgress(snapshot.tasks, episode.id, kind);
+  const tasks = new Map(latestPanelTasks(panels.map(panel => panel.id), kind, snapshot.tasks).map(task => [task.targetId, task]));
+  const active = batchState.activePanelIds.has(selectedPanel.id);
+  const fillOnly = checkedPanels.length === 0;
+  const adoptedCount = panels.filter(panel => kind === "image" ? panel.imageAssetId :
+    panel.videoAssetId || (panel.videoSegments.length && panel.videoSegments.every(s => s.videoAssetId))).length;
+  function switchMode(value: typeof tab) {
+    setTab(value);
+    setPreviewOpen(false);
+    if (value === "image" || value === "video") {
+      setKind(value);
+      onKindChange?.(value);
+    }
+  }
+
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-7 sm:py-7 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
-      <header className="shrink-0 flex flex-col gap-4 border-b pb-5 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0">
-          <p className="truncate text-xs text-muted-foreground">
-            {String(episode.episodeNumber).padStart(2, "0")} · {episode.name}
-          </p>
-          <h1 className="mt-1 text-xl font-semibold">{copy.shotWorkspace}</h1>
-        </div>
-        {(tab === "image" || tab === "video") && checkedPanels.length ? (
+    <div className="@container flex size-full min-h-0 min-w-0 flex-col overflow-hidden">
+      {error && <div role="alert" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
+        {error}<Button size="sm" variant="outline" onClick={() => void load()}>{copy.retry}</Button>
+      </div>}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1.5 @min-[58rem]:px-3">
+        {onEditStoryboard && <Button variant="ghost" size="sm" onClick={onEditStoryboard}>
+          <Clapperboard className="hidden @min-[35rem]:block" />{en ? "Shot design" : "分镜设计"}
+        </Button>}
+        <Tabs value={tab} onValueChange={value => switchMode(value as typeof tab)} className="min-w-0">
+          <TabsList className="h-9 max-w-full">
+            <TabsTrigger value="video"><Video className="hidden @min-[35rem]:block" />{copy.videos}</TabsTrigger>
+            <TabsTrigger value="image"><Images className="hidden @min-[35rem]:block" />{en ? "Frames" : "首帧图"}</TabsTrigger>
+            <TabsTrigger value="continuity">{en ? "Continuity" : "连续性"}</TabsTrigger>
+            <TabsTrigger value="vfx"><GitBranch className="hidden @min-[35rem]:block" />VFX</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {!tools && (
+          <>
+            <Button variant={previewOpen ? "secondary" : "ghost"} size="sm" className="h-8 @min-[46rem]:hidden"
+              aria-pressed={previewOpen} onClick={() => setPreviewOpen(open => !open)}>
+              <Eye />{previewOpen ? copy.shotEditPrompt : copy.shotPreviewAndAssets}
+            </Button>
+            <span className="ml-auto text-xs tabular-nums text-muted-foreground @min-[46rem]:px-1">
+              {en ? "In use " : "已选用 "}{adoptedCount}/{panels.length}
+            </span>
+          </>
+        )}
+        {batch && !tools && !checkedPanels.length && (
+          <span role="status" className="hidden @min-[75rem]:block px-2 text-xs tabular-nums text-muted-foreground">
+            {en ? "Latest batch" : "最近一批"} {batch.succeeded}/{batch.total} · {en ? "Pending" : "待处理"} {batch.pending} · {en ? "Failed" : "失败"} {batch.failed}
+          </span>
+        )}
+        {!tools && (!fillOnly || batchState.missing.length > 0) ? (
           <div className="flex flex-wrap items-center gap-2">
             {activeTasks.length ? (
               <Button
@@ -446,254 +548,51 @@ export function ShotsWorkspace({
                 {copy.retryFailed} · {failedTasks.length}
               </Button>
             ) : null}
-            <BatchGenerationDialog
+            <BatchGenerationDialog key={kind + models[0]?.id + (fillOnly ? "-missing" : "-selected")}
+              draftOwner={draftOwner}
               allPanels={panels}
               episodeId={episode.id}
               kind={kind}
               locale={locale}
               models={models}
               onCompleted={refreshAll}
-              panels={checkedPanels}
+              panels={fillOnly ? panels : checkedPanels}
               projectId={projectId}
-              tasks={snapshot.tasks}
+              batchState={batchState}
+              fillOnly={fillOnly}
+              onOpenPanel={choosePanel}
               trigger={
-                <Button size="sm" type="button">
+                <Button size="sm" variant={fillOnly ? "outline" : "default"} type="button">
                   {kind === "image" ? (
                     <Images className="size-4" />
                   ) : (
                     <Video className="size-4" />
                   )}
-                  {kind === "image"
-                    ? copy.generateSelectedImages
-                    : copy.generateSelectedVideos}
+                  {fillOnly
+                    ? kind === "image"
+                      ? en ? "Missing frames" : "补首帧"
+                      : en ? "Missing videos" : "补视频"
+                    : kind === "image" ? copy.generateSelectedImages : copy.generateSelectedVideos}
                   <span aria-hidden="true">·</span>
-                  {checkedPanels.length}
+                  {fillOnly ? batchState.missing.length : checkedPanels.length}
                 </Button>
               }
             />
           </div>
         ) : null}
-      </header>
-      {storyboardData.storyboard?.status === "director_review_required" && <StoryboardReviewNotice projectId={projectId} episodeId={episode.id} locale={locale} />}
+      </div>
 
-
-      {!panels.length ? (
-        <div className="flex min-h-96 flex-col items-center justify-center gap-3 border-b text-center text-muted-foreground">
-          <Clapperboard className="size-6" />
-          <p className="max-w-md text-sm leading-6">{locale === "en" ? "No shot list is available yet. Complete and confirm the storyboard before producing images and videos." : "本集尚无镜头列表，请先在分镜页完成并确认镜头设计，再制作图片和视频。"}</p>
-        </div>
-      ) : (
-        <Tabs
-          className="min-w-0 py-5 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
-          onValueChange={(value) => {
-            setTab(value as ShotMediaKind | "vfx" | "continuity");
-            if (value === "image" || value === "video") setKind(value);
-          }}
-          value={tab}
-        >
-          <TabsList variant="line" className="h-auto flex-wrap justify-start">
-            <TabsTrigger value="image">
-              <Images />
-              {copy.images}
-            </TabsTrigger>
-            <TabsTrigger value="video">
-              <Video />
-              {copy.videos}
-            </TabsTrigger>
-            <TabsTrigger value="vfx">
-              <GitBranch />
-              VFX
-            </TabsTrigger>
-            <TabsTrigger value="continuity"><Images />{locale === "en" ? "Continuity" : "连续性联系表"}</TabsTrigger>
-          </TabsList>
-
-          {(["image", "video"] as const).map((mediaKind) => (
-            <TabsContent
-              className="mt-4 xl:min-h-0 xl:flex-1"
-              key={mediaKind}
-              value={mediaKind}
-            >
-              {(() => {
-                const batch = latestShotBatchProgress(
-                  snapshot.tasks,
-                  episode.id,
-                  mediaKind,
-                );
-                if (!batch) return null;
-                const title = locale === "en" ? "Latest batch requests" : "最近一批请求";
-                const counts = locale === "en"
-                  ? `${batch.succeeded} succeeded · ${batch.failed} failed · ${batch.pending} pending${batch.canceled ? ` · ${batch.canceled} canceled` : ""} · ${batch.total} total`
-                  : `${batch.succeeded} 成功 · ${batch.failed} 失败 · ${batch.pending} 待处理${batch.canceled ? ` · ${batch.canceled} 已取消` : ""} · 共 ${batch.total} 项`;
-                return (
-                  <div
-                    aria-live="polite"
-                    className="mb-3 flex flex-wrap items-center justify-between gap-1 rounded-md border bg-muted/35 px-3 py-2 text-xs"
-                    role="status"
-                  >
-                    <span className="font-medium">{title}</span>
-                    <span className="text-muted-foreground">{counts}</span>
-                  </div>
-                );
-              })()}
-              <div className="grid min-h-[34rem] border-y lg:grid-cols-[17rem_minmax(0,1fr)] xl:h-full xl:min-h-0">
-                <aside className="border-b lg:border-r lg:border-b-0 xl:flex xl:min-h-0 xl:flex-col">
-                  <label className="flex h-10 items-center gap-2 border-b px-3 text-xs text-muted-foreground">
-                    <Checkbox
-                      aria-label={copy.selectedCount}
-                      checked={allChecked}
-                      onCheckedChange={(checked) =>
-                        setCheckedPanelIds(
-                          checked ? panels.map((panel) => panel.id) : [],
-                        )
-                      }
-                    />
-                    {copy.selectedCount} · {checkedPanelIds.length}
-                  </label>
-                  <div className="max-h-72 overflow-y-auto p-1.5 lg:max-h-[calc(100dvh-18rem)] xl:min-h-0 xl:flex-1 xl:max-h-none">
-                    {panels.map((panel) => (
-                      <PanelRow
-                        checked={checkedPanelIds.includes(panel.id)}
-                        isSelected={panel.id === selectedPanel?.id}
-                        key={panel.id}
-                        kind={mediaKind}
-                        locale={locale}
-                        onCheckedChange={(checked) =>
-                          setCheckedPanelIds((current) =>
-                            checked
-                              ? [...new Set([...current, panel.id])]
-                              : current.filter((id) => id !== panel.id),
-                          )
-                        }
-                        onSelect={() => setSelectedPanelId(panel.id)}
-                        panel={panel}
-                        tasks={snapshot.tasks}
-                      />
-                    ))}
-                  </div>
-                </aside>
-
-                {selectedPanel ? (
-                  <section className="min-w-0 p-4 sm:p-5 xl:overflow-y-auto">
-                    <header className="flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0">
-                        <h2 className="truncate text-base font-semibold">
-                          {copy.panel} {String(selectedPanel.panelIndex + 1).padStart(2, "0")}
-                          {selectedPanel.shotType ? ` · ${selectedPanel.shotType}` : ""}
-                        </h2>
-                        {selectedPanel.description ? (
-                          <p className="mt-1 line-clamp-3 max-w-2xl text-sm leading-6 text-muted-foreground">
-                            {selectedPanel.description}
-                          </p>
-                        ) : null}
-                        {mediaKind === "video" ? (
-                          <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <Images className="size-3.5 shrink-0" />
-                            {selectedPanel.imageAssetId
-                              ? copy.videoUsesReferenceImage
-                              : copy.videoHasNoReferenceImage}
-                          </p>
-                        ) : null}
-                      </div>
-                      <div className="flex shrink-0 gap-2">
-                        <input
-                          accept={mediaKind === "image" ? "image/*" : "video/*"}
-                          className="sr-only"
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            if (file) void upload(file, mediaKind);
-                          }}
-                          ref={
-                            mediaKind === "image"
-                              ? imageUploadInputRef
-                              : videoUploadInputRef
-                          }
-                          type="file"
-                        />
-                        <Button
-                          disabled={isUploading}
-                          onClick={() =>
-                            (mediaKind === "image"
-                              ? imageUploadInputRef.current
-                              : videoUploadInputRef.current
-                            )?.click()
-                          }
-                          size="sm"
-                          type="button"
-                          variant="outline"
-                        >
-                          {isUploading ? (
-                            <LoaderCircle className="size-4 animate-spin" />
-                          ) : mediaKind === "image" ? (
-                            <ImagePlus className="size-4" />
-                          ) : (
-                            <Upload className="size-4" />
-                          )}
-                          {mediaKind === "image"
-                            ? copy.uploadImage
-                            : copy.uploadVideo}
-                        </Button>
-                        <PanelGenerationDialog
-                          episodeId={episode.id}
-                          kind={mediaKind}
-                          locale={locale}
-                          models={mediaKind === "image" ? imageModels : videoModels}
-                          onCompleted={refreshAll}
-                          panel={selectedPanel}
-                          panels={panels}
-                          projectId={projectId}
-                          trigger={
-                            <Button size="sm" type="button">
-                              <Sparkles className="size-4" />
-                              {mediaKind === "image"
-                                ? copy.generateImage
-                                : copy.generateVideo}
-                            </Button>
-                          }
-                        />
-                      </div>
-                    </header>
-                    <ShotPromptDesignPanel
-                      analysisModels={analysisModels}
-                      episodeId={episode.id}
-                      kind={mediaKind}
-                      locale={locale}
-                      onSave={(input) => savePromptDesign(mediaKind, input)}
-                      panel={selectedPanel}
-                      panels={panels}
-                      projectId={projectId}
-                    />
-                    <div className="pt-5">
-                      <div className="mb-3 flex items-center gap-2">
-                        <h3 className="text-sm font-semibold">{copy.candidates}</h3>
-                        <Badge variant="outline">{candidates.length}</Badge>
-                      </div>
-                      <ShotCandidateGrid
-                        busyTaskId={busyTaskId}
-                        candidates={candidates}
-                        deletingAssetId={deletingAssetId}
-                        isSelecting={isSelecting}
-                        locale={locale}
-                        onDelete={deleteCandidate}
-                        onSelect={(candidate) => void selectCandidate(candidate)}
-                        onTaskAction={(task, action) =>
-                          void controlTask(task, action)
-                        }
-                      />
-                    </div>
-                  </section>
-                ) : null}
-              </div>
-            </TabsContent>
-          ))}
-          <TabsContent className="mt-4 min-w-0 xl:min-h-0 xl:flex-1 xl:overflow-y-auto" value="continuity">
-            {tab === "continuity" && <ShotContinuitySheet panels={panels} assets={assets} locale={locale} onSavePanel={saveContinuityPanel} onSelectPanel={setSelectedPanelId}
-              onOpenShot={panelId => { setSelectedPanelId(panelId); setKind("image"); setTab("image"); }} />}
-          </TabsContent>
-          <TabsContent
-            className="mt-4 xl:min-h-0 xl:flex-1 xl:overflow-y-auto"
-            value="vfx"
-          >
-            {tab === "vfx" && catalog ? (
+      {tools ? (
+        <div key={tab} className="studio-enter min-h-0 flex-1 overflow-auto p-4">
+          {tab === "continuity" ? (
+            <ShotContinuitySheet panels={panels} assets={assets} locale={locale} onSavePanel={saveContinuityPanel}
+              onSelectPanel={choosePanel} onOpenShot={id => { choosePanel(id); switchMode("image"); }} />
+          ) : catalogError ? (
+            <div role="alert" className="flex flex-wrap items-center justify-center gap-3 py-8 text-sm">
+              <span className="text-destructive">{catalogError}</span>
+              <Button size="sm" variant="outline" onClick={() => setCatalogRequest(n => n + 1)}>{copy.retry}</Button>
+            </div>
+          ) : catalog ? (
               <VfxWorkspace
                 assets={assets}
                 catalog={catalog}
@@ -701,15 +600,111 @@ export function ShotsWorkspace({
                 imageModels={imageModels}
                 locale={locale}
                 onContextChange={onContextChange}
-                onRefresh={refreshAll}
+                onRefresh={async () => {
+                  setCatalogRequest(n => n + 1);
+                  await refreshAll();
+                }}
                 panels={panels}
                 projectId={projectId}
                 snapshot={snapshot}
                 videoModels={videoModels}
               />
-            ) : null}
-          </TabsContent>
-        </Tabs>
+          ) : <LoaderCircle className="mx-auto my-10 size-5 animate-spin" />}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col @min-[58rem]:flex-row">
+          <aside className="flex min-h-0 min-w-0 shrink-0 border-b @min-[58rem]:w-[clamp(12.5rem,19%,21rem)] @min-[58rem]:flex-col @min-[58rem]:border-r @min-[58rem]:border-b-0">
+            <label className="flex shrink-0 items-center gap-2 px-2 py-3 text-xs text-muted-foreground @min-[58rem]:min-h-12 @min-[58rem]:border-b @min-[58rem]:px-4">
+              <Checkbox checked={allChecked} aria-label={en ? "Select all" : "全选镜头"}
+                onCheckedChange={checked => setCheckedPanelIds(checked ? panels.map(panel => panel.id) : [])} />
+              <span className="hidden text-sm font-semibold text-foreground @min-[58rem]:inline">{en ? "Shots" : "镜头"}</span>
+              <span className="tabular-nums">{checkedPanelIds.length ? checkedPanelIds.length + "/" : ""}{panels.length}</span>
+            </label>
+            <div className="flex min-h-0 min-w-0 flex-1 gap-1 overflow-x-auto overscroll-contain p-1 @min-[58rem]:flex-col @min-[58rem]:gap-0 @min-[58rem]:overflow-x-hidden @min-[58rem]:overflow-y-auto @min-[58rem]:p-2">
+              {panels.map((panel, index) => {
+                const previous = panels[index - 1];
+                const start = !previous || panel.sceneNumber !== previous.sceneNumber ||
+                  panel.locationName !== previous.locationName;
+                const scene = panel.sceneNumber == null ? "" : copy.shotScene.replace("{number}", String(panel.sceneNumber + 1));
+                return (
+                  <Fragment key={panel.id}>
+                    {start && (scene || panel.locationName) && (
+                      <h3 className="hidden shrink-0 items-center gap-2 truncate px-2 pt-3 pb-1.5 text-xs font-medium text-muted-foreground first:pt-1.5 @min-[58rem]:flex">
+                        {scene && <span className="shrink-0 tabular-nums">{scene}</span>}
+                        {panel.locationName && <span className="truncate" title={panel.locationName}>{panel.locationName}</span>}
+                        <span className="h-px flex-1 bg-border" />
+                      </h3>
+                    )}
+                    <PanelRow panel={panel} locale={locale} checked={checkedIds.has(panel.id)} model={durationModel}
+                      hasMedia={batchState.withMedia.has(panel.id)} partial={batchState.partial.has(panel.id)} kind={kind}
+                      isSelected={panel.id === selectedPanel.id} task={tasks.get(panel.id)}
+                      onSelect={() => choosePanel(panel.id)}
+                      onCheckedChange={checked => setCheckedPanelIds(current => checked
+                        ? [...new Set([...current, panel.id])] : current.filter(id => id !== panel.id))} />
+                  </Fragment>
+                );
+              })}
+            </div>
+          </aside>
+
+          <input hidden accept="image/*" ref={imageUploadInputRef} type="file" onChange={event => {
+            const file = event.target.files?.[0]; if (file) void upload(file, "image", framePanel);
+          }} />
+          <input hidden accept="video/*" ref={videoUploadInputRef} type="file" onChange={event => {
+            const file = event.target.files?.[0]; if (file) void upload(file, "video");
+          }} />
+          {framePanel && (
+            <ShotFramePicker
+              panel={framePanel}
+              locale={locale}
+              candidates={buildShotMediaCandidates(framePanel, "image", assets, snapshot.tasks)}
+              busy={isUploading || isSelecting}
+              onClose={() => setFramePanelId("")}
+              onUpload={() => imageUploadInputRef.current?.click()}
+              onSelect={candidate => void selectCandidate(candidate, framePanel)}
+              onEdit={() => {
+                setFramePanelId("");
+                if (framePanel.id !== selectedPanel.id) choosePanel(framePanel.id);
+                switchMode("image");
+              }}
+            />
+          )}
+          <ShotGenerator
+            key={kind + selectedPanel.id}
+            draftOwner={draftOwner}
+            kind={kind}
+            locale={locale}
+            panel={selectedPanel}
+            onConfigure={onConfigure}
+            projectId={projectId}
+            episodeId={episode.id}
+            models={models}
+            panels={panels}
+            modelId={modelIds[kind]}
+            onModelChange={id => setModelIds(current => ({ ...current, [kind]: id }))}
+            analysisModels={analysisModels}
+            active={active}
+            onChooseImage={setFramePanelId}
+            onEditStoryboard={onEditStoryboard}
+            onSave={input => savePromptDesign(kind, input)}
+            onCompleted={refreshAll}
+            previewOpen={previewOpen}
+            context={
+              <ShotContext projectId={projectId} panel={selectedPanel} locale={locale} revision={revision}
+                onOpenAudio={() => onOpenAudio(selectedPanel.id, kind)}
+                onOpen={id => onOpenAsset(id, selectedPanel.id, kind)} />
+            }
+            monitor={
+              <ShotMonitor panel={selectedPanel} kind={kind} locale={locale}
+                reviewSuggested={storyboardData.storyboard?.status === "director_review_required"}
+                frameUrl={frameUrl} candidates={candidates} busyTaskId={busyTaskId} deletingAssetId={deletingAssetId}
+                isSelecting={isSelecting} uploading={isUploading} onDelete={deleteCandidate}
+                onSelect={candidate => void selectCandidate(candidate)}
+                onTaskAction={(task, action) => void controlTask(task, action)}
+                onUpload={() => (kind === "image" ? imageUploadInputRef : videoUploadInputRef).current?.click()} />
+            }
+          />
+        </div>
       )}
     </div>
   );
@@ -718,29 +713,56 @@ export function ShotsWorkspace({
 function PanelRow({
   checked,
   isSelected,
-  kind,
   locale,
   onCheckedChange,
   onSelect,
   panel,
-  tasks,
+  model,
+  kind,
+  hasMedia,
+  partial,
+  task,
 }: {
+  model?: StudioModelOption;
+  kind: ShotMediaKind;
+  hasMedia: boolean;
+  partial: boolean;
   checked: boolean;
   isSelected: boolean;
-  kind: ShotMediaKind;
   locale: StudioLocale;
   onCheckedChange: (checked: boolean) => void;
   onSelect: () => void;
   panel: StudioStoryboardPanel;
-  tasks: MediaTask[];
+  task?: MediaTask;
 }) {
   const copy = getStudioCopy(locale);
-  const task = latestPanelTasks([panel.id], kind, tasks)[0];
+  const row = useRef<HTMLDivElement>(null);
+  const change = shotDurationChange(panel.durationSeconds, model);
+  const number = String(panel.panelIndex + 1).padStart(2, "0");
+  const name = panel.cameraMove || panel.shotType || panel.locationName || copy.panel;
+  const summary = panel.description || panel.videoPrompt || panel.imagePrompt || copy.panelDescription;
+  const selected = kind === "image" ? panel.imageAssetId : panel.videoAssetId ||
+    (panel.videoSegments.length && panel.videoSegments.every(s => s.videoAssetId));
+  const en = locale === "en";
+  useEffect(() => {
+    const current = row.current;
+    const list = current?.parentElement;
+    if (!isSelected || !current || !list) return;
+    // Keep the focused shot visible when the list changes axis or the task pane opens.
+    const observer = new ResizeObserver(() => {
+      current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [isSelected]);
   return (
     <div
+      ref={row}
       className={cn(
-        "flex items-center gap-2 rounded-md px-2 py-1",
-        isSelected && "bg-muted",
+        "relative flex w-40 shrink-0 items-center gap-2 rounded-md px-2 transition-colors @min-[58rem]:w-full",
+        isSelected
+          ? "bg-muted before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
+          : "hover:bg-muted/50",
       )}
     >
       <Checkbox
@@ -749,18 +771,31 @@ function PanelRow({
         onCheckedChange={onCheckedChange}
       />
       <button
-        className="min-w-0 flex-1 px-1 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="min-w-0 flex-1 rounded px-1 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        aria-label={[number, panel.locationName, panel.cameraMove || panel.shotType, panel.durationSeconds && panel.durationSeconds + "s"].filter(Boolean).join(" · ")}
+        title={name + " · " + summary}
+        aria-current={isSelected ? 'true' : undefined}
         onClick={onSelect}
         type="button"
       >
-        <span className="block truncate text-sm font-medium">
-          {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")}
+        <span className="flex items-baseline gap-2 text-sm font-medium">
+          <span className={cn("shrink-0 text-xs tabular-nums", !isSelected && "text-muted-foreground")}>{number}</span>
+          <span className="min-w-0 flex-1 truncate">{name}</span>
+          {panel.durationSeconds ? <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">{panel.durationSeconds}s</span> : null}
         </span>
-        <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
-          {panel.shotType || panel.description || copy.panelDescription}
-        </span>
+        <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">{summary}</span>
+        {change && <span className="mt-0.5 block text-xs text-status-warning">
+          {change.length > 1
+            ? (en ? change.length + " clips" : change.length + " 段") + (change.length <= 4 ? " · " + change.join(" + ") + "s" : "")
+            : (en ? "Request " : "将生成 ") + change[0] + "s"}
+        </span>}
+        {hasMedia && !selected && <span className="mt-0.5 block text-xs text-status-info">
+          {partial ? en ? "Partial" : "部分片段" : en ? "Choose a version" : "待选用"}
+        </span>}
       </button>
-      {task ? (
+      {selected && !(task && isShotTaskActive(task)) ? (
+        <CircleCheck aria-label={en ? "In use" : "已选用"} className="size-3.5 shrink-0 text-status-success" />
+      ) : task && (isShotTaskActive(task) || task.status === "failed") ? (
         <StatusIndicator
           compact
           locale={locale}

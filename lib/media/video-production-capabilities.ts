@@ -61,8 +61,9 @@ export function resolveVideoProductionCapabilities(input: {
     Array.isArray(value) && value.every((item) => typeof item === "string")
       ? (value as string[])
       : null;
+  const limits = resolveVideoModelLimits(input);
   return {
-    ...resolveVideoModelLimits(input),
+    ...limits,
     nativeAudio,
     audioControl:
       input.protocol === "volcengine-ark"
@@ -98,7 +99,7 @@ export function resolveVideoProductionCapabilities(input: {
     exactSpeech: "prompt",
     consistentVoice: "prompt",
     modelSubtitles: "prompt",
-    minDurationSeconds: agnes ? 4 : 1,
+    minDurationSeconds: limits.minDurationSeconds ?? 1,
   };
 }
 export function normalizeVideoProductionParameters(input: {
@@ -148,10 +149,11 @@ export function normalizeVideoProductionParameters(input: {
     )
   )
     throw new ConfigurationError(`当前模型不支持分辨率 ${resolution}`, 400);
-  const durationSeconds = Math.max(
+  const requestedSeconds = Math.max(
     capabilities.minDurationSeconds,
     Math.round(input.durationSeconds),
   );
+  const durationSeconds = capabilities.durationOptions?.find(t => t >= requestedSeconds) ?? requestedSeconds;
   if (durationSeconds > capabilities.maxDurationSeconds)
     throw new ConfigurationError(
       `当前模型单次最多生成 ${capabilities.maxDurationSeconds} 秒`,

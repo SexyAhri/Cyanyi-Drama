@@ -34,6 +34,7 @@ describe("OpenAI-compatible video normalization", () => {
   });
 
   it("normalizes grok video seconds to supported values", () => {
+    expect(normalizeOpenAICompatibleVideoSeconds("8s", "grok-imagine-video")).toBe("10");
     expect(
       normalizeOpenAICompatibleVideoSeconds("5s", "grok-imagine-video"),
     ).toBe("6");

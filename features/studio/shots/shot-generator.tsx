@@ -1,0 +1,546 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Clock3,
+  ImagePlus,
+  LoaderCircle,
+  RotateCcw,
+  Save,
+  Sparkles,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
+import {
+  generateStudioPanelImage,
+  generateStudioPanelVideo,
+  preflightStudioPanelBatch,
+} from "../api";
+import { ExpandableDescription } from "../components/expandable-description";
+import { ModelSelect } from "../components/model-select";
+import { ShotGenerationAction } from "./shot-generation-action";
+import { ShotLayout, type ShotPanes } from "./shot-layout";
+import { getStudioCopy } from "../i18n";
+import {
+  promptDraftKey,
+  readPromptDraft,
+  writePromptDraft,
+  type PromptDraft,
+} from "./shot-prompt-drafts";
+import type {
+  StudioLocale,
+  StudioModelOption,
+  StudioStoryboardPanel,
+} from "../types";
+import { ModeControl, PromptPreview } from "./generation-dialogs";
+import {
+  ShotPromptDesignDialog,
+  type PromptDesignVideoMode,
+} from "./shot-prompt-design-dialog";
+import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
+
+type GenerationProps = ShotPanes & {
+  draftOwner?: string;
+  projectId: string;
+  episodeId: string;
+  kind: ShotMediaKind;
+  locale: StudioLocale;
+  panel: StudioStoryboardPanel;
+  panels: StudioStoryboardPanel[];
+  models: StudioModelOption[];
+  analysisModels: StudioModelOption[];
+  active: boolean;
+  modelId: string;
+  onModelChange: (id: string) => void;
+  onChooseImage: (panelId: string) => void;
+  onEditStoryboard?: () => void;
+  onConfigure?: () => void;
+  onSave: (input: {
+    details: NonNullable<StudioStoryboardPanel["imagePromptDesign"]> | null;
+    mode: PromptDesignVideoMode;
+    prompt: string;
+  }) => Promise<void>;
+  onCompleted: () => Promise<unknown>;
+};
+
+export function ShotGenerator(props: GenerationProps) {
+  const { kind, panel, panels, models, modelId } = props;
+  const [mode, setMode] = useState<PromptDesignVideoMode>(() =>
+    kind === "video" &&
+    readPromptDraft(promptDraftKey(props, panel.id, "first-last")) &&
+    !readPromptDraft(promptDraftKey(props, panel.id, "reference"))
+      ? "first-last"
+      : "reference",
+  );
+  const model = models.find((item) => item.id === modelId) ?? models[0];
+  const next = nextStoryboardPanel(panel, panels);
+  const canUseFirstLast = canPairFrames(panel, next, model);
+  const effectiveMode =
+    mode === "first-last" && canUseFirstLast ? mode : "reference";
+  return (
+    <PromptEditor
+      {...props}
+      key={effectiveMode}
+      model={model}
+      mode={effectiveMode}
+      linkedPanel={next}
+      canUseFirstLast={canUseFirstLast}
+      onModeChange={setMode}
+    />
+  );
+}
+
+function PromptEditor({
+  draftOwner,
+  projectId,
+  episodeId,
+  panel,
+  kind,
+  locale,
+  active,
+  mode,
+  model,
+  linkedPanel,
+  canUseFirstLast,
+  onModeChange,
+  models,
+  onModelChange,
+  previewOpen,
+  monitor,
+  context,
+  analysisModels,
+  onSave,
+  onChooseImage,
+  onEditStoryboard,
+  onCompleted,
+  onConfigure,
+}: GenerationProps & {
+  model?: StudioModelOption;
+  mode: PromptDesignVideoMode;
+  linkedPanel?: StudioStoryboardPanel;
+  canUseFirstLast: boolean;
+  onModeChange: (mode: PromptDesignVideoMode) => void;
+}) {
+  const copy = getStudioCopy(locale);
+  const en = locale === "en";
+  const isVideo = kind === "video";
+  const lastPanel = mode === "first-last" ? linkedPanel : undefined;
+  const saved =
+    (isVideo
+      ? (mode === "first-last" && panel.firstLastFramePrompt) ||
+        panel.videoPrompt
+      : panel.imagePrompt) ||
+    panel.description ||
+    "";
+  const cacheKey = promptDraftKey(
+    { draftOwner, projectId, episodeId, kind },
+    panel.id,
+    mode,
+  );
+  const [draft, setDraft] = useState(() => readPromptDraft(cacheKey));
+  const value = draft?.value ?? saved;
+  const dirty = value !== saved;
+  const conflict = dirty && draft?.original !== saved;
+  const prompt = value.trim();
+  const [busy, setBusy] = useState<"save" | "generate" | null>(null);
+  const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [review, setReview] = useState<{
+    key: string;
+    data?: StoryboardBatchPreflightResult;
+    error?: string;
+  }>();
+  const channelId = model?.channelId;
+  const modelId = model?.modelId;
+  const panelId = panel.id;
+  const lastFramePanelId = lastPanel?.id;
+  const key = JSON.stringify([
+    projectId,
+    episodeId,
+    panelId,
+    panel.updatedAt,
+    panel.imageAssetId,
+    lastFramePanelId,
+    lastPanel?.imageAssetId,
+    kind,
+    mode,
+    channelId,
+    modelId,
+    prompt,
+    active,
+    revision,
+  ]);
+  const current = review?.key === key ? review : undefined;
+  const plan = current?.data;
+  const preview = plan?.items[0]?.preview;
+  const checking = Boolean(model && prompt && !active && !current);
+
+  function changeDraft(next?: PromptDraft) {
+    setDraft(next);
+    writePromptDraft(cacheKey, next);
+    setError("");
+    setSaveError("");
+  }
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  useEffect(() => {
+    if (!prompt || !modelId || !channelId || active) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await preflightStudioPanelBatch(
+          projectId,
+          episodeId,
+          {
+            channelId,
+            model: modelId,
+            kind,
+            mode,
+            items: [{ panelId, prompt, mode, lastFramePanelId }],
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted)
+          setReview({ key, data: result.preflight });
+      } catch (cause) {
+        if (!controller.signal.aborted)
+          setReview({
+            key,
+            error: cause instanceof Error ? cause.message : copy.loadFailed,
+          });
+      }
+    }, 300);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    key,
+    prompt,
+    kind,
+    mode,
+    channelId,
+    modelId,
+    projectId,
+    episodeId,
+    panelId,
+    lastFramePanelId,
+    active,
+    copy.loadFailed,
+  ]);
+
+  const blocker = active
+    ? en
+      ? "This shot is already in the queue."
+      : "当前镜头正在生成。"
+    : !model
+      ? onConfigure
+        ? en
+          ? "No model available"
+          : "暂无可用模型"
+        : isVideo
+          ? copy.noVideoModels
+          : copy.noImageModels
+      : !prompt
+        ? en
+          ? "Enter a prompt."
+          : "请填写提示词。"
+        : plan?.blockers[0]?.message;
+  const disabled = Boolean(
+    busy ||
+    conflict ||
+    current?.error ||
+    blocker ||
+    !preview?.configurationHash ||
+    !preview.requestHash,
+  );
+
+  async function submit(action: "save" | "generate") {
+    if (busy || conflict || !prompt || (action === "generate" && disabled))
+      return;
+    setBusy(action);
+    setError("");
+    setSaveError("");
+    try {
+      if (action === "save") {
+        const details = isVideo
+          ? mode === "first-last"
+            ? panel.firstLastFramePromptDesign
+            : panel.videoPromptDesign
+          : panel.imagePromptDesign;
+        await onSave({ prompt, mode, details: details ?? null });
+        changeDraft();
+        toast.success(copy.saved);
+        return;
+      }
+      if (!model || !preview) return;
+      const input = {
+        channelId: model.channelId,
+        model: model.modelId,
+        prompt,
+        previewConfigurationHash: preview.configurationHash,
+        previewRequestHash: preview.requestHash,
+      };
+      if (isVideo)
+        await generateStudioPanelVideo(projectId, episodeId, panelId, {
+          ...input,
+          mode,
+          lastFramePanelId,
+        });
+      else await generateStudioPanelImage(projectId, episodeId, panelId, input);
+      toast.success(copy.taskSubmitted);
+      await onCompleted();
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : copy.actionFailed;
+      if (action === "save") setSaveError(message);
+      else setError(message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const label = isVideo ? copy.videoPrompt : copy.imagePrompt;
+  const inputMode = videoInputMode([panel], model) === "reference"
+    ? copy.referenceMode
+    : en ? "Text to video" : "文生视频";
+  const issue = plan?.blockers[0]?.code;
+  const needsPair = issue === "first_last_required";
+  const needsFrame = isVideo && (issue === "missing_reference_frame" || (needsPair && !panel.imageAssetId));
+  const showFramePicker = isVideo && model && model.maxReferenceImages !== 0 &&
+    !needsFrame && (panel.imageAssetId || !model.requiresReference);
+  const motion = [panel.shotType, panel.cameraMove].filter(Boolean).join(" · ");
+
+  return (
+    <ShotLayout
+      previewOpen={previewOpen}
+      monitor={monitor}
+      context={context}
+      settings={
+        <section className="grid min-w-0 gap-3 @min-[75rem]:gap-4" aria-label={copy.mediaMode}>
+          <div className="grid min-w-0 gap-2">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">{isVideo ? copy.videoModel : copy.imageModel}</h3>
+              {isVideo && (
+                <fieldset disabled={Boolean(busy)} className="min-w-0">
+                  <ModeControl
+                    canUseFirstLast={canUseFirstLast}
+                    locale={locale}
+                    mode={mode}
+                    referenceLabel={inputMode}
+                    onChange={onModeChange}
+                  />
+                </fieldset>
+              )}
+            </div>
+            <ModelSelect
+              models={models}
+              value={model?.id ?? ""}
+              disabled={Boolean(busy)}
+              onChange={id => { setError(""); onModelChange(id); }}
+              showChannelInTrigger
+              className="h-9 @min-[46rem]:h-10"
+              placeholder={isVideo ? copy.videoModel : copy.imageModel}
+            />
+          </div>
+          {showFramePicker && (
+            <div className={cn("flex min-w-0 flex-wrap items-center gap-2", panel.imageAssetId && "min-h-12")}>
+              {preview?.references?.map((reference, index) => (
+                <figure key={reference.assetId ?? index} className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={reference.url} className="h-12 w-16 rounded-md border bg-muted object-contain" alt="" />
+                  <figcaption>{reference.role === "last_frame" ? copy.shotLastFrame : copy.shotFirstFrame}</figcaption>
+                </figure>
+              ))}
+              <Button type="button" size="sm" variant="outline" className="h-8" onClick={() => onChooseImage(panel.id)} disabled={Boolean(busy)}>
+                <ImagePlus />
+                {panel.imageAssetId ? copy.changeShotFrame : copy.chooseShotFrame}
+              </Button>
+              {panel.imageAssetId && preview?.referenceCount === 0 && (
+                <span className="text-xs text-muted-foreground">
+                  {en ? "Model ignores stills" : "此模型仅用文字"}
+                </span>
+              )}
+            </div>
+          )}
+          {!isVideo && !!preview?.references?.length && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {copy.shotReferenceImages} · {preview.references.length}
+              {preview.references.map((image, index) => (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img key={image.assetId ?? index} src={image.url} className="h-10 w-14 rounded border object-contain"
+                  alt={(en ? "Reference " : "参考图 ") + (index + 1)} />
+              ))}
+            </div>
+          )}
+        </section>
+      }
+      action={
+        <ShotGenerationAction
+          locale={locale}
+          kind={kind}
+          model={model}
+          plan={plan}
+          busy={Boolean(busy)}
+          active={active}
+          disabled={disabled}
+          dirty={dirty}
+          checking={checking}
+          error={error || current?.error}
+          blocker={blocker}
+          onConfigure={onConfigure}
+          onChooseFrame={needsFrame ? () => onChooseImage(panel.id) : undefined}
+          onChooseLastFrame={needsPair && panel.imageAssetId && linkedPanel && !linkedPanel.imageAssetId
+            ? () => onChooseImage(linkedPanel.id) : undefined}
+          onUsePair={needsPair && canUseFirstLast ? () => onModeChange("first-last") : undefined}
+          onEditStoryboard={onEditStoryboard}
+          onRecheck={() => {
+            setError("");
+            setRevision(v => v + 1);
+          }}
+          onGenerate={() => void submit("generate")}
+        />
+      }
+    >
+      <section aria-label={label} data-shot-editor className="grid min-w-0 gap-2 @min-[46rem]:gap-2.5 @min-[75rem]:gap-3 @min-[110rem]:gap-4">
+        <header className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="min-w-0 text-base font-semibold tabular-nums wrap-anywhere @min-[110rem]:text-lg">
+            {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")}{panel.locationName && " · " + panel.locationName}
+          </h2>
+          {motion && <span className="min-w-0 flex-1 basis-20 truncate text-sm text-muted-foreground" title={motion}>{motion}</span>}
+          {panel.durationSeconds ? (
+            <span className="ml-auto inline-flex items-center gap-1.5 text-sm tabular-nums text-muted-foreground">
+              <Clock3 className="size-3.5" />{panel.durationSeconds}s
+            </span>
+          ) : null}
+        </header>
+        {panel.description && (
+          <ExpandableDescription
+            compact
+            locale={locale}
+            text={panel.description}
+            className="max-w-none whitespace-pre-wrap @min-[110rem]:text-[15px] @min-[110rem]:leading-7"
+          />
+        )}
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 @min-[75rem]:mt-2">
+          <label htmlFor="shot-prompt" className="mr-auto text-sm font-semibold">
+            {label}
+          </label>
+          {dirty && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(busy)}
+              onClick={() => changeDraft()}
+            >
+              <RotateCcw />
+              {en ? "Revert" : "还原"}
+            </Button>
+          )}
+          {dirty ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void submit("save")}
+              disabled={!prompt || conflict || Boolean(busy)}
+            >
+              {busy === "save" ? (
+                <LoaderCircle className="animate-spin" />
+              ) : (
+                <Save />
+              )}
+              {copy.save}
+            </Button>
+          ) : (
+            <ShotPromptDesignDialog
+              analysisModels={analysisModels}
+              episodeId={episodeId}
+              kind={kind}
+              locale={locale}
+              mode={mode}
+              onSave={onSave}
+              panel={panel}
+              projectId={projectId}
+              trigger={
+                <Button size="sm" variant="ghost" disabled={Boolean(busy)}>
+                  <Sparkles />
+                  {(isVideo ? panel.videoPrompt : panel.imagePrompt)
+                    ? en ? "AI design" : "AI 设计"
+                    : en ? "Write prompt" : "AI 补词"}
+                </Button>
+              }
+            />
+          )}
+        </div>
+        {saveError && <p role="alert" className="text-xs text-destructive wrap-anywhere">{saveError}</p>}
+        <Textarea
+          id="shot-prompt"
+          value={value}
+          disabled={Boolean(busy)}
+          placeholder={label}
+          className={cn(
+            "field-sizing-content max-h-[14.625rem] min-h-40 resize-y bg-card px-3 py-2 text-sm leading-6 wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring/25 @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)] @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8",
+            showFramePicker && panel.imageAssetId && "@max-[46rem]:max-h-[clamp(10rem,100dvh_-_42rem,14.625rem)]",
+          )}
+          onChange={(event) =>
+            changeDraft(
+              event.target.value === saved
+                ? undefined
+                : {
+                    original: dirty && draft ? draft.original : saved,
+                    value: event.target.value,
+                  },
+            )
+          }
+        />
+        {dirty && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {conflict
+              ? en
+                ? "Saved text changed. Copy your draft before reverting."
+                : "原提示词已被修改，请先复制草稿，再还原查看最新内容。"
+              : en
+                ? "Unsaved draft. A trial uses this text once."
+                : "草稿未保存，试拍只使用本次修改。"}
+          </p>
+        )}
+        {dirty &&
+          mode === "reference" &&
+          ((!isVideo && panel.imageAssetId) ||
+            panel.videoAssetId ||
+            panel.lipSyncAssetId ||
+            panel.videoSegments.length > 0) && (
+            <p className="text-xs text-status-warning">
+              {en
+                ? "Saving changes clears affected media selections. You can reselect them from history."
+                : "保存后需重新选用受影响的素材，可从历史版本中恢复。"}
+            </p>
+          )}
+        {model && prompt && !active && (
+          <PromptPreview
+            error={current?.error ?? ""}
+            kind={kind}
+            loading={checking}
+            locale={locale}
+            preview={preview ?? null}
+          />
+        )}
+      </section>
+    </ShotLayout>
+  );
+}

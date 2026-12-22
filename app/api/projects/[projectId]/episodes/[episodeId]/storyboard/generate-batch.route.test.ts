@@ -14,7 +14,7 @@ vi.mock("@/lib/media/project-asset-tasks", () => ({
   parseGenerationIterationDiagnostics: vi.fn((value) => value),
   ProjectAssetTaskError: class ProjectAssetTaskError extends Error { status = 400; },
 }));
-vi.mock("@/lib/settings/runtime-store", () => ({ loadUserRuntimeSettings: mocks.settings }));
+vi.mock("@/lib/settings/runtime-store", () => ({ loadProjectMediaDefaults: mocks.settings }));
 vi.mock("@/lib/media/storyboard-batch-preflight", () => ({ preflightStoryboardBatch: mocks.preflight }));
 
 import { POST } from "./generate-batch/route";

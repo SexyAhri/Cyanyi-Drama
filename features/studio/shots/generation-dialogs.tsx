@@ -3,10 +3,10 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Eye,
   Images,
   LoaderCircle,
-  Sparkles,
   Video,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -25,15 +25,11 @@ import {
 } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import type { MediaTask } from "@/lib/media/task-contract";
 import type { StoryboardPromptPreview } from "@/lib/media/project-asset-tasks";
 
 import {
   generateStudioPanelBatch,
-  generateStudioPanelImage,
-  generateStudioPanelVideo,
   preflightStudioPanelBatch,
-  previewStudioPanelPrompt,
 } from "../api";
 import { ModelSelect } from "../components/model-select";
 import { getStudioCopy } from "../i18n";
@@ -43,7 +39,8 @@ import type {
   StudioStoryboardPanel,
 } from "../types";
 import type { StudioMediaBudgetSummary } from "../api";
-import { nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
+import { canPairFrames, videoInputMode, nextStoryboardPanel, type shotBatchState, type ShotMediaKind } from "./shot-view-model";
+import { promptDraftKey, readPromptDraft } from "./shot-prompt-drafts";
 
 type VideoMode = "reference" | "first-last";
 
@@ -66,13 +63,11 @@ const promptCopy = {
     modelLimit: "模型单次上限",
     segment: "片段",
     generationRequests: "实际生成请求",
-    providerCostUnknown:
-      "未接入渠道方报价，渠道费用未知；以下金额仅为平台配置的额度占用",
+    providerCostUnknown: "仅计算本平台额度，渠道报价和余额需向服务商确认。",
     quotaKnown: "本平台可用余额 / 本批预计冻结",
     quotaSufficient: "余额可用",
     quotaInsufficient: "余额不足，不能提交",
     quotaUnknown: "未配置计费价格，平台费用未知",
-    providerQuotaUnknown: "渠道方余额无法预查；排队名额会在 worker 执行时获取",
     batchBudget: "本批最高额度（可选）",
     projectBudget:
       "项目预算：上限 {limit} · 已用 {actual} · 冻结 {reserved} · 剩余 {remaining}",
@@ -98,14 +93,11 @@ const promptCopy = {
     modelLimit: "Model limit per request",
     segment: "Segment",
     generationRequests: "Generation requests",
-    providerCostUnknown:
-      "Provider pricing is unavailable; provider cost is unknown. The amount below is only the configured platform credit hold.",
+    providerCostUnknown: "Platform credits only. Check rates and balances with the provider.",
     quotaKnown: "Available credits / estimated batch hold",
     quotaSufficient: "Credits available",
     quotaInsufficient: "Insufficient credits; submission blocked",
     quotaUnknown: "No billing price configured; platform charge is unknown",
-    providerQuotaUnknown:
-      "Provider balance cannot be checked here; worker acquires capacity at execution",
     batchBudget: "Batch credit cap (optional)",
     projectBudget:
       "Project budget: cap {limit} · spent {actual} · held {reserved} · remaining {remaining}",
@@ -115,272 +107,8 @@ const promptCopy = {
   },
 } as const;
 
-export function PanelGenerationDialog({
-  kind,
-  locale,
-  models,
-  onCompleted,
-  panel,
-  panels,
-  projectId,
-  episodeId,
-  trigger,
-}: {
-  kind: ShotMediaKind;
-  locale: StudioLocale;
-  models: StudioModelOption[];
-  onCompleted: () => Promise<unknown> | void;
-  panel: StudioStoryboardPanel;
-  panels: StudioStoryboardPanel[];
-  projectId: string;
-  episodeId: string;
-  trigger: React.ReactElement;
-}) {
-  const copy = getStudioCopy(locale);
-  const promptText = promptCopy[locale];
-  const [open, setOpen] = useState(false);
-  const [modelId, setModelId] = useState("");
-  const [mode, setMode] = useState<VideoMode>("reference");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [prompt, setPrompt] = useState("");
-  const [preview, setPreview] = useState<StoryboardPromptPreview | null>(null);
-  const [previewError, setPreviewError] = useState("");
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const nextPanel = nextStoryboardPanel(panel, panels);
-  const selectedModel = models.find((model) => model.id === modelId);
-  const canUseFirstLast = Boolean(
-    panel.imageAssetId &&
-      nextPanel?.imageAssetId &&
-      (selectedModel?.maxReferenceImages === undefined ||
-        selectedModel.maxReferenceImages >= 2) &&
-      (!panel.durationSeconds ||
-        !selectedModel?.maxDurationSeconds ||
-        panel.durationSeconds <= selectedModel.maxDurationSeconds),
-  );
-
-  useEffect(() => {
-    if (!models.some((model) => model.id === modelId)) {
-      setModelId(models[0]?.id ?? "");
-    }
-  }, [modelId, models]);
-
-  useEffect(() => {
-    if (!canUseFirstLast && mode === "first-last") setMode("reference");
-  }, [canUseFirstLast, mode]);
-
-  useEffect(() => {
-    if (!open || kind !== "video" || !canUseFirstLast || !selectedModel) return;
-    const supportsBothFrames = (selectedModel.maxReferenceImages ?? 0) >= 2;
-    const fitsDuration =
-      !panel.durationSeconds ||
-      !selectedModel.maxDurationSeconds ||
-      panel.durationSeconds <= selectedModel.maxDurationSeconds;
-    if (supportsBothFrames && fitsDuration) setMode("first-last");
-  }, [
-    open,
-    kind,
-    canUseFirstLast,
-    panel.id,
-    panel.durationSeconds,
-    selectedModel,
-  ]);
-
-  useEffect(() => {
-    if (!open) return;
-    setPrompt(
-      (kind === "image"
-        ? panel.imagePrompt
-        : mode === "first-last"
-          ? panel.firstLastFramePrompt || panel.videoPrompt
-          : panel.videoPrompt) ??
-        panel.description ??
-        "",
-    );
-  }, [kind, mode, open, panel]);
-
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    setPreview(null);
-    setPreviewLoading(true);
-    const timeout = window.setTimeout(async () => {
-      setPreviewLoading(true);
-      setPreviewError("");
-      try {
-        const result = await previewStudioPanelPrompt(
-          projectId,
-          episodeId,
-          panel.id,
-          {
-            kind,
-            mode,
-            prompt,
-            channelId: selectedModel?.channelId,
-            model: selectedModel?.modelId,
-            lastFramePanelId: mode === "first-last" ? nextPanel?.id : undefined,
-          },
-          controller.signal,
-        );
-        setPreview(result.preview);
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          setPreview(null);
-          setPreviewError(
-            error instanceof Error ? error.message : promptText.previewFailed,
-          );
-        }
-      } finally {
-        if (!controller.signal.aborted) setPreviewLoading(false);
-      }
-    }, 250);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
-  }, [
-    episodeId,
-    kind,
-    mode,
-    nextPanel?.id,
-    open,
-    panel.id,
-    projectId,
-    prompt,
-    promptText.previewFailed,
-    selectedModel,
-  ]);
-
-  async function submit() {
-    const model = models.find((item) => item.id === modelId);
-    if (!model) return;
-    setIsSubmitting(true);
-    try {
-      if (kind === "image") {
-        await generateStudioPanelImage(projectId, episodeId, panel.id, {
-          previewConfigurationHash: preview?.configurationHash,
-          previewRequestHash: preview?.requestHash,
-          channelId: model.channelId,
-          model: model.modelId,
-          prompt: prompt.trim() || undefined,
-        });
-      } else {
-        await generateStudioPanelVideo(projectId, episodeId, panel.id, {
-          previewConfigurationHash: preview?.configurationHash,
-          previewRequestHash: preview?.requestHash,
-          channelId: model.channelId,
-          model: model.modelId,
-          mode,
-          prompt: prompt.trim() || undefined,
-          lastFramePanelId: mode === "first-last" ? nextPanel?.id : undefined,
-        });
-      }
-      toast.success(copy.taskSubmitted);
-      setOpen(false);
-      await onCompleted();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : copy.actionFailed);
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  return (
-    <Dialog
-      onOpenChange={(next) => {
-        if (isSubmitting) return;
-        setOpen(next);
-      }}
-      open={open}
-    >
-      <DialogTrigger render={trigger} />
-      <DialogContent className="max-h-[calc(100dvh-1rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden rounded-lg p-0 sm:max-h-[min(90dvh,44rem)] sm:max-w-lg">
-        <DialogHeader className="border-b px-4 py-4">
-          <DialogTitle>
-            {kind === "image" ? copy.generateImage : copy.generateVideo}
-          </DialogTitle>
-          <DialogDescription>
-            {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")} ·{" "}
-            {panel.shotType || copy.panelDescription}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid min-h-0 gap-4 overflow-y-auto overflow-x-hidden px-4 py-4">
-          <label className="grid gap-1.5 text-sm font-medium">
-            {kind === "image" ? copy.imageModel : copy.videoModel}
-            <ModelSelect
-              disabled={isSubmitting}
-              models={models}
-              onChange={setModelId}
-              placeholder={kind === "image" ? copy.imageModel : copy.videoModel}
-              value={modelId}
-            />
-          </label>
-          {!models.length ? (
-            <p className="text-xs leading-5 text-destructive">
-              {kind === "image" ? copy.noImageModels : copy.noVideoModels}
-            </p>
-          ) : null}
-          {kind === "video" ? (
-            <>
-              <ModeControl
-                canUseFirstLast={canUseFirstLast}
-                locale={locale}
-                mode={mode}
-                onChange={setMode}
-              />
-              <VideoSegmentSummary
-                locale={locale}
-                maxDurationSeconds={preview?.maxDurationSeconds}
-                segments={preview?.segments}
-              />
-            </>
-          ) : null}
-          <PromptPreview
-            error={previewError}
-            kind={kind}
-            loading={previewLoading}
-            locale={locale}
-            preview={preview}
-          />
-        </div>
-        <DialogFooter className="m-0 min-h-16 rounded-none border-t bg-background px-4 py-3">
-          <Button
-            disabled={isSubmitting}
-            onClick={() => {
-              setOpen(false);
-            }}
-            type="button"
-            variant="outline"
-          >
-            {copy.cancel}
-          </Button>
-          <Button
-            disabled={
-              isSubmitting ||
-              previewLoading ||
-              !preview ||
-              Boolean(previewError) ||
-              !modelId ||
-              Boolean(preview?.issues.some((issue) => issue.blocking))
-            }
-            onClick={() => void submit()}
-            type="button"
-          >
-            {isSubmitting ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : kind === "image" ? (
-              <Sparkles className="size-4" />
-            ) : (
-              <Video className="size-4" />
-            )}
-            {kind === "image" ? copy.generateImage : copy.generateVideo}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 export function BatchGenerationDialog({
+  draftOwner,
   allPanels,
   episodeId,
   kind,
@@ -389,9 +117,12 @@ export function BatchGenerationDialog({
   onCompleted,
   panels,
   projectId,
-  tasks,
+  batchState,
+  fillOnly,
+  onOpenPanel,
   trigger,
 }: {
+  draftOwner?: string;
   allPanels: StudioStoryboardPanel[];
   episodeId: string;
   kind: ShotMediaKind;
@@ -400,7 +131,9 @@ export function BatchGenerationDialog({
   onCompleted: () => Promise<unknown> | void;
   panels: StudioStoryboardPanel[];
   projectId: string;
-  tasks: MediaTask[];
+  batchState: ReturnType<typeof shotBatchState>;
+  fillOnly: boolean;
+  onOpenPanel: (id: string) => void;
   trigger: React.ReactElement;
 }) {
   const copy = getStudioCopy(locale);
@@ -409,7 +142,8 @@ export function BatchGenerationDialog({
   const [modelId, setModelId] = useState("");
   const [mode, setMode] = useState<VideoMode>("reference");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [skipCompleted, setSkipCompleted] = useState(true);
+  const [allowRepeat, setAllowRepeat] = useState(false);
+  const skipCompleted = fillOnly || !allowRepeat;
   const [preflight, setPreflight] = useState<
     Record<string, StoryboardPromptPreview | null>
   >({});
@@ -434,53 +168,17 @@ export function BatchGenerationDialog({
   const selectedModel = models.find((model) => model.id === modelId);
   const firstLastPanels = useMemo(
     () =>
-      panels.filter(
-        (panel) =>
-          panel.imageAssetId &&
-          nextStoryboardPanel(panel, allPanels)?.imageAssetId,
-      ),
-    [allPanels, panels],
+      panels.filter(panel => canPairFrames(panel, nextStoryboardPanel(panel, allPanels), selectedModel)),
+    [allPanels, panels, selectedModel],
   );
   const modeTargets = useMemo(
     () =>
       kind === "video" && mode === "first-last" ? firstLastPanels : panels,
     [firstLastPanels, kind, mode, panels],
   );
-  const activePanelIds = useMemo(
-    () =>
-      new Set(
-        tasks
-          .filter(
-            (task) =>
-              task.kind === kind &&
-              task.targetType === "storyboard_panel" &&
-              ["queued", "running"].includes(task.status),
-          )
-          .map((task) => task.targetId),
-      ),
-    [kind, tasks],
-  );
-  const completedPanelIds = useMemo(
-    () =>
-      new Set(
-        panels.flatMap((panel) => {
-          const assetId =
-            kind === "image" ? panel.imageAssetId : panel.videoAssetId;
-          const videoComplete =
-            kind === "video" && panel.videoSegments.length
-              ? panel.videoSegments.every((segment) => segment.videoAssetId)
-              : Boolean(assetId);
-          return kind === "video"
-            ? videoComplete
-              ? [panel.id]
-              : []
-            : assetId
-              ? [panel.id]
-              : [];
-        }),
-      ),
-    [kind, panels],
-  );
+  const { activePanelIds, withMedia: completedPanelIds, partial } = batchState;
+  const skippedPartial = modeTargets.filter(panel =>
+    skipCompleted && !activePanelIds.has(panel.id) && partial.has(panel.id));
   const readyTargets = modeTargets.filter(
     (panel) =>
       !activePanelIds.has(panel.id) &&
@@ -491,8 +189,10 @@ export function BatchGenerationDialog({
       ),
   );
   const skippedCount = modeTargets.filter(
-    (panel) => skipCompleted && completedPanelIds.has(panel.id),
+    (panel) => skipCompleted && !activePanelIds.has(panel.id) && completedPanelIds.has(panel.id),
   ).length;
+  const hasDrafts = open && modeTargets.some(panel =>
+    readPromptDraft(promptDraftKey({ draftOwner, projectId, episodeId, kind }, panel.id, mode)));
   const activeCount = modeTargets.filter((panel) =>
     activePanelIds.has(panel.id),
   ).length;
@@ -505,6 +205,8 @@ export function BatchGenerationDialog({
       ),
     [activePanelIds, completedPanelIds, modeTargets, skipCompleted],
   );
+  const inputMode = videoInputMode(panels.filter(panel =>
+    !activePanelIds.has(panel.id) && !(skipCompleted && completedPanelIds.has(panel.id))), selectedModel);
   const blockedCount = modeTargets.filter(
     (panel) =>
       !activePanelIds.has(panel.id) &&
@@ -543,6 +245,10 @@ export function BatchGenerationDialog({
       setPreflightIssues({});
       setQuota(null);
       setRequestCount(0);
+      setPreflightLoading(false);
+      setPreflightError("");
+      setGlobalPreflightIssues([]);
+      setProjectBudget(null);
       return;
     }
     const controller = new AbortController();
@@ -688,21 +394,30 @@ export function BatchGenerationDialog({
     <Dialog
       onOpenChange={(next) => {
         if (isSubmitting) return;
+        if (next) setAllowRepeat(false);
         setOpen(next);
       }}
       open={open}
     >
       <DialogTrigger render={trigger} />
-      <DialogContent className="rounded-lg sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-lg sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {kind === "image"
-              ? copy.generateSelectedImages
-              : copy.generateSelectedVideos}
+            {fillOnly
+              ? kind === "image"
+                ? locale === "en" ? "Generate missing frames" : "补齐缺少的首帧"
+                : locale === "en" ? "Generate missing videos" : "补齐缺少的视频"
+              : kind === "image" ? copy.generateSelectedImages : copy.generateSelectedVideos}
           </DialogTitle>
           <DialogDescription>
-            {copy.selectedCount} · {modeTargets.length}
+            {locale === "en" ? "Shots in scope" : "本次范围"} · {panels.length}
+            {modeTargets.length < panels.length && (locale === "en"
+                ? ` · ${panels.length - modeTargets.length} ineligible for paired frames`
+                : ` · ${panels.length - modeTargets.length} 镜不符合首尾帧条件`)}
           </DialogDescription>
+          {hasDrafts && <p role="status" className="text-xs text-status-warning">
+            {locale === "en" ? "Some prompts have unsaved drafts. This batch uses saved prompts." : "所选镜头有未保存草稿，本批只使用已保存的提示词。"}
+          </p>}
         </DialogHeader>
         <div className="grid gap-4">
           <label className="grid gap-1.5 text-sm font-medium">
@@ -724,19 +439,26 @@ export function BatchGenerationDialog({
             <>
               <ModeControl
                 canUseFirstLast={firstLastPanels.length > 0}
+                referenceLabel={inputMode === "mixed" ? locale === "en" ? "Text / frame" : "文字 / 首帧"
+                  : inputMode === "reference" ? copy.referenceMode
+                  : locale === "en" ? "Text to video" : "文生视频"}
                 locale={locale}
                 mode={mode}
                 onChange={setMode}
               />
             </>
           ) : null}
-          <label className="flex items-center gap-2 text-sm font-medium">
-            <Checkbox
-              checked={skipCompleted}
-              onCheckedChange={setSkipCompleted}
-            />
+          {!fillOnly && <label className="flex items-center gap-2 text-sm font-medium">
+            <Checkbox checked={skipCompleted} onCheckedChange={value => setAllowRepeat(!value)} />
             {promptText.skipCompleted}
-          </label>
+          </label>}
+          {skippedPartial.length > 0 && <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            {locale === "en" ? "Some segments exist. Review separately" : "已有部分片段，已跳过，可逐镜查看"}
+            {skippedPartial.map(panel => <Button key={panel.id} variant="outline" size="sm"
+              onClick={() => { setOpen(false); onOpenPanel(panel.id); }}>
+              {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")}
+            </Button>)}
+          </div>}
           <div className="grid grid-cols-2 gap-2 border-y py-3 text-xs sm:grid-cols-4">
             <BatchCount label={promptText.ready} value={readyTargets.length} />
             <BatchCount label={promptText.skipped} value={skippedCount} />
@@ -749,14 +471,15 @@ export function BatchGenerationDialog({
                 (preflightIssues[panel.id] ?? preflight[panel.id]?.issues ?? [])
                   .filter((issue) => issue.blocking)
                   .map((issue) => (
-                    <p
-                      className="py-1 text-xs text-destructive"
+                    <button
+                      type="button" className="block py-1 text-left text-xs text-destructive hover:underline"
+                      onClick={() => { setOpen(false); onOpenPanel(panel.id); }}
                       key={`${panel.id}-${issue.code}`}
                     >
                       {copy.panel}{" "}
                       {String(panel.panelIndex + 1).padStart(2, "0")} ·{" "}
                       {issue.message}
-                    </p>
+                    </button>
                   )),
               )}
             </div>
@@ -799,7 +522,6 @@ export function BatchGenerationDialog({
                 </p>
               ) : null}
               <p>{promptText.providerCostUnknown}</p>
-              <p>{promptText.providerQuotaUnknown}</p>
             </div>
           ) : null}
           <label className="grid gap-1.5 text-xs font-medium">
@@ -876,7 +598,7 @@ export function BatchGenerationDialog({
   );
 }
 
-function PromptPreview({
+export function PromptPreview({
   error,
   kind,
   loading,
@@ -891,13 +613,12 @@ function PromptPreview({
 }) {
   const text = promptCopy[locale];
   return (
-    <details className="min-w-0 border-y py-3">
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium">
+    <details className="group/preview min-w-0 border-b pb-2">
+      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-sm text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
         <Eye className="size-4" />
         {kind === "video" ? text.verbatimVideoPrompt : text.finalPrompt}
-        {loading ? (
-          <LoaderCircle className="ml-auto size-4 animate-spin" />
-        ) : null}
+        {loading && <LoaderCircle className="size-3.5 animate-spin" />}
+        <ChevronDown className="ml-auto size-4 transition-transform group-open/preview:rotate-180 motion-reduce:transition-none" />
       </summary>
       {loading ? (
         <p className="mt-3 text-xs text-muted-foreground">
@@ -1046,44 +767,15 @@ function BatchCount({ label, value }: { label: string; value: number }) {
   );
 }
 
-function VideoSegmentSummary({
-  locale,
-  maxDurationSeconds,
-  segments,
-}: {
-  locale: StudioLocale;
-  maxDurationSeconds?: number;
-  segments?: StoryboardPromptPreview["segments"];
-}) {
-  const text = promptCopy[locale];
-  if (!segments?.length) return null;
-  return (
-    <div className="border-y py-2.5 text-xs">
-      <div className="flex items-center justify-between gap-3">
-        <span className="font-medium">{text.generationPlan}</span>
-        <span className="text-muted-foreground">
-          {text.modelLimit} {maxDurationSeconds ?? "-"}s
-        </span>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-muted-foreground">
-        {segments.map((segment) => (
-          <span key={segment.index}>
-            {text.segment} {segment.index + 1} · {segment.startSeconds}-
-            {segment.endSeconds}s
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ModeControl({
+export function ModeControl({
   canUseFirstLast,
+  referenceLabel,
   locale,
   mode,
   onChange,
 }: {
   canUseFirstLast: boolean;
+  referenceLabel?: string;
   locale: StudioLocale;
   mode: VideoMode;
   onChange: (mode: VideoMode) => void;
@@ -1091,7 +783,7 @@ function ModeControl({
   const copy = getStudioCopy(locale);
   return (
     <fieldset className="grid gap-1.5">
-      <legend className="text-sm font-medium">{copy.mediaMode}</legend>
+      <legend className={referenceLabel ? "sr-only" : "text-sm font-medium"}>{copy.mediaMode}</legend>
       <div className="inline-flex w-fit rounded-md border p-0.5">
         <Button
           aria-pressed={mode === "reference"}
@@ -1100,7 +792,7 @@ function ModeControl({
           type="button"
           variant={mode === "reference" ? "secondary" : "ghost"}
         >
-          {copy.referenceMode}
+          {referenceLabel ?? copy.referenceMode}
         </Button>
         <Button
           aria-pressed={mode === "first-last"}

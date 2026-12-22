@@ -4,6 +4,7 @@ import type { MediaTask } from "@/lib/media/task-contract";
 
 import type {
   ProjectMediaAsset,
+  StudioModelOption,
   StudioStoryboardPanel,
 } from "../types";
 import {
@@ -12,9 +13,62 @@ import {
   latestPanelTasks,
   nextStoryboardPanel,
   shotCandidateSnapshot,
+  shotDialogue,
+  shotDurationChange,
+  shotBatchState,
+  canPairFrames,
+  videoInputMode,
 } from "./shot-view-model";
 
 describe("shot view model", () => {
+  it("uses the same mode for a single shot and a batch and checks paired frame support", () => {
+    const bare = createPanel({ imageAssetId: null });
+    const withFrame = createPanel({ imageAssetId: "frame", durationSeconds: 6 });
+    const model = { maxReferenceImages: 2, maxDurationSeconds: 6 } as StudioModelOption;
+    expect(videoInputMode([bare])).toBe("text");
+    expect(videoInputMode([bare, withFrame], model)).toBe("mixed");
+    expect(videoInputMode([withFrame], model)).toBe("reference");
+    expect(videoInputMode([withFrame], { ...model, maxReferenceImages: 0 })).toBe("text");
+    expect(videoInputMode([bare], { ...model, requiresReference: true })).toBe("reference");
+    expect(canPairFrames(withFrame, bare, model)).toBe(false);
+    expect(canPairFrames(withFrame, withFrame, model)).toBe(true);
+    expect(canPairFrames(withFrame, withFrame, { ...model, maxReferenceImages: 1 })).toBe(false);
+    expect(canPairFrames(withFrame, withFrame, { ...model, maxDurationSeconds: 5 })).toBe(false);
+  });
+
+  it("shows only timing changes, with the actual discrete slots and minimums", () => {
+    const model = { maxDurationSeconds: 10, durationOptions: [6, 10] } as StudioModelOption;
+    expect(shotDurationChange(6, model)).toBeNull();
+    expect(shotDurationChange(7, model)).toEqual([10]);
+    expect(shotDurationChange(16, model)).toEqual([10, 6]);
+    expect(shotDurationChange(2, { ...model, durationOptions: undefined, minDurationSeconds: 4 })).toEqual([4]);
+    expect(shotDurationChange(31, { ...model, durationOptions: undefined, maxDurationSeconds: 15 })).toEqual([11, 10, 10]);
+    expect(shotDurationChange(10)).toBeNull();
+  });
+  it("fills only gaps across selected media, uploads, task outputs and automatic retries", () => {
+    const panels = ["in-use", "unselected", "submitted", "active", "retry", "missing"].map(id =>
+      createPanel({ id, imageAssetId: id === "in-use" ? "active-asset" : null }));
+    const result = shotBatchState(panels, "image", [asset("a", "unselected")], [
+      task("1", "submitted", "succeeded", "b"), task("2", "active", "running"),
+      { ...task("3", "retry", "failed"), progressMessage: "Retrying task", error: { message: "timeout", retryable: true } },
+    ]);
+    expect(result.missing.map(p => p.id)).toEqual(["missing"]);
+    expect(result.activePanelIds).toEqual(new Set(["active", "retry"]));
+  });
+  it("does not submit the entire shot again when some video segments succeeded", () => {
+    const panel = createPanel({ videoSegments: [
+      { videoAssetId: "seg-a" }, { videoAssetId: null },
+    ] as StudioStoryboardPanel["videoSegments"] });
+    const state = shotBatchState([panel], "video", [], []);
+    expect(state.partial.has(panel.id)).toBe(true);
+    expect(state.missing).toEqual([]);
+  });
+  it("displays all speakers in order without duplicating the legacy text", () => {
+    const lines = [{ speaker: "甲", content: "到哪了？" }, { speaker: "乙", content: "到了。" }];
+    const data = { speakingCharacter: "甲", lipSyncText: "到哪了？" };
+    expect(shotDialogue(createPanel({ ...data, worldContext: { dialogueLedger: lines } }))).toEqual(lines);
+    expect(shotDialogue(createPanel(data))).toEqual(lines.slice(0, 1));
+  });
   it("exposes each saved result's frozen prompt, model, parameters, and configuration sources", () => {
     const candidate = buildShotMediaCandidates(
       createPanel({ imageAssetId: "asset-1" }),

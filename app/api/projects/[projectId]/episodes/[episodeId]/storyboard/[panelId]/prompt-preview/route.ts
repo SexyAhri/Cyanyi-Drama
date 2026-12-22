@@ -3,7 +3,7 @@ import {
   previewStoryboardPanelPrompt,
   ProjectAssetTaskError,
 } from "@/lib/media/project-asset-tasks";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { productionRequestOptionsSchema, productionRequestErrorStatus } from "@/lib/production-configuration/execution";
 
 type Context = {
@@ -17,7 +17,7 @@ export async function POST(request: Request, context: Context) {
   const kind = body.kind === "video" ? "video" : "image";
   const mode = body.mode === "first-last" ? "first-last" : "reference";
   try {
-    const mediaDefaults = await loadUserRuntimeSettings(user.id);
+    const mediaDefaults = await loadProjectMediaDefaults(user.id, projectId);
     const preview = await previewStoryboardPanelPrompt({
       ...productionRequestOptionsSchema.parse(body),
       userId: user.id,

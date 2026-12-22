@@ -4,7 +4,7 @@ import {
   parseGenerationIterationDiagnostics,
   ProjectAssetTaskError,
 } from "@/lib/media/project-asset-tasks";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { productionRequestOptionsSchema, productionRequestErrorStatus } from "@/lib/production-configuration/execution";
 
 type Context = {
@@ -24,7 +24,7 @@ export async function POST(request: Request, context: Context) {
     );
   }
   try {
-    const mediaDefaults = await loadUserRuntimeSettings(user.id);
+    const mediaDefaults = await loadProjectMediaDefaults(user.id, projectId);
     const result = await createStoryboardPanelVideoTask({
       ...productionRequestOptionsSchema.parse(body),
       userId: user.id,
