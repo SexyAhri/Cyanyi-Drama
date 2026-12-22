@@ -8,7 +8,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { StudioLocaleContext } from "../hooks/use-studio-locale";
+import { ModelChoiceLabel } from "@/components/model-choice-label";
+import { modelOptionHint, modelQuoteHint } from "@/lib/model-catalog/quote-hints";
 import { Button } from "@/components/ui/button";
 import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
@@ -35,48 +38,67 @@ export function ModelSelect({
   size?: "sm" | "default";
   value: string;
 }) {
+  const en = useContext(StudioLocaleContext) === "en";
   const [fixedChannel, setFixedChannel] = useState(false);
   const grouped = groupCatalogChoices(models, value);
   const choices = fixedChannel ? models : grouped;
   const selected = models.find((model) => model.id === value);
   const selectedName = selected ? getStudioModelName(selected) : "";
-  const selectedChannel = selected?.channelName.trim() ?? "";
+  const hint = selected && modelOptionHint(selected, en, selected.priceCapability);
+  const quote = selected && modelQuoteHint(selected, en, selected.priceCapability);
+  const caption = [
+    selectedName,
+    showChannelInTrigger && selected?.channelName.trim(),
+    selected?.channelGroup?.id && selected.channelGroup.name + " " + selected.channelGroup.multiplier + "×",
+  ].filter(Boolean).join(" · ");
+  const showQuote = !!quote && size === "default" && !className;
+  const emptyLabel = !selected && models.length && !value
+    ? en ? "Choose a model" : "请选择可用模型" : placeholder;
   return (
-    <div className={cn("flex min-w-0 w-full items-center gap-1", className)}><Select
-      disabled={disabled || models.length === 0}
-      onValueChange={(next) => next && onChange(next)}
-      value={value || null}
-    >
-      <SelectTrigger
-        aria-label={ariaLabel ?? placeholder}
-        className={cn("min-w-0 w-full", className)}
-        size={size}
+    <div className={cn("flex min-w-0 w-full items-center gap-1", className)}>
+      <Select
+        disabled={disabled || !models.length}
+        onValueChange={next => next && onChange(next)}
+        value={selected?.id ?? null}
       >
-        <SelectValue>
-          <span className="min-w-0 flex-1 truncate">
-            {selected
-              ? showChannelInTrigger
-                ? selectedChannel
-                  ? `${selectedName} · ${selectedChannel}`
-                  : selectedName
-                : selectedName
-              : placeholder}
-          </span>
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent align="start">
-        {choices.map((model) => (
-          <SelectItem key={model.id} value={model.id}>
-            <span className="min-w-0 flex-1 truncate">
-              {getStudioModelName(model)}
+        <SelectTrigger
+          aria-label={ariaLabel ?? placeholder}
+          title={selected ? [selectedName, hint].filter(Boolean).join(" · ") : placeholder}
+          className={cn("min-w-0 flex-1", showQuote && "h-auto! py-1.5", className)}
+          size={size}
+        >
+          <SelectValue className="min-w-0 flex-1 text-left">
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <span className="truncate">{selected ? caption : emptyLabel}</span>
+              {showQuote && <span className="truncate text-xs text-muted-foreground tabular-nums">{quote}</span>}
             </span>
-            <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">
-              {model.channelName}
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>{grouped.length < models.length ? <Button type="button" size="sm" variant="ghost" aria-pressed={fixedChannel} onClick={() => setFixedChannel(current => !current)} title={fixedChannel ? "按统一模型聚合" : "显示全部渠道以固定选择"}>{fixedChannel ? "按模型" : "指定渠道"}</Button> : null}</div>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent align="start" className="min-w-[min(19rem,calc(100vw-1rem))]">
+          {choices.map(model => (
+            <SelectItem key={model.id} value={model.id} label={getStudioModelName(model)}>
+              <ModelChoiceLabel model={model} name={getStudioModelName(model)} en={en} capability={model.priceCapability} />
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {grouped.length < models.length && <Button type="button" size="sm" variant="ghost" aria-pressed={fixedChannel}
+        onClick={() => setFixedChannel(current => !current)}
+        title={fixedChannel ? en ? "Group models" : "按统一模型聚合" : en ? "Show all channels" : "显示全部渠道以固定选择"}>
+        {fixedChannel ? en ? "Models" : "按模型" : en ? "Channels" : "指定渠道"}
+      </Button>}
+    </div>
+  );
+}
+
+export function ModelPriceLine({ model, en }: { model?: StudioModelOption; en: boolean }) {
+  const quote = model && modelQuoteHint(model, en, model.priceCapability);
+  if (!model || !quote) return null;
+  return (
+    <p className="truncate px-1 text-[11px] leading-4 text-muted-foreground tabular-nums"
+      title={modelOptionHint(model, en, model.priceCapability)}>
+      {quote}
+    </p>
   );
 }
 

@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { createContext, useEffect, useState } from "react";
 
 import type { StudioLocale } from "../types";
+
+export const StudioLocaleContext = createContext<StudioLocale>("zh-CN");
 
 const STORAGE_KEY = "cyanyi-drama:studio-locale";
 

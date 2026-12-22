@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { EpisodeRecord } from "@/lib/projects/types";
 import type { StorySetup } from "@/lib/studio/production-input";
-import { ModelSelect } from "../components/model-select";
+import { ModelPriceLine, ModelSelect } from "../components/model-select";
 import {
   DEFAULT_SETUP,
   ScriptSetupDialog,
@@ -310,14 +310,17 @@ export function ProjectStart({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         {original ? (
           models.length ? (
-            <ModelSelect
-              size="sm"
-              className="w-48"
-              models={models}
-              onChange={onModelChange}
-              value={modelId}
-              placeholder={en ? "Writing model" : "创作模型"}
-            />
+            <div className="grid min-w-0 gap-1 max-sm:w-full sm:w-72">
+              <ModelSelect
+                size="sm"
+                models={models}
+                onChange={onModelChange}
+                value={modelId}
+                showChannelInTrigger
+                placeholder={en ? "Writing model" : "创作模型"}
+              />
+              <ModelPriceLine model={model} en={en} />
+            </div>
           ) : (
             <Button type="button" variant="outline" onClick={onConfigure}>
               {en ? "Configure models" : "配置模型"}

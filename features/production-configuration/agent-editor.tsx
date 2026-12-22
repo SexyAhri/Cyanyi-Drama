@@ -29,6 +29,7 @@ import {
 import { AgentTestRunner } from "./agent-test-runner";
 import type { ConfigurationScope } from "@/lib/production-configuration/contract";
 import { groupCatalogChoices } from "@/lib/model-catalog/choices";
+import { modelOptionHint, modelQuoteHint } from "@/lib/model-catalog/quote-hints";
 export type ConfigurationAgent = ReturnType<
   typeof getConfigurationAgentCatalog
 >[number];
@@ -124,6 +125,15 @@ export function AgentEditor({
   const primaryChoices = showChannels ? textModels : groupCatalogChoices(textModels, primaryId);
   const fallbackCandidates = textModels.filter(model => model.channelId !== agent.channelId || model.modelId !== agent.model);
   const fallbackChoices = showChannels ? fallbackCandidates : groupCatalogChoices(fallbackCandidates, fallbackId);
+  const optionLabel = (model: ModelOption) => [
+    showChannels ? model.modelId ?? model.name : model.catalogModel?.name ?? model.modelId ?? model.name,
+    modelOptionHint(model, english, "text"),
+  ].filter(Boolean).join(" · ");
+  const selectedPrice = (id?: string) => {
+    const model = textModels.find(item => item.id === id);
+    const price = model && modelQuoteHint(model, english, "text");
+    return price && <p className="mt-1 text-xs text-muted-foreground tabular-nums">{price}</p>;
+  };
   const displayName = (item: ConfigurationAgent) =>
     agents[item.id]?.name || agentDisplayName(item.id, item.name, english);
   const ordered = [...catalog].sort(
@@ -578,10 +588,11 @@ export function AgentEditor({
                         key={model.id}
                         value={`${model.channelId}::${model.modelId}`}
                       >
-                        {showChannels ? `${model.channelName} · ${model.name}` : model.catalogModel?.name ?? model.name}
+                        {optionLabel(model)}
                       </option>
                     ))}
                   </NativeSelect>
+                  {selectedPrice(primaryId)}
                   {!textModels.length && (
                     <p className="mt-1 text-xs text-muted-foreground">
                       {copy.unavailable}
@@ -635,10 +646,11 @@ export function AgentEditor({
                             key={model.id}
                             value={`${model.channelId}::${model.modelId}`}
                           >
-                            {showChannels ? `${model.channelName} · ${model.name}` : model.catalogModel?.name ?? model.name}
+                            {optionLabel(model)}
                           </option>
                         ))}
                     </NativeSelect>
+                    {selectedPrice(fallbackId)}
                     <p className="text-xs text-muted-foreground">
                       {singleAttempt ? copy.singleAttemptFallbackHelp : copy.fallbackHelp}
                     </p>

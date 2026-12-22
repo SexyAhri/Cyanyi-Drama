@@ -35,49 +35,21 @@ export function useStudioModels() {
   }, [load]);
 
   const analysisModels = useMemo(
-    () =>
-      models.filter((model) => model.type === "llm" || model.type === "text"),
-    [models],
+    () => models.filter(model => model.type === "llm" || model.type === "text"), [models],
   );
-  const imageModels = useMemo(
-    () =>
-      models.filter(
-        (model) => model.type === "image" || model.modalities.includes("image"),
-      ),
-    [models],
-  );
-  const videoModels = useMemo(
-    () =>
-      models.filter(
-        (model) => model.type === "video" || model.modalities.includes("video"),
-      ),
-    [models],
-  );
-  const audioModels = useMemo(
-    () =>
-      models.filter(
-        (model) => model.type === "audio" || model.modalities.includes("audio"),
-      ),
-    [models],
-  );
-  const lipSyncModels = useMemo(
-    () =>
-      models.filter(
-        (model) =>
-          model.type === "lipsync" || model.modalities.includes("lipsync"),
-      ),
-    [models],
-  );
-
+  const mediaModels = useMemo(() => {
+    function options(capability: string) {
+      return models.filter(model => model.type === capability || model.modalities.includes(capability))
+        .map(model => model.type === capability ? model : { ...model, priceCapability: capability });
+    }
+    return { imageModels: options("image"), videoModels: options("video"), audioModels: options("audio"), lipSyncModels: options("lipsync") };
+  }, [models]);
   return {
     analysisModels,
-    audioModels,
+    ...mediaModels,
     error,
-    imageModels,
     isLoading,
-    lipSyncModels,
     models,
     refresh: () => load(undefined, true),
-    videoModels,
   };
 }

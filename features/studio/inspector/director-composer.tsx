@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { storyPackageRequest, type StorySetup, type StudioProductionOptions } from "@/lib/studio/production-input";
 import { cn } from "@/lib/utils";
 import type { StudioAgentContext, StudioLocale, StudioModelOption, WorkspaceSnapshot } from "../types";
-import { ModelSelect } from "../components/model-select";
+import { ModelPriceLine, ModelSelect } from "../components/model-select";
 import { SplitNovelDialog } from "../writing/split-novel-dialog";
 import { directorAssistantCopy, getDirectorComposerCopy } from "./director-assistant-copy";
 import { DirectorShortcuts } from "./director-context";
@@ -18,7 +18,7 @@ import { describeSetup, setupBrief } from "./script-setup-data";
 export function DirectorComposer({
   analysisModelId, context, locale, models, onAnalysisModelChange, onRefresh, snapshot,
   busy, awaitingApproval, input, setInput, onPick, submit, composer, initialSetup, adoptedSetup, onApply, options, onOptions,
-  includeHistory, onHistory, hasHistory, originalIdea,
+  includeHistory, onHistory, hasHistory, originalIdea, opensTool,
 }: {
   analysisModelId: string;
   context: StudioAgentContext;
@@ -43,8 +43,11 @@ export function DirectorComposer({
   includeHistory: boolean;
   onHistory: (include: boolean) => void;
   hasHistory: boolean;
+  opensTool?: boolean;
 }) {
   const en = locale === "en";
+  const selectedModel = models.find(model => model.id === analysisModelId);
+  const needsModel = !opensTool && !selectedModel && (models.length > 0 || !!snapshot.project.config.analysisModel);
   const text = directorAssistantCopy[locale];
   const copy = getDirectorComposerCopy(context, locale, options.discussionOnly);
   const hintId = useId();
@@ -62,7 +65,7 @@ export function DirectorComposer({
   const tooLong = input.trim().length > 8000;
   return (
     <form className="max-h-[65%] shrink-0 space-y-2 overflow-y-auto overscroll-contain px-3 pb-3"
-      onSubmit={event => { event.preventDefault(); void submit(); }}>
+      onSubmit={event => { event.preventDefault(); if (!needsModel) void submit(); }}>
       {awaitingApproval && (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
           <CheckCheck className="size-3.5" />{text.needsApproval}
@@ -148,7 +151,7 @@ export function DirectorComposer({
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
-              void submit();
+              if (!needsModel) void submit();
             }
           }}
           placeholder={copy.placeholder}
@@ -171,12 +174,17 @@ export function DirectorComposer({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger render={<Button aria-label={text.send} className="size-8 shrink-0 rounded-full"
-              disabled={!input.trim() || tooLong || busy} size="icon-sm" type="submit" />}>
+              disabled={!input.trim() || tooLong || busy || needsModel} size="icon-sm" type="submit" />}>
               {busy ? <span className="size-2 rounded-full bg-current motion-safe:animate-pulse" aria-hidden /> : <ArrowUp />}
             </TooltipTrigger>
             <TooltipContent>{text.inputHint}</TooltipContent>
           </Tooltip>
         </div>
+        {needsModel ? (
+          <p role="status" className="px-2 text-xs text-destructive">
+            {en ? "The saved model is unavailable. Choose another model." : "原模型不可用，请重新选择。"}
+          </p>
+        ) : <ModelPriceLine model={selectedModel} en={en} />}
       </div>
       {tooLong && <p role="status" className="text-xs text-destructive">{en ? "Limit each message to 8,000 characters." : "单条消息最多 8000 字。"}</p>}
       {copy.hint && <p id={hintId} className="px-1 text-[11px] leading-5 text-muted-foreground">{copy.hint}</p>}

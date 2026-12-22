@@ -321,19 +321,25 @@ export function AgentPanel({
     setWorkbench({ tool, target, instruction, projectId: snapshot.project.id });
   }
 
+  function toolForMessage(message: string) {
+    if (onLocate && onTasks && !options.discussionOnly && !awaitingApproval)
+      return directorIntent(message, context.selection?.kind === "panel");
+  }
+
   async function send(message: string, previous?: AgentMessage) {
     if (!message || message.length > 8000 || busy || submitting.current) return;
-    const intent = directorIntent(message, context.selection?.kind === "panel");
-    if (intent && onLocate && onTasks && !previous && !options.discussionOnly && !awaitingApproval) {
+    const intent = previous ? undefined : toolForMessage(message);
+    if (intent) {
       openTool(intent, message);
       return;
     }
     const projectQuestion = isProjectQuestion(message);
+    const model = models.find(item => item.id === analysisModelId);
+    if (!model && (models.length > 0 || snapshot.project.config.analysisModel)) return;
     submitting.current = true;
     setPreparing(true);
     try {
       if (beforeSend && !(await beforeSend())) return;
-      const model = models.find(item => item.id === analysisModelId);
       const productionOptions = previous
         ? storedProductionOptions(previous.metadata?.productionOptions) ?? {}
         : options;
@@ -484,6 +490,7 @@ export function AgentPanel({
       )}
 
       <DirectorComposer
+        opensTool={Boolean(toolForMessage(input))}
         locale={locale} context={context} snapshot={snapshot} models={models}
         analysisModelId={analysisModelId} onAnalysisModelChange={onAnalysisModelChange} onRefresh={onRefresh}
         busy={busy} awaitingApproval={awaitingApproval} composer={composer} input={input} setInput={setInput}

@@ -85,6 +85,9 @@ export type WorkspaceSnapshot = {
 };
 
 export type StudioModelOption = {
+  channelGroup?: import("@/lib/channel-groups/contract").ChannelGroupInfo;
+  priceHints?: import("@/lib/model-catalog/quote-hints").ModelQuoteHints;
+  priceCapability?: string;
   protocol?: string;
   supportsLastFrame?: boolean;
   minReferenceImages?: number;

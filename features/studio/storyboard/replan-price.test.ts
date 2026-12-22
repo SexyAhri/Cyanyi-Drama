@@ -21,3 +21,12 @@ it("uses the text catalog rate without substituting a legacy price or guessing a
   expect(textModelPrice(binding, [rate, input], "en")).toMatch(/unavailable/);
   expect(textModelPrice(binding, [rate, input, output], "zh-CN")).toBe("每百万 Token · 输入 ¥1.00 · 输出 ¥3.00");
 });
+it("looks up only the selected channel when the same catalog or upstream has different group prices", () => {
+  for (const catalogModelId of [undefined, "shared"]) {
+    const selected = { ...model, channelId: "b", catalogModelId };
+    const standard = { ...rate, specKey: "default", catalogModelId, channelIds: ["a"] };
+    const discounted = { ...standard, channelIds: ["b", "c"], unitPrice: "0" };
+    expect(textModelPrice(selected, [standard, discounted], "zh-CN")).toBe("¥0.00 / 次请求");
+    expect(textModelPrice(selected, [standard], "en")).toContain("unavailable");
+  }
+});

@@ -84,7 +84,7 @@ export function ShotGenerator(props: GenerationProps) {
       ? "first-last"
       : "reference",
   );
-  const model = models.find((item) => item.id === modelId) ?? models[0];
+  const model = models.find((item) => item.id === modelId);
   const videoOptions = useShotVideoOptions(kind === "video" ? model : undefined, props.videoDefaults);
   const next = nextStoryboardPanel(panel, panels);
   const canUseFirstLast = kind === "video" && canPairFrames(videoOptions?.duration ? { ...panel, durationSeconds: parseInt(videoOptions.duration, 10) } : panel, next, model);
@@ -299,7 +299,9 @@ function PromptEditor({
       ? "This shot is already in the queue."
       : "当前镜头正在生成。"
     : !model
-      ? onConfigure
+      ? models.length
+        ? en ? "Select a model to continue." : "原模型不可用，请重新选择。"
+        : onConfigure
         ? en
           ? "No model available"
           : "暂无可用模型"

@@ -50,6 +50,7 @@ import {
   type CanvasToolbarProps,
 } from "./canvas-toolbar";
 import { PanelEditorDialog } from "../storyboard/panel-editor-dialog";
+import { modelOptionHint } from "@/lib/model-catalog/quote-hints";
 import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { getStudioModelName } from "../components/model-select";
 import { peekStudioCache } from "../request-cache";
@@ -1962,6 +1963,7 @@ export function CanvasWorkspace({
                 <p className="my-2 text-xs text-muted-foreground">
                   {t("模型：", "Model: ")}
                   {item.model ? getStudioModelName(item.model) : t("未配置模型", "No model configured")}
+                  {item.model ? " · " + modelOptionHint(item.model, locale === "en", item.model.priceCapability) : ""}
                 </p>
                 {item.references.length > 0 && <p className="text-xs">
                   {t("画布关系与说明：", "Canvas connections and notes: ")}
@@ -2070,7 +2072,7 @@ export function CanvasWorkspace({
             {!lipModelId && <NativeSelectOption value="" disabled>{t("原模型不可用，请重选", "Model unavailable, choose again")}</NativeSelectOption>}
             {lipSyncModels.map((model) => (
               <NativeSelectOption key={model.id} value={model.id}>
-                {getStudioModelName(model)}{model.channelName.trim() ? ` · ${model.channelName.trim()}` : ""}
+                {getStudioModelName(model)} · {modelOptionHint(model, locale === "en", "lipsync")}
               </NativeSelectOption>
             ))}
           </NativeSelect>

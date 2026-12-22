@@ -1,5 +1,7 @@
 "use client";
+import { modelOptionHint } from "@/lib/model-catalog/quote-hints";
 import type { ProjectConfig } from "@/lib/projects/types";
+import { getStudioModelName } from "../components/model-select";
 import {
   NativeSelect,
   NativeSelectOption,
@@ -235,7 +237,7 @@ export function CanvasInspector({
                   </NativeSelectOption>
                   {models.map((model) => (
                     <NativeSelectOption key={model.id} value={model.id}>
-                      {model.name}
+                      {getStudioModelName(model)} · {modelOptionHint(model, locale === "en", model.priceCapability)}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>

@@ -3,14 +3,17 @@
 import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useState } from "react";
 import type { ModelPriceEntry } from "@/lib/billing/pricing-contract";
+import { modelRouteHint } from "@/lib/model-catalog/quote-hints";
+import { getStudioModelName } from "../components/model-select";
 import { loadStudioPricing } from "../api";
 import type { StudioModelOption, StudioLocale } from "../types";
 
 export function textModelPrice(model: StudioModelOption, prices: ModelPriceEntry[], locale: StudioLocale) {
   const en = locale === "en";
-  const rates = prices.filter(row => row.active && row.capability === "text" &&
+  const rates = prices.filter(row => row.active && row.capability === "text" && (row.specKey ?? "default") === "default" &&
+    (row.channelIds ? row.channelIds.includes(model.channelId) : (row.channelGroup?.id ?? null) === (model.channelGroup?.id ?? null)) &&
     (model.catalogModelId
-      ? row.catalogModelId === model.catalogModelId && row.specKey === "default"
+      ? row.catalogModelId === model.catalogModelId
       : !row.catalogModelId && row.provider === model.providerKey && row.model === model.modelId));
   const fixed = rates.find(row => row.unit === "request");
   if (fixed) return "¥" + formatAmount(fixed.unitPrice) + (en ? " per request" : " / 次请求");
@@ -35,10 +38,10 @@ export function ReplanPrice({ model, locale, review }: {
       if (!controller.signal.aborted) setPrices([]);
     });
     return () => controller.abort();
-  }, []);
+  }, [model.channelId, model.catalogModelId, model.modelId]);
   return (
     <span className="block space-y-1">
-      <span className="block font-medium text-foreground">{model.name} · {model.channelName}</span>
+      <span className="block font-medium text-foreground">{getStudioModelName(model)} · {modelRouteHint(model, en)}</span>
       <span className="block" aria-live="polite">
         {prices ? textModelPrice(model, prices, locale) : en ? "Loading price…" : "正在读取单价…"}
       </span>

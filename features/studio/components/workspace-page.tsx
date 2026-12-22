@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/sheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { useStudioLocale } from "../hooks/use-studio-locale";
+import { StudioLocaleContext, useStudioLocale } from "../hooks/use-studio-locale";
 import { projectModelKey, resolveProjectModel } from "@/lib/model-catalog/choices";
 import { useStudioModels } from "../hooks/use-studio-models";
 import { useStudioWideLayout } from "../hooks/use-studio-wide-layout";
@@ -597,6 +597,7 @@ function WorkspaceProject({
   );
 
   return (
+    <StudioLocaleContext.Provider value={locale}>
     <TooltipProvider>
       <div className="studio-shell flex h-dvh min-h-0 flex-col overflow-clip bg-background">
         <WorkspaceNavigationContext.Provider value={navigation}>
@@ -1029,5 +1030,6 @@ function WorkspaceProject({
         </Sheet>
       </div>
     </TooltipProvider>
+    </StudioLocaleContext.Provider>
   );
 }

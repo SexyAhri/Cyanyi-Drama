@@ -27,7 +27,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { useProjects } from "../hooks/use-projects";
-import { useStudioLocale } from "../hooks/use-studio-locale";
+import { StudioLocaleContext, useStudioLocale } from "../hooks/use-studio-locale";
 import { getStudioCopy } from "../i18n";
 import { CreateProjectDialog } from "./create-project-dialog";
 import { ProjectItem } from "./project-item";
@@ -55,6 +55,7 @@ export function ProjectsPage({
   const projects = data?.projects ?? [];
 
   return (
+    <StudioLocaleContext.Provider value={locale}>
     <TooltipProvider>
       <div className="flex h-dvh min-h-0 flex-col">
         <StudioAppHeader
@@ -212,6 +213,7 @@ export function ProjectsPage({
         </main>
       </div>
     </TooltipProvider>
+    </StudioLocaleContext.Provider>
   );
 }
 

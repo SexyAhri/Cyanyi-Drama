@@ -227,7 +227,7 @@ export async function updateStudioProjectConfig(
 
 export function loadStudioPricing(signal: AbortSignal) {
   return requestUncached<{ prices: import("@/lib/billing/pricing-contract").ModelPriceEntry[] }>(
-    "/api/billing/prices", { signal, cache: "no-store" },
+    "/api/billing/prices?purpose=use", { signal, cache: "no-store" },
   );
 }
 
@@ -238,7 +238,9 @@ export async function loadStudioModels(signal?: AbortSignal, force = false) {
       name: string;
       protocol?: string;
       providerKey?: string;
+      group?: StudioModelOption["channelGroup"];
       models: Array<{
+        priceHints?: StudioModelOption["priceHints"];
         catalogModelId?: string | null;
         catalogModel?: { name: string; key: string; enabled: boolean } | null;
         id: string;
@@ -269,6 +271,8 @@ export async function loadStudioModels(signal?: AbortSignal, force = false) {
         channelId: channel.id,
         providerKey: channel.providerKey,
         channelName: channel.name,
+        channelGroup: channel.group,
+        priceHints: model.priceHints,
         modelId: id,
         catalogModelId: model.catalogModelId,
         catalogModel: model.catalogModel,
