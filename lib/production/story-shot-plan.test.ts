@@ -81,6 +81,23 @@ describe("shot planning by selected video channel", () => {
     expect(elapsed).toBe(62);
   });
 
+  it("adds shot-specific project props to the numbered reference slots", () => {
+    const story = makePackage();
+    const [scene] = story.firstEpisode.scenes;
+    story.firstEpisode.scenes = [scene];
+    story.props = ["刀", "面", "信纸与信封"].map(name => ({ ...story.props[0], name }));
+    scene.props = ["信纸与信封", "面"];
+    scene.durationSeconds = 6;
+    scene.dialogue = [];
+    scene.productionDesign!.motionBeats = [
+      { startSecond: 0, endSecond: 6, action: "蒙面的阿青把刀收回，拿起信封。", camera: "面部特写" },
+    ];
+    const [[shot]] = planStoryShots(story, range);
+    expect(shot.props).toEqual(["信纸与信封", "刀"]);
+    expect(shot.slots.map(({ name, number }) => [number, name]))
+      .toEqual([[1, "阿青"], [2, "信纸与信封"], [3, "刀"], [4, "修理铺"]]);
+  });
+
   it("does not attach a prop or indoor reference carried over from a different set", () => {
     const story = makePackage();
     const scene = story.firstEpisode.scenes[0];

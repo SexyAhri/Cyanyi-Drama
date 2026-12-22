@@ -5,6 +5,8 @@ import { screenplayConversionSchema } from "@/lib/prompts/schemas";
 import { initialVideoPrompt, videoPromptHeading } from "@/lib/production/initial-video-prompt";
 import { projectShotRange } from "@/lib/production/project-shot-range";
 import { separateDirection } from "@/lib/production/story-direction";
+import { resolveShotProps } from "@/lib/production/shot-asset-links";
+import { buildSceneReferenceSlots } from "@/lib/production/story-scene-references";
 import { groupShotUnits, speechSeconds, splitTurn, timeMotionBeats, type ShotRange } from "@/lib/production/story-shot-plan";
 import {
   listProductionClips,
@@ -493,13 +495,10 @@ export function buildSceneStoryboardPanels(
         .map((item) => item.text.trim())
         .filter(Boolean)
         .join("\n");
-      const sceneText = [sourceScene?.sourceText, action]
-        .filter(Boolean)
-        .join("\n");
-      const props = unique([
-        ...clip.props,
-        ...context.propNames.filter((name) => sceneText.includes(name)),
-      ]);
+      const visibleProps = (text: string) => resolveShotProps({
+        names: context.propNames, sceneProps: clip.props,
+        text: text.replaceAll(scene.heading.location, " "),
+      });
       const characters = unique([
         ...scene.characters,
         ...scene.content.flatMap((item) =>
@@ -514,7 +513,7 @@ export function buildSceneStoryboardPanels(
         seconds: sourceScene?.durationSeconds ?? 8,
         camera,
         characters,
-        props,
+        props: visibleProps(action),
         locale: context.locale,
         range: context.shotRange ?? defaultShotRange,
       });
@@ -526,7 +525,7 @@ export function buildSceneStoryboardPanels(
         characters,
         locale: context.locale,
         location: scene.heading.location,
-        props,
+        props: visibleProps(groups[0].units[0].action),
       });
 
       return groups.map(({ units, duration: durationSeconds }, beatIndex) => {
@@ -539,6 +538,7 @@ export function buildSceneStoryboardPanels(
         const motionBeats = timeMotionBeats(units, durationSeconds);
         const beatAction = units.map(unit => unit.action).join(context.locale === "en" ? " " : "");
         const beatCamera = unique(units.map(unit => unit.camera)).join(context.locale === "en" ? ". " : "。");
+        const props = visibleProps(units.flatMap(unit => [unit.action, unit.camera]).join("\n"));
         const endState = buildEndState(units.at(-1)!.action, context.locale);
         const assignedVfx = cuesForBeat(vfxCues, beatIndex, groups.length);
         const assignedSfx = cuesForBeat(sfxCues, beatIndex, groups.length);
@@ -581,6 +581,7 @@ export function buildSceneStoryboardPanels(
           motionBeats,
           worldContext: {
             dialogueLedger,
+            imageReferenceSlots: buildSceneReferenceSlots({ characters, props, location: scene.heading.location }),
             productionSpec: context.productionSpec,
             visualRules: context.visualRules,
             shotIntent: {
@@ -787,7 +788,7 @@ function anchorImplicitSubjects(
       activeCharacter = explicitCharacter;
       return unit;
     }
-    if (!activeCharacter || props.some((name) => unit.includes(name)))
+    if (!activeCharacter || resolveShotProps({ names: props, sceneProps: props, text: unit }).length)
       return unit;
     if (locale === "en")
       return /^(?:he|she|they)\b/iu.test(unit)
@@ -868,7 +869,7 @@ function initialPropInteraction(input: {
   props: string[];
 }) {
   const action = input.action.trim();
-  const interactingProps = input.props.filter((prop) => action.includes(prop));
+  const interactingProps = input.props;
   const usesHands =
     /(?:握|抓|拿|拾|捡|举|抬|推|拉|按|触|扶|扛|抱|持|hold|grip|grab|pick|lift|raise|push|pull|press|touch|carry)/iu.test(
       action,

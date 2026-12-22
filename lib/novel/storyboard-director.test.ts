@@ -55,6 +55,21 @@ function shot(duration = 12) {
 beforeEach(() => vi.clearAllMocks());
 
 describe("director production contract regressions", () => {
+  it("keeps explicit shot props and fills references from the action without matching fragments", () => {
+    const subject = { ...scene, props: ["面", "木盒", "信纸与信封"] };
+    const input = shot();
+    input.asset_names.push("木盒");
+    input.productionDesign.motionBeats[0].action = "蒙面的甲拿出信封。";
+    const shots = materializeDirectorShots([input]);
+    const suggest = vi.fn();
+    expect(validateDirectorShots(subject, shots, suggest)).toEqual([]);
+    expect(suggest).not.toHaveBeenCalled();
+    const [panel] = directorScenePanels(subject, shots, "zh");
+    expect(panel.props).toEqual(["木盒", "信纸与信封"]);
+    expect(panel.worldContext.explicitShotProps).toEqual(["木盒"]);
+    expect(panel.worldContext.imageReferenceSlots.map(slot => slot.name)).toEqual(["甲", "木盒", "信纸与信封", "庭院"]);
+  });
+
   it("checks stored beats by value even when the database reorders JSON keys", () => {
     const [saved] = materializeDirectorShots([shot()]);
     const design = saved.productionDesign!;

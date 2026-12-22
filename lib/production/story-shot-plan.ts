@@ -3,6 +3,8 @@ import type { StoryPackage } from "./story-package-contract";
 import type { PanelProductionDesign } from "./panel-production-design";
 import { actionPhrases, separateDirection, visibleCues, type ShotCue } from "./story-direction";
 import { canonicalSceneDialogue } from "./story-quality-contract";
+import { resolveShotProps } from "./shot-asset-links";
+import { buildSceneReferenceSlots } from "./story-scene-references";
 
 type Scene = StoryPackage["firstEpisode"]["scenes"][number];
 type Beat = PanelProductionDesign["motionBeats"][number];
@@ -293,7 +295,7 @@ export function timeMotionBeats(units: ShotUnit[], duration: number) {
   });
 }
 
-function localDesign(scene: Scene, segment: Segment, first: boolean, last: boolean, style: string) {
+function localDesign(scene: Scene, segment: Segment, first: boolean, last: boolean, style: string, propNames: string[]) {
   const { units, duration } = segment;
   const design = scene.productionDesign;
   const from = units[0].startSecond, to = units.at(-1)!.endSecond;
@@ -337,14 +339,16 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
   const characters = scene.characters.filter(name => scene.characters.length === 1 || lines.some(t => t.speaker === name) ||
     motionBeats.some(b => b.action.includes(name) || b.camera.includes(name)) ||
     promptBeats.some(b => b.action.includes(name)) || body.includes(name));
-  // Legacy scenes without individual cues use their sole prop throughout.
-  // In directed scenes carry a prop across shots only when it is actually on set.
-  const props = scene.props.filter(name =>
-    (scene.props.length === 1 && ((!design && !scene.shotCues) || scene.action.includes(name) ||
-      scene.continuity?.startState.props.includes(name) || scene.shotCues?.opening.includes(name))) ||
-    motionBeats.some(b => b.action.includes(name) || b.camera.includes(name)) || body.includes(name) || start?.props.includes(name));
-  const slots = scene.imageReferenceSlots.filter(slot => slot.kind === "location" ? slot.name === scene.location :
-    (slot.kind === "character" ? characters : props).includes(slot.name)).map((slot, i) => ({ ...slot, number: i + 1 }));
+  const props = resolveShotProps({
+    names: propNames, sceneProps: scene.props,
+    // Legacy scenes without individual cues use their sole prop throughout.
+    explicit: scene.props.length === 1 && !design && !scene.shotCues ? scene.props : [],
+    text: [body, start?.hands, start?.props, ...promptBeats.flatMap(b => [b.action, b.camera])]
+      .join("\n").replaceAll(scene.location, " "),
+  });
+  const slots = buildSceneReferenceSlots({ characters, props, location: scene.location })
+    .filter(slot => slot.kind === "prop" || scene.imageReferenceSlots.some(s => s.kind === slot.kind && s.name === slot.name))
+    .map((slot, i) => ({ ...slot, number: i + 1 }));
   return {
     duration, lines, motionBeats, characters, props, slots, sfx, vfx,
     camera: framing,
@@ -362,8 +366,9 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
 export function planStoryShots(story: StoryPackage, limits: ShotRange) {
   const range = shotRange(limits);
   const { scenes } = story.firstEpisode;
+  const propNames = story.props.map(prop => prop.name);
   const plans = scenes.map(scene => sceneUnits(scene, range.maxDurationSeconds));
   const groups = planSegments(plans, range);
   return groups.map((segments, i) => segments.map((segment, j) =>
-    localDesign(scenes[i], segment, j === 0, j === segments.length - 1, story.format.artStyle)));
+    localDesign(scenes[i], segment, j === 0, j === segments.length - 1, story.format.artStyle, propNames)));
 }

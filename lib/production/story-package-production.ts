@@ -1,3 +1,4 @@
+import { bindRegistry, projectRegistry, registrySelect } from "./visual-bindings";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
@@ -75,7 +76,7 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
 }) {
   const episode = await tx.episode.findFirst({
     where: { id: input.episodeId, projectId: input.projectId, project: { userId: input.userId } },
-    include: { clips: true, storyboard: true, voiceLines: true, project: { select: { config: { select: { videoModel: true } } } } },
+    include: { clips: true, storyboard: true, voiceLines: true, project: { select: { ...registrySelect, config: { select: { videoModel: true } } } } },
   });
   const activeSource = episode?.activeSourceId ? await tx.episodeSourceVersion.findUnique({ where: { id: episode.activeSourceId } }) : null;
   const content = input.story.firstEpisode.scenes.map(renderPackageScene).join("\n\n");
@@ -94,6 +95,7 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
     episodeId: episode.id, status: "director_review_required" } });
   const limits = await projectShotRange(tx, input.userId, episode.project.config?.videoModel);
   const drafts = buildShotDrafts(input.story, input.deliverableId, limits);
+  const registry = projectRegistry(episode.project);
   let lineIndex = 0;
   for (const [clipIndex, scene] of input.story.firstEpisode.scenes.entries()) {
     const clipId = randomUUID();
@@ -114,7 +116,11 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
       propsJson: JSON.stringify(scene.props), status: "screenplay_ready", shotCount: drafts[clipIndex].length } });
     for (const { panel, dialogueLines } of drafts[clipIndex]) {
       const panelId = randomUUID();
-      await tx.storyboardPanel.create({ data: { ...panel, id: panelId, storyboardId, clipId,
+      const links = bindRegistry({
+        characters: JSON.parse(panel.charactersJson), props: JSON.parse(panel.propsJson), locationName: panel.locationName,
+      }, registry);
+      const worldContextJson = JSON.stringify({ ...JSON.parse(panel.worldContextJson), assetBindings: { links } });
+      await tx.storyboardPanel.create({ data: { ...panel, worldContextJson, id: panelId, storyboardId, clipId,
         sourceEvidenceJson: JSON.stringify([sourceText]) } });
       for (const line of dialogueLines) {
         await tx.voiceLine.create({ data: { id: line.id, episodeId: episode.id, lineIndex: lineIndex++,

@@ -4,6 +4,8 @@ import { screenplayConversionSchema } from "@/lib/prompts/schemas";
 import { initialVideoPrompt, restoreActionSubject } from "@/lib/production/initial-video-prompt";
 import { visualVideoPrompt } from "@/lib/media/director-prompt-locks";
 import { speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
+import { resolveShotProps } from "@/lib/production/shot-asset-links";
+import { buildSceneReferenceSlots } from "@/lib/production/story-scene-references";
 import { dedupeFraming, separateDirection } from "@/lib/production/story-direction";
 import { MAX_STORYBOARD_SHOT_SECONDS } from "./storyboard-dialogue-timing";
 import { PanelProductionDesignSchema, validatePanelProductionDesign } from "@/lib/production/panel-production-design";
@@ -35,9 +37,7 @@ export function buildDirectorScenes(
         actionDesign:
           item.type === "action" ? (item.actionDesign ?? null) : null,
       }));
-      const text = [scene.description, ...units.map((unit) => unit.text)].join(
-        "\n",
-      );
+      const action = units.filter(unit => unit.type === "action").map(unit => unit.text).join("\n");
       return {
         id,
         clipId: clip.id,
@@ -53,12 +53,10 @@ export function buildDirectorScenes(
             ),
           ]),
         ],
-        props: [
-          ...new Set([
-            ...clip.props,
-            ...propNames.filter((name) => text.includes(name)),
-          ]),
-        ],
+        props: resolveShotProps({
+          names: propNames, sceneProps: clip.props, explicit: clip.props,
+          text: action.replaceAll(scene.heading.location, " "),
+        }),
         units,
       };
     });
@@ -195,6 +193,22 @@ export function directorSpeechTiming(scene: DirectorScene, range = defaultShotRa
   }));
 }
 
+function explicitDirectorProps(scene: DirectorScene, shot: DirectorShot) {
+  return scene.props.filter(name => shot.asset_names.includes(name) &&
+    !scene.characters.includes(name) && scene.heading.location !== name);
+}
+
+function directorShotProps(scene: DirectorScene, shot: DirectorShot) {
+  const pose = shot.productionDesign?.startState;
+  return resolveShotProps({
+    names: scene.props, sceneProps: scene.props, explicit: explicitDirectorProps(scene, shot),
+    text: [
+      shot.action_description, shot.camera_move, shot.start_state, pose?.hands, pose?.props, shot.end_state,
+      ...shot.motion_beats.flatMap(beat => [beat.action, beat.camera]),
+    ].join("\n").replaceAll(scene.heading.location, " "),
+  });
+}
+
 export function validateDirectorShots(
   scene: DirectorScene,
   shots: DirectorShot[],
@@ -251,20 +265,13 @@ export function validateDirectorShots(
       shot.characters.some((name) => !scene.characters.includes(name))
     )
       errors.push(`${label}: unknown asset or character`);
-    const shotVisualText = [
-      shot.scene_description,
-      shot.action_description,
-      shot.start_state,
-      shot.end_state,
-      ...shot.motion_beats.map((beat) => beat.action),
-      shot.image_prompt,
-      shot.video_prompt,
-    ].join("\n");
-    for (const prop of scene.props) {
-      if (
-        shotVisualText.includes(prop) &&
-        !shot.asset_names.includes(prop)
-      )
+    const linked = directorShotProps(scene, shot);
+    const promptProps = resolveShotProps({
+      names: scene.props, sceneProps: scene.props,
+      text: [shot.image_prompt, visualVideoPrompt(shot.video_prompt)].join("\n").replaceAll(scene.heading.location, " "),
+    });
+    for (const prop of promptProps) {
+      if (!linked.includes(prop))
         suggest?.(index,
           locale === "zh" ? `画面提到「${prop}」，未列为道具` : `“${prop}” is mentioned but missing from props.`,
           locale === "zh" ? "如需保持外观，请补选道具参考图" : "Select a prop reference to keep its appearance consistent.");
@@ -383,6 +390,8 @@ export function directorScenePanels(
       action: beat.action,
       camera: beat.camera,
     }));
+    const props = directorShotProps(scene, shot);
+    const explicitShotProps = explicitDirectorProps(scene, shot);
     return {
       previewId: `${scene.id}:shot:${localIndex}`,
       sceneId: scene.id,
@@ -396,7 +405,7 @@ export function directorScenePanels(
       description: shot.action_description,
       locationName: scene.heading.location,
       characters: shot.characters,
-      props: scene.props.filter((name) => shot.asset_names.includes(name)),
+      props,
       imagePrompt: shot.image_prompt.trim(),
       videoPrompt: initialVideoPrompt({
         locale,
@@ -436,7 +445,12 @@ export function directorScenePanels(
       }),
       phase: "scene",
       status: "ready",
-      worldContext: { ...shot.productionDesign?.worldContext, dialogueLedger },
+      worldContext: {
+        ...shot.productionDesign?.worldContext,
+        dialogueLedger,
+        ...(explicitShotProps.length ? { explicitShotProps } : {}),
+        imageReferenceSlots: buildSceneReferenceSlots({ characters: shot.characters, props, location: scene.heading.location }),
+      },
       linkedToNextPanel: localIndex < shots.length - 1,
       vfxCues: shot.productionDesign?.vfxCues ?? scene.units.flatMap((unit) =>
         (unit.actionDesign?.vfxPlan ?? [])

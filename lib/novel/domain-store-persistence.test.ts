@@ -44,7 +44,10 @@ import { saveStoryboard } from "./domain-store";
 beforeEach(() => {
   vi.clearAllMocks();
   episodeCount.mockResolvedValue(1);
-  storyboardUpsert.mockResolvedValue({ id: "storyboard-1" });
+  storyboardUpsert.mockResolvedValue({
+    id: "storyboard-1",
+    project: { characters: [{ id: "character-1", name: "韩宇" }], locations: [], props: [] },
+  });
   storyClipCount.mockResolvedValue(1);
   storyboardPanelFindMany.mockResolvedValue([
     {
@@ -185,6 +188,52 @@ describe("storyboard persistence", () => {
         }),
       }),
     );
+  });
+
+  it.each(["在下一帧前停步", null, undefined, "人工确认的首尾帧提示词"])(
+    "invalidates video and lip sync only when the paired prompt changes (%s)",
+    async firstLastFramePrompt => {
+      const imagePrompt = "  人工确认的旧图片提示词\r\n";
+      await saveStoryboard("user-1", "project-1", "episode-1", {
+        status: "ready",
+        panels: [{
+          clipId: "clip-1", clipPanelIndex: 0, panelIndex: 0, imagePrompt,
+          videoPrompt: "人工确认的旧视频提示词", firstLastFramePrompt,
+          speakingCharacter: "韩宇", lipSyncText: "旧台词",
+        }],
+      });
+      const update = storyboardPanelUpsert.mock.calls[0][0].update;
+      expect(update.imagePrompt).toBe(imagePrompt);
+      expect(update).not.toHaveProperty("imageAssetId");
+      expect(update.videoPromptDesignJson).toContain("旧视频设计重点");
+      if (firstLastFramePrompt === undefined || firstLastFramePrompt === "人工确认的首尾帧提示词") {
+        expect(update.firstLastFramePrompt).toBe("人工确认的首尾帧提示词");
+        expect(update.firstLastFramePromptDesignJson).toContain("旧首尾帧设计重点");
+        expect(update).not.toHaveProperty("videoAssetId");
+        expect(update).not.toHaveProperty("lipSyncAssetId");
+        expect(storyboardVideoSegmentDeleteMany).not.toHaveBeenCalled();
+      } else {
+        expect(update).toMatchObject({
+          firstLastFramePrompt, firstLastFramePromptDesignJson: null, videoAssetId: null, lipSyncAssetId: null,
+        });
+        expect(storyboardVideoSegmentDeleteMany).toHaveBeenCalledWith({ where: { panelId: "panel-stable" } });
+      }
+    },
+  );
+
+  it("uses the server registry and marks an edited prompt without publishing private registry data", async () => {
+    const result = await saveStoryboard("user-1", "project-1", "episode-1", {
+      panels: [{
+        id: "panel-stable", panelIndex: 0, imagePrompt: "手部特写", characters: ["韩宇"],
+        worldContext: { weather: "雨", assetBindings: { links: [{ id: "foreign", kind: "character", name: "韩宇", cue: "客户端伪造" }] } },
+      }],
+    });
+    const update = storyboardPanelUpsert.mock.calls[0][0].update;
+    expect(JSON.parse(update.worldContextJson)).toEqual({
+      weather: "雨",
+      assetBindings: { links: [{ id: "character-1", kind: "character", name: "韩宇" }], manual: true },
+    });
+    expect(result).not.toHaveProperty("project");
   });
 
   it("invalidates old lip sync media when the visible speaker changes", async () => {

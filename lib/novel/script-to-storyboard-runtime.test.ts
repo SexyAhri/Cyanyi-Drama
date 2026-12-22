@@ -156,6 +156,29 @@ describe("scene storyboard runtime", () => {
       .toEqual([undefined, undefined]);
   });
 
+  it("binds props to each visible action during a local replan, excluding speech", () => {
+    const local = { ...clip, props: ["信纸与信封", "面"], screenplay: JSON.stringify({ ...screenplay,
+      scenes: [{ ...screenplay.scenes[0], content: [
+        { type: "action", text: "蒙面的韩宇把刀收回。" },
+        { type: "action", text: "韩宇拿起信纸。" },
+        { type: "dialogue", character: "韩宇", lines: "铁石呢？" },
+      ] }],
+    }) };
+    const propNames = ["铁石", "信纸与信封", "刀", "面"];
+    const [scene] = buildDirectorScenes([local], propNames);
+    expect(scene.props).toEqual(["信纸与信封", "面", "刀"]);
+    const panels = buildSceneStoryboardPanels([local], {
+      artStyle: "水墨", productionSpec: "", visualRules: "", propNames, locale: "zh",
+      shotRange: { minDurationSeconds: 1, maxDurationSeconds: 5 },
+    });
+    expect(panels.map(panel => panel.props)).toEqual([["刀"], ["信纸与信封"]]);
+    expect(panels[0].startState.props).not.toContain("信纸");
+    for (const panel of panels) {
+      expect(panel.worldContext.imageReferenceSlots.filter(slot => slot.kind === "prop").map(slot => slot.name))
+        .toEqual(panel.props);
+    }
+  });
+
   it("keeps standalone camera directions off the clock on a local replan", () => {
     const local = { ...clip, screenplay: JSON.stringify({ ...screenplay,
       scenes: [{ ...screenplay.scenes[0], content: [

@@ -1,3 +1,4 @@
+import { readBindings } from "@/lib/production/visual-bindings";
 import type { ProjectAssetCatalog, ProjectMediaAsset } from "../types";
 import { characterReference } from "@/lib/assets/character-reference";
 import type { MediaTask } from "@/lib/media/task-contract";
@@ -189,8 +190,9 @@ export function assetImageState(entity: StudioAssetEntity) {
 
 export function referencedAssets(
   entities: StudioAssetEntity[],
-  usage: { characters: string[]; props: string[]; locations?: string[]; locationName?: string | null },
+  usage: { characters: string[]; props: string[]; locations?: string[]; locationName?: string | null; worldContext?: Record<string, unknown> },
 ) {
+  const links = readBindings(usage.worldContext ?? {}).links;
   const people = entities.filter(entity => entity.kind === "character");
   const names = {
     character: usage.characters,
@@ -198,8 +200,9 @@ export function referencedAssets(
     prop: usage.props,
   };
   return domainKinds.flatMap(kind => [...new Set(names[kind].map(name => name.trim()).filter(Boolean))].map(name => {
-    const entity = kind === "character"
-      ? characterReference(people, name)
+    const binding = links.find(link => link.kind === kind && link.name === name);
+    const entity = binding ? entities.find(item => item.kind === kind && item.id === binding.id)
+      : kind === "character" ? characterReference(people, name)
       : entities.find(item => item.kind === kind && item.name.trim() === name);
     return { name, kind, entity };
   }));

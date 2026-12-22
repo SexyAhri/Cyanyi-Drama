@@ -10,6 +10,7 @@ import { prisma } from "@/lib/server/prisma";
 import { archiveStoryboard } from "./storyboard-history";
 import { markAssetDependentPanelsStale, type ChangedProjectAsset } from "@/lib/media/asset-dependencies";
 import { spatialAuditSchema } from "@/lib/media/visual-review-contract";
+import { preserveShotBindings, projectRegistry, registrySelect } from "@/lib/production/visual-bindings";
 import type {
   CharacterAppearanceRecord,
   LocationImageRecord,
@@ -240,12 +241,15 @@ export async function saveStoryboard(
       })) !== clipIds.length
     )
       throw new Error("STORYBOARD_PANEL_CLIP_NOT_FOUND");
+    const select = { id: true, project: { select: registrySelect } } as const;
     const storyboard = input.expectedVersion === null ? await tx.storyboard.create({
+      select,
       data: {
         id: randomUUID(), projectId, episodeId,
         status: input.status ?? "draft", sourceHash: input.sourceHash ?? null,
       },
     }) : await tx.storyboard.upsert({
+      select,
       where: { episodeId },
       create: {
         id: randomUUID(),
@@ -260,6 +264,7 @@ export async function saveStoryboard(
         version: { increment: 1 },
       },
     });
+    const registry = projectRegistry(storyboard.project);
     const existingPanels = await tx.storyboardPanel.findMany({
       where: { storyboardId: storyboard.id },
       select: {
@@ -272,6 +277,9 @@ export async function saveStoryboard(
         firstLastFramePrompt: true,
         durationSeconds: true,
         imageAssetId: true,
+        videoAssetId: true,
+        worldContextJson: true,
+        propsJson: true,
         speakingCharacter: true,
         lipSyncText: true,
         imagePromptDesignJson: true,
@@ -310,20 +318,25 @@ export async function saveStoryboard(
       const id = existingPanel?.id ?? randomUUID();
       const imagePrompt =
         input.preserveImagePrompts && existingPanel?.imagePrompt?.trim()
-          ? existingPanel.imagePrompt.trim()
-          : panel.imagePrompt?.trim() || null;
+          ? existingPanel.imagePrompt
+          : editablePrompt(panel.imagePrompt);
       const videoPrompt =
         input.preserveImagePrompts &&
         existingPanel?.videoPromptDesignJson &&
         existingPanel.videoPrompt?.trim()
           ? existingPanel.videoPrompt
-          : editableVideoPrompt(panel.videoPrompt);
+          : editablePrompt(panel.videoPrompt);
+      const firstLastFramePrompt =
+        panel.firstLastFramePrompt === undefined
+          ? (existingPanel?.firstLastFramePrompt ?? null)
+          : editablePrompt(panel.firstLastFramePrompt);
       const imageInputsChanged = Boolean(
         existingPanel && !sameText(imagePrompt, existingPanel.imagePrompt),
       );
       const videoInputsChanged = Boolean(
         existingPanel &&
           (!sameText(videoPrompt, existingPanel.videoPrompt) ||
+            !sameText(firstLastFramePrompt, existingPanel.firstLastFramePrompt) ||
             finiteNumber(panel.durationSeconds) !==
               existingPanel.durationSeconds),
       );
@@ -366,11 +379,7 @@ export async function saveStoryboard(
         firstLastFramePromptDesignJson: promptDesignJson(
           panel.firstLastFramePromptDesign,
           existingPanel?.firstLastFramePromptDesignJson,
-          panel.firstLastFramePrompt === undefined ||
-            sameText(
-              panel.firstLastFramePrompt,
-              existingPanel?.firstLastFramePrompt,
-            ),
+          sameText(firstLastFramePrompt, existingPanel?.firstLastFramePrompt),
         ),
         phase: panel.phase?.trim() || "phase1",
         status: panel.status?.trim() || "draft",
@@ -385,15 +394,14 @@ export async function saveStoryboard(
         endStateJson: stringifyObject(panel.endState),
         motionBeatsJson: stringifyObjectArray(panel.motionBeats),
         productionBeatIdsJson: stringifyArray(panel.productionBeatIds),
-        worldContextJson: stringifyObject(panel.worldContext),
+        worldContextJson: stringifyObject(
+          preserveShotBindings(panel, existingPanel, imageInputsChanged || videoInputsChanged, registry, !input.archivePrevious),
+        ),
         vfxCuesJson: stringifyObjectArray(panel.vfxCues),
         sfxCuesJson: stringifyObjectArray(panel.sfxCues),
         actingNotesJson: stringifyObject(panel.actingNotes),
         photographyRules: panel.photographyRules?.trim() || null,
-        firstLastFramePrompt:
-          panel.firstLastFramePrompt === undefined
-            ? (existingPanel?.firstLastFramePrompt ?? null)
-            : editableVideoPrompt(panel.firstLastFramePrompt),
+        firstLastFramePrompt,
         linkedToNextPanel: panel.linkedToNextPanel ?? false,
         sourceEvidenceJson: stringifyArray(panel.sourceEvidence),
         ...(imageInputsChanged ? { imageAssetId: null } : {}),
@@ -485,6 +493,13 @@ function parseObjectArray(value: string | null) {
   }
 }
 
+function visibleProfile(value: string | null) {
+  // Revision history is served only by the per-asset review endpoint.
+  const current = parseObject(value);
+  delete current.history;
+  return current;
+}
+
 function toCharacter(
   row: Prisma.NovelCharacterGetPayload<{ include: typeof characterInclude }>,
 ): NovelCharacterRecord {
@@ -494,7 +509,7 @@ function toCharacter(
     name: row.name,
     aliases: parseArray(row.aliases),
     profile: parseObject(row.profileJson),
-    visualProfile: parseObject(row.visualProfileJson),
+    visualProfile: visibleProfile(row.visualProfileJson),
     introduction: row.introduction,
     confirmed: row.confirmed,
     appearances: row.appearances.map(toAppearance),
@@ -525,7 +540,7 @@ function toLocation(
     projectId: row.projectId,
     name: row.name,
     summary: row.summary,
-    visualProfile: parseObject(row.visualProfileJson),
+    visualProfile: visibleProfile(row.visualProfileJson),
     selectedImageId: row.selectedImageId,
     images: row.images.map(toLocationImage),
     createdAt: row.createdAt.toISOString(),
@@ -647,7 +662,7 @@ function promptDesignJson(
 }
 
 // A local AI edit must not change whitespace outside the selected text.
-function editableVideoPrompt(value: string | null | undefined) {
+function editablePrompt(value: string | null | undefined) {
   return value?.trim() ? value : null;
 }
 
