@@ -1,4 +1,5 @@
 import type { ProjectRecord } from "@/lib/projects/types";
+import { workspacePath } from "@/lib/projects/workspace-url";
 import { STUDIO_STAGE_IDS } from "./stage-state";
 import type { StudioStageId } from "./types";
 
@@ -21,17 +22,43 @@ function position(query: string) {
   if (input.get("view") === "canvas") params.set("view", "canvas");
   if (params.has("panel") && (stage === "assets" || stage === "audio") && input.get("fromShot") === "1")
     params.set("fromShot", "1");
-  return { episode, stage, params };
+  return params;
 }
 
 export function rememberPosition(userId: string, projectId: string, query: string) {
   const entry = position(query);
   if (!entry) return;
   try {
-    window.localStorage.setItem(storageKey(userId, projectId), entry.params.toString());
+    window.localStorage.setItem(storageKey(userId, projectId), entry.toString());
   } catch {
     // Storage is optional. Direct project links still work.
   }
+}
+
+export function readPosition(userId: string, projectId: string): URLSearchParams {
+  try {
+    return position(window.localStorage.getItem(storageKey(userId, projectId)) ?? "") ?? new URLSearchParams();
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
+type EpisodeSummary = { id: string; shots?: number };
+
+function matchPosition<T extends EpisodeSummary>(params: URLSearchParams, episodes: readonly T[]) {
+  const id = params.get("episode");
+  const episode = episodes.find(item => item.id === id);
+  if (!episode) return;
+  if (episode.shots === 0) {
+    params = new URLSearchParams(params);
+    params.delete("panel");
+    params.delete("fromShot");
+  }
+  return { episode, params };
+}
+
+export function validatedPosition(params: URLSearchParams, episodes: readonly EpisodeSummary[]): URLSearchParams {
+  return matchPosition(params, episodes)?.params ?? new URLSearchParams();
 }
 
 export function forgetPosition(userId: string, projectId: string) {
@@ -39,20 +66,12 @@ export function forgetPosition(userId: string, projectId: string) {
 }
 
 export function projectDestination(userId: string, project: Pick<ProjectRecord, "id" | "episodeSummaries">) {
-  const root = "/projects/" + encodeURIComponent(project.id);
-  try {
-    const entry = position(window.localStorage.getItem(storageKey(userId, project.id)) ?? "");
-    const episode = project.episodeSummaries?.find(item => item.id === entry?.episode);
-    if (entry && episode) {
-      if (!episode.shots) {
-        entry.params.delete("panel");
-        entry.params.delete("fromShot");
-      }
-      return {
-        href: root + "?" + entry.params, episodeNumber: episode.episodeNumber, stage: entry.stage,
-        canvas: entry.params.has("view"), image: entry.params.has("media"),
-      };
-    }
-  } catch { /* Storage disabled. */ }
-  return { href: root };
+  const href = workspacePath(project.id);
+  const match = matchPosition(readPosition(userId, project.id), project.episodeSummaries ?? []);
+  if (!match) return { href };
+  const { episode, params } = match;
+  return {
+    href, episodeNumber: episode.episodeNumber, stage: params.get("stage") as StudioStageId,
+    canvas: params.has("view"), image: params.has("media"),
+  };
 }

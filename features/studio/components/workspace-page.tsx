@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderX, LoaderCircle, RotateCcw } from "lucide-react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -29,6 +28,7 @@ import { useStudioLocale } from "../hooks/use-studio-locale";
 import { useStudioModels } from "../hooks/use-studio-models";
 import { useStudioWideLayout } from "../hooks/use-studio-wide-layout";
 import { useWorkspace } from "../hooks/use-workspace";
+import { useWorkspaceNavigation, WorkspaceNavigationContext } from "../hooks/use-workspace-navigation";
 import { getStudioCopy } from "../i18n";
 import { AssetsWorkspace } from "../assets/assets-workspace";
 import { AudioWorkspace } from "../audio/audio-workspace";
@@ -81,9 +81,6 @@ function WorkspaceProject({
   const { locale, toggleLocale } = useStudioLocale();
   const wideLayout = useStudioWideLayout();
   const copy = getStudioCopy(locale);
-  const pathname = usePathname();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   const [episodesOpen, setEpisodesOpen] = useState(false);
   const [activityTab, setActivityTab] = useState<InspectorTab | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -141,6 +138,8 @@ function WorkspaceProject({
   } = useStudioModels();
   const { createEpisode, error, isLoading, isRefreshing, refresh, snapshot } =
     useWorkspace(projectId);
+  const navigation = useWorkspaceNavigation(user.id, projectId, snapshot);
+  const { searchParams, read, replace, push } = navigation;
 
   const dossierRevision =
     snapshot?.workflows
@@ -308,7 +307,7 @@ function WorkspaceProject({
             action: {
               label: locale === "zh-CN" ? "查看任务" : "View task",
               onClick: async () => {
-                const params = new URLSearchParams(window.location.search);
+                const params = new URLSearchParams(read() ?? "");
                 if (workflow.episodeId && workflow.episodeId !== params.get("episode")) {
                   if (beforeCanvasLeave.current && !(await beforeCanvasLeave.current())) return;
                   params.set("episode", workflow.episodeId);
@@ -323,7 +322,7 @@ function WorkspaceProject({
                 params.delete("run");
                 params.set("task", step.id);
                 setActivityTab("operations");
-                router.replace(`${pathname}?${params}`, { scroll: false });
+                replace(params);
               },
             },
           });
@@ -331,32 +330,7 @@ function WorkspaceProject({
       }
     }
     previousWorkflowSteps.current = current;
-  }, [locale, pathname, router, snapshot]);
-
-  useEffect(() => {
-    if (!snapshot || !selectedEpisode) return;
-    if (
-      requestedEpisodeId === selectedEpisode.id &&
-      requestedStage === activeStage
-    ) {
-      return;
-    }
-    const params = new URLSearchParams(searchParams.toString());
-    if (requestedEpisodeId && requestedEpisodeId !== selectedEpisode.id)
-      for (const key of ["scene", "panel", "asset", "fromShot", "media", "preview"]) params.delete(key);
-    params.set("episode", selectedEpisode.id);
-    params.set("stage", activeStage);
-    router.replace(`${pathname}?${params}`, { scroll: false });
-  }, [
-    activeStage,
-    pathname,
-    requestedEpisodeId,
-    requestedStage,
-    router,
-    searchParams,
-    selectedEpisode,
-    snapshot,
-  ]);
+  }, [locale, read, replace, snapshot]);
 
   function closeActivity() {
     selectActivity(null);
@@ -380,7 +354,7 @@ function WorkspaceProject({
     const params = new URLSearchParams(searchParams.toString());
     params.delete("task");
     params.delete("run");
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    replace(params);
   }
 
   function showWorkspaceOnNarrowScreens(params: URLSearchParams) {
@@ -432,7 +406,7 @@ function WorkspaceProject({
     if (input.stageId) params.set("stage", input.stageId);
     showWorkspaceOnNarrowScreens(params);
     setOpenDirectory(false);
-    router.push(`${pathname}?${params}`, { scroll: false });
+    push(params);
   }
 
   async function changeCanvasView(open: boolean) {
@@ -447,7 +421,7 @@ function WorkspaceProject({
     else params.delete("view");
     showWorkspaceOnNarrowScreens(params);
     if (selection?.kind === "panel") params.set("panel", selection.id);
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    replace(params);
   }
 
   async function changeCanvasEpisode(episodeId: string) {
@@ -464,7 +438,7 @@ function WorkspaceProject({
       (query) => {
         setSelection(undefined);
         setCanvasSelections([]);
-        router.replace(`${pathname}?${query}`, { scroll: false });
+        replace(new URLSearchParams(query));
       },
     );
   }
@@ -474,34 +448,34 @@ function WorkspaceProject({
   }
 
   function selectScene(clipId?: string, panelId?: string) {
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(read() ?? "");
     if (clipId) {
       params.set("scene", clipId);
       if (panelId) params.set("panel", panelId);
       else params.delete("panel");
     } else params.delete("scene");
-    window.history.replaceState(null, "", pathname + "?" + params);
+    replace(params);
   }
   function selectPanel(id: string) {
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(read() ?? "");
     if (params.get("panel") === id) return;
     params.set("panel", id);
     params.delete("scene");
-    window.history.replaceState(null, "", pathname + "?" + params);
+    replace(params);
   }
 
   function configureModel() {
     const params = new URLSearchParams(searchParams.toString());
     params.set("settings", "runtime");
-    router.replace(pathname + "?" + params, { scroll: false });
+    replace(params);
   }
 
   function openActivity(runId: string) {
     setActivityTab("operations");
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(read() ?? "");
     params.delete("task");
     params.set("run", runId);
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    replace(params);
   }
 
   if (isLoading && !snapshot) {
@@ -588,36 +562,38 @@ function WorkspaceProject({
   return (
     <TooltipProvider>
       <div className="studio-shell flex h-dvh min-h-0 flex-col overflow-clip bg-background">
-        <WorkspaceTopbar
-          episodeName={
-            selectedEpisode &&
-            (selectedEpisode.name === episodeLabel ||
-            selectedEpisode.name === "Episode " + selectedEpisode.episodeNumber
-              ? episodeLabel
-              : episodeLabel + " · " + selectedEpisode.name)
-          }
-          episodeId={selectedEpisode?.id}
-          panelId={selection?.kind === "panel" ? selection.id : undefined}
-          isRefreshing={isRefreshing}
-          locale={locale}
-          onLocaleChange={toggleLocale}
-          activityTab={activityTab}
-          onOpenActivity={tab => selectActivity(activityTab === tab ? null : tab)}
-          onOpenEpisodes={() => {
-            if (canvasOpen || !wideLayout || !selectedEpisode)
-              setEpisodesOpen(true);
-            else if (activeStage === "writing")
-              setDirectoryHidden((value) => !value);
-            else setOpenDirectory((value) => !value);
-          }}
-          onModelsChange={() => void refreshModels()}
-          onProjectConfigChange={() => refresh()}
-          onRefresh={() => void refresh()}
-          projectConfig={snapshot.project.config}
-          projectId={projectId}
-          projectName={snapshot.project.name}
-          user={user}
-        />
+        <WorkspaceNavigationContext.Provider value={navigation}>
+          <WorkspaceTopbar
+            episodeName={
+              selectedEpisode &&
+              (selectedEpisode.name === episodeLabel ||
+              selectedEpisode.name === "Episode " + selectedEpisode.episodeNumber
+                ? episodeLabel
+                : episodeLabel + " · " + selectedEpisode.name)
+            }
+            episodeId={selectedEpisode?.id}
+            panelId={selection?.kind === "panel" ? selection.id : undefined}
+            isRefreshing={isRefreshing}
+            locale={locale}
+            onLocaleChange={toggleLocale}
+            activityTab={activityTab}
+            onOpenActivity={tab => selectActivity(activityTab === tab ? null : tab)}
+            onOpenEpisodes={() => {
+              if (canvasOpen || !wideLayout || !selectedEpisode)
+                setEpisodesOpen(true);
+              else if (activeStage === "writing")
+                setDirectoryHidden((value) => !value);
+              else setOpenDirectory((value) => !value);
+            }}
+            onModelsChange={() => void refreshModels()}
+            onProjectConfigChange={() => refresh()}
+            onRefresh={() => void refresh()}
+            projectConfig={snapshot.project.config}
+            projectId={projectId}
+            projectName={snapshot.project.name}
+            user={user}
+          />
+        </WorkspaceNavigationContext.Provider>
 
         <StageNavigation
           activeStage={activeStage}
@@ -804,10 +780,10 @@ function WorkspaceProject({
                   episodeId={selectedEpisode?.id}
                   focusedAssetId={searchParams.get("asset") ?? undefined}
                   onSelectAsset={id => {
-                    const params = new URLSearchParams(window.location.search);
+                    const params = new URLSearchParams(read() ?? "");
                     if (id) params.set("asset", id);
                     else params.delete("asset");
-                    window.history.replaceState(null, "", pathname + "?" + params);
+                    replace(params);
                   }}
                   onReturnShot={searchParams.has("fromShot") && searchParams.has("panel")
                     ? () => void updateSelection({ stageId: "shots" }) : undefined}
@@ -856,11 +832,11 @@ function WorkspaceProject({
                   onOpenAsset={(assetId, panelId, media) =>
                     void updateSelection({ stageId: "assets", assetId, panelId, media, returnToShot: true })}
                   onKindChange={kind => {
-                    const params = new URLSearchParams(window.location.search);
+                    const params = new URLSearchParams(read() ?? "");
                     params.delete("preview");
                     if (kind === "video") params.delete("media");
                     else params.set("media", kind);
-                    window.history.replaceState(null, "", pathname + "?" + params);
+                    replace(params);
                   }}
                   onConfigure={configureModel}
                   onPanelChange={selectPanel}

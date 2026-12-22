@@ -42,19 +42,28 @@ describe("homepage recent projects", () => {
     rememberPosition("user", project.id, "episode=next&stage=shots&panel=4&media=image&run=private");
     const position = projectDestination("user", project);
     expect(recentDestination(project, position)).toMatchObject({
-      href: "/projects/demo?episode=next&stage=shots&panel=4&media=image",
+      href: "/projects/demo",
       action: "继续制作首帧图",
       episode: { name: "旧人归渡" },
     });
-    expect(recentDestination(project, position, "first").href).toBe("/projects/demo?episode=first&stage=writing");
+    expect(recentDestination(project, position, "first").href).toBe("/projects/demo?ep=1&stage=writing");
     expect(recentDestination(project, projectDestination("other", project)).href)
-      .toBe("/projects/demo?episode=first&stage=writing");
+      .toBe("/projects/demo?ep=1&stage=writing");
     rememberPosition("user", project.id, "episode=next&stage=storyboard&view=canvas");
     expect(recentDestination(project, projectDestination("user", project))).toMatchObject({
-      href: "/projects/demo?episode=next&stage=storyboard&view=canvas",
+      href: "/projects/demo",
       action: "返回画布",
     });
     expect(recentDestination({ ...project, episodeSummaries: [] }, position).href).toBe("/projects/demo");
+  });
+
+  it("opens a manually chosen episode by its number, even across numbering gaps", () => {
+    const item = { ...project, id: "12345678-abcd-4321-9876-1234567890ab" };
+    expect(recentDestination(item, undefined, "next")).toMatchObject({
+      href: "/projects/p-12345678abcd?ep=3&stage=writing",
+      action: "打开剧本",
+      episode: { id: "next" },
+    });
   });
 
   it("selects an owned frame without exposing custom prompts or unrelated project content", async () => {

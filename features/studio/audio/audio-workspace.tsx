@@ -632,7 +632,7 @@ export function AudioWorkspace({
       {data?.storyboard.storyboard?.status === "director_review_required" && (
         <StoryboardReviewNotice
           projectId={projectId}
-          episodeId={episode.id}
+          episodeNumber={episode.episodeNumber}
           locale={locale}
         />
       )}

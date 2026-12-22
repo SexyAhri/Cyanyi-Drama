@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forgetPosition, projectDestination, rememberPosition } from "./workspace-position";
+import { forgetPosition, projectDestination, readPosition, rememberPosition, validatedPosition } from "./workspace-position";
 
-const project = { id: "project", episodeSummaries: [{ id: "first", episodeNumber: 1, shots: 16 }] };
+const project = { id: "12345678-abcd-4321-9876-1234567890ab", episodeSummaries: [{ id: "first", episodeNumber: 1, shots: 16 }] };
+const href = "/projects/p-12345678abcd";
 
 describe("project resume", () => {
   beforeEach(() => {
@@ -16,19 +17,39 @@ describe("project resume", () => {
 
   it("keeps the owner's exact shot and mode, discarding actions and transient dialogs", () => {
     rememberPosition("owner", project.id, "episode=first&stage=shots&panel=third&media=image&run=r&task=t&settings=runtime&redirect=other");
-    expect(projectDestination("owner", project).href).toBe("/projects/project?episode=first&stage=shots&panel=third&media=image");
-    expect(projectDestination("other", project).href).toBe("/projects/project");
-    expect(projectDestination("owner", { ...project, episodeSummaries: [] }).href).toBe("/projects/project");
+    const params = readPosition("owner", project.id);
+    expect(params.toString()).toBe("episode=first&stage=shots&panel=third&media=image");
+    expect(projectDestination("owner", project)).toEqual({
+      href, episodeNumber: 1, stage: "shots", image: true, canvas: false,
+    });
+    expect(projectDestination("other", project)).toEqual({ href });
+    expect(readPosition("owner", "another").size).toBe(0);
+    expect(projectDestination("owner", { ...project, episodeSummaries: [] })).toEqual({ href });
+    expect(validatedPosition(params, [{ id: "second", shots: 9 }]).size).toBe(0);
     forgetPosition("owner", project.id);
-    expect(projectDestination("owner", project).href).toBe("/projects/project");
+    expect(readPosition("owner", project.id).size).toBe(0);
+    expect(projectDestination("owner", project)).toEqual({ href });
   });
+
   it("removes broken return links and accepts only valid workspace stages", () => {
     rememberPosition("owner", project.id, "episode=first&stage=assets&asset=actor&panel=third&fromShot=1");
     const empty = { ...project, episodeSummaries: [{ id: "first", episodeNumber: 1, shots: 0 }] };
-    expect(projectDestination("owner", empty).href).toBe("/projects/project?episode=first&stage=assets&asset=actor");
+    const params = readPosition("owner", project.id);
+    expect(validatedPosition(params, empty.episodeSummaries).toString()).toBe("episode=first&stage=assets&asset=actor");
+    expect(validatedPosition(params, [{ id: "first" }]).get("panel")).toBe("third");
+    expect(validatedPosition(params, project.episodeSummaries).get("fromShot")).toBe("1");
+    expect(projectDestination("owner", empty)).toMatchObject({ href, stage: "assets", episodeNumber: 1 });
     rememberPosition("owner", project.id, "episode=first&stage=invalid");
     expect(projectDestination("owner", project).stage).toBe("assets");
     vi.stubGlobal("window", {});
-    expect(projectDestination("owner", project).href).toBe("/projects/project");
+    expect(projectDestination("owner", project)).toEqual({ href });
+  });
+
+  it("filters legacy local positions again on read", () => {
+    const key = JSON.stringify(["studio-position-v1", "owner", project.id]);
+    window.localStorage.setItem(key, "episode=first&stage=storyboard&panel=third&scene=clip&view=canvas&settings=sound&task=job&preview=1");
+    expect(readPosition("owner", project.id).toString()).toBe("episode=first&stage=storyboard&panel=third&scene=clip&view=canvas");
+    window.localStorage.setItem(key, "episode=first&stage=unknown");
+    expect(readPosition("owner", project.id).size).toBe(0);
   });
 });

@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
 import { WorkspacePage } from "@/features/studio/components/workspace-page";
+import { resolveWorkspaceProjectId } from "@/lib/projects/resolve-workspace";
+import { workspaceLoginHref } from "@/lib/projects/workspace-url";
 import { getCurrentUser } from "@/lib/server/auth";
 
 export const metadata: Metadata = {
@@ -11,14 +13,17 @@ export const metadata: Metadata = {
 
 export default async function ProjectWorkspaceRoute({
   params,
+  searchParams,
 }: {
   params: Promise<{ projectId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { projectId } = await params;
-  const user = await getCurrentUser();
+  const [{ projectId: routeId }, user] = await Promise.all([params, getCurrentUser()]);
   if (!user || user.anonymous) {
-    redirect(`/login?next=${encodeURIComponent(`/projects/${projectId}`)}`);
+    redirect(workspaceLoginHref(routeId, await searchParams));
   }
+  const projectId = await resolveWorkspaceProjectId(user.id, routeId);
+  if (!projectId) notFound();
   return (
     <Suspense fallback={<WorkspaceRouteFallback />}>
       <WorkspacePage projectId={projectId} user={user} />

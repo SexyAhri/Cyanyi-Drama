@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSettingsNavigation } from "@/features/studio/hooks/use-workspace-navigation";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Bot, RefreshCw, Volume2 } from "lucide-react";
@@ -63,9 +63,7 @@ export function ProductionConfigurationPanel({
   const available = availableInput ?? EMPTY_SCOPE;
   const copy = productionCopy[locale];
   const { confirm, confirmationDialog } = useStudioConfirmation(locale);
-  const pathname = usePathname();
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  const { searchParams, replace } = useSettingsNavigation();
   const requestedScopeLevel =
     section === "sound" ? searchParams.get("configScope") : "user";
   const [scopeLevel, setScopeLevel] = useState<ProductionScopeLevel>(() =>
@@ -110,9 +108,9 @@ export function ProductionConfigurationPanel({
     ) {
       const params = new URLSearchParams(searchParams.toString());
       params.set("configScope", resolved);
-      router.replace(`${pathname}?${params}`, { scroll: false });
+      replace(params);
     }
-  }, [available, pathname, requestedScopeLevel, router, searchParams, section]);
+  }, [available, replace, requestedScopeLevel, searchParams, section]);
   const dirty =
     hasConflict ||
     (record !== null &&
@@ -337,7 +335,7 @@ export function ProductionConfigurationPanel({
                     setScopeLevel(nextScope);
                     const params = new URLSearchParams(searchParams.toString());
                     params.set("configScope", nextScope);
-                    router.replace(`${pathname}?${params}`, { scroll: false });
+                    replace(params);
                   }}
                 >
                   <option value="user">{copy.user}</option>

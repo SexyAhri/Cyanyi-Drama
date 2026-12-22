@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { workspacePath } from "@/lib/projects/workspace-url";
 import { prisma } from "@/lib/server/prisma";
 
 export type ExecutionNotificationKind = "completed" | "partial_failure" | "action_required";
@@ -188,7 +189,7 @@ function buildProjectHref(projectId: string, episodeId: string | null, stage: st
   const query = new URLSearchParams({ stage });
   if (episodeId) query.set("episode", episodeId);
   if (focusKey && focusId) query.set(focusKey, focusId);
-  return `/projects/${encodeURIComponent(projectId)}?${query.toString()}`;
+  return `${workspacePath(projectId)}?${query.toString()}`;
 }
 
 async function quietly<T>(work: () => Promise<T>) {

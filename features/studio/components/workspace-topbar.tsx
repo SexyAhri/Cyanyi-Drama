@@ -14,7 +14,7 @@ import {
   Settings,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSettingsNavigation } from "@/features/studio/hooks/use-workspace-navigation";
 import { toast } from "sonner";
 
 import {
@@ -86,9 +86,7 @@ export function WorkspaceTopbar({
   const copy = getStudioCopy(locale);
   const shellCopy = getShellCopy(locale);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const pathname = usePathname();
-  const router = useRouter();
-  const searchParams = useSearchParams();
+  const { searchParams, replace } = useSettingsNavigation();
   const requestedSettingsTab = parseSettingsTab(searchParams.get("settings"));
   const runtime = useRuntimeConnection([]);
   const [settings, setSettings] = useState<ShellSettings>(() =>
@@ -104,7 +102,7 @@ export function WorkspaceTopbar({
     const params = new URLSearchParams(searchParams.toString());
     if (open) params.set("settings", tab);
     else params.delete("settings");
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    replace(params);
   }
 
   function changeSettingsOpen(open: boolean) {
@@ -114,7 +112,7 @@ export function WorkspaceTopbar({
   function changeSettingsTab(tab: "preferences" | "runtime" | "account" | "usage" | "agents" | "sound") {
     const params = new URLSearchParams(searchParams.toString());
     params.set("settings", tab);
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    replace(params);
   }
 
   useEffect(() => {

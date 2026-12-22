@@ -9,6 +9,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { formatStudioDate } from "@/features/studio/i18n";
 import { projectDestination } from "@/features/studio/workspace-position";
 import { mediaAssetContentUrl } from "@/lib/media/public-media";
+import { workspacePath } from "@/lib/projects/workspace-url";
 import { cn } from "@/lib/utils";
 import type { RecentProject } from "./recent-projects";
 import styles from "./recent-projects.module.css";
@@ -29,15 +30,15 @@ export function recentDestination(project: RecentProject, position?: Position, c
   const episodes = project.episodeSummaries;
   const remembered = episodes.find(item => item.episodeNumber === position?.episodeNumber);
   const episode = episodes.find(item => item.id === chosen) ?? remembered ?? episodes[0];
-  const root = "/projects/" + encodeURIComponent(project.id);
+  const root = workspacePath(project.id);
   if (!episode) return { href: root, action: "创作第一集" };
   if (episode === remembered && position?.stage) {
     const action = position.canvas ? "返回画布"
       : position.stage === "shots" && position.image ? "继续制作首帧图"
       : resumeActions[position.stage];
-    return { episode, href: position.href, action };
+    return { episode, href: root, action };
   }
-  const query = new URLSearchParams({ episode: episode.id, stage: "writing" });
+  const query = new URLSearchParams({ ep: String(episode.episodeNumber), stage: "writing" });
   return { episode, href: root + "?" + query, action: "打开剧本" };
 }
 

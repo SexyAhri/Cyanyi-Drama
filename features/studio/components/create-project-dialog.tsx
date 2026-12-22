@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProjectArtStylePicker } from "@/components/projects/project-art-style-picker";
 import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
+import { workspacePath } from "@/lib/projects/workspace-url";
 import type { ProjectCreationIntent } from "@/lib/projects/creation-intent";
 import { defaultProjectSettings, type CreateProjectInput, type ProjectCreationSettings } from "@/lib/projects/creation";
 import { runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
@@ -86,7 +87,7 @@ export function CreateProjectDialog({
         },
       });
       resetForm();
-      const href = `/projects/${encodeURIComponent(project.id)}`;
+      const href = workspacePath(project.id);
       if (initialIntent) router.replace(href);
       else router.push(href);
     } catch (submitError) {
