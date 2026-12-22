@@ -93,6 +93,18 @@ describe("workflow actions", () => {
     });
   });
 
+  it.each(["failed", "blocked"])("continues a %s run without clearing saved progress even from older clients", async status => {
+    mocks.getWorkflowRun.mockResolvedValue(run({ status }));
+    mocks.retryWorkflowRun.mockResolvedValue(run({ status: "queued" }));
+    for (const action of ["continue", "resume"] as const) {
+      await controlWorkflowRun({ action, runId: "run-1", userId: "user-1" });
+      expect(mocks.retryWorkflowRun).toHaveBeenLastCalledWith("user-1", "run-1", "continue");
+    }
+    expect(mocks.retryWorkflowRun).toHaveBeenCalledTimes(2);
+    expect(mocks.enqueueWorkflowJob).toHaveBeenCalledTimes(2);
+    expect(mocks.updateWorkflowRunStatus).not.toHaveBeenCalled();
+  });
+
   it("resumes the same paused workflow and enqueues its existing run", async () => {
     const snapshot = { snapshotVersion: 7 };
     const current = run({ status: "paused", input: snapshot });

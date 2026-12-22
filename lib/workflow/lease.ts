@@ -131,8 +131,8 @@ export async function withWorkflowRunLease<T>(input: {
 
   const timer = setInterval(
     () => {
-      void renewWorkflowRunLease({ ...input, leaseMs }).catch((error) => {
-        console.error("[workflow] lease renewal failed", error);
+      void renewWorkflowRunLease({ ...input, leaseMs }).catch(() => {
+        console.error("[workflow] lease renewal failed");
       });
     },
     Math.max(MIN_WORKFLOW_LEASE_MS, Math.floor(leaseMs / 3)),

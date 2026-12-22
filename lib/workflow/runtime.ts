@@ -43,6 +43,7 @@ import {
 } from "./scheduler";
 import { configurationSnapshotSchema } from "@/lib/production-configuration/contract";
 import { classifyProviderFailure } from "@/lib/providers/failure-classification";
+import { taskFailureMessage } from "@/lib/server/task-failure";
 import { resolveProductionConfiguration } from "@/lib/production-configuration/store";
 import { withProductionConfiguration } from "@/lib/production-configuration/context";
 import { designEpisodeVoicePerformance } from "@/lib/voice/design";
@@ -646,7 +647,7 @@ async function processClaimedWorkflowJob(
     const retryExhausted = attemptNumber >= step.maxAttempts;
     const failure = {
       code: classifyWorkflowFailureCode(failureMessage),
-      message: failureMessage,
+      message: taskFailureMessage(error),
       attempt: attemptNumber,
       maxAttempts: step.maxAttempts,
       retryable: step.retryable && !retryExhausted,
@@ -1119,6 +1120,7 @@ async function runStep(
       {
         projectId: run.projectId,
         episodeId: run.episodeId,
+        reviewStoryboard: input.reviewStoryboard === true,
         locale: getString(input.locale) === "en" ? "en" : "zh",
         channelId: getString(input.channelId),
         model: getString(input.model),
@@ -1167,12 +1169,6 @@ async function runStep(
   }
   if (step.stepType === "design_voice_performance") {
     if (!run.episodeId) throw new Error("WORKFLOW_EPISODE_REQUIRED");
-    const storyboard = await prisma.storyboard.findUnique({
-      where: { episodeId: run.episodeId },
-      select: { status: true },
-    });
-    if (storyboard?.status === "director_review_required")
-      throw new Error("请先在分镜工作台确认导演审核，再恢复配音设计任务");
     if (run.workflowType === "episode-preproduction" && !(await prisma.voiceLine.count({ where: { episodeId: run.episodeId } }))) {
       await runtime.persistArtifact("voice.performance-design", run.episodeId, { voiceLines: [], skipped: true, reason: "本集没有需要配音的台词" });
       return { voiceLines: [], skipped: true };

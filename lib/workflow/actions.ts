@@ -67,8 +67,12 @@ export async function controlWorkflowRun(input: {
   let workflow;
   if (input.action === "cancel") {
     workflow = await requestWorkflowCancel(input.userId, input.runId);
-  } else if (input.action === "retry" || input.action === "continue") {
-    workflow = input.action === "continue" ? await retryWorkflowRun(input.userId, input.runId, "continue") : await retryWorkflowRun(input.userId, input.runId);
+  } else if (input.action === "continue" ||
+    (input.action === "resume" && ["failed", "blocked"].includes(current.status))) {
+    // Older clients send resume for failed runs. Their blocked steps also need resetting.
+    workflow = await retryWorkflowRun(input.userId, input.runId, "continue");
+  } else if (input.action === "retry") {
+    workflow = await retryWorkflowRun(input.userId, input.runId);
   } else {
     try {
       workflow = await updateWorkflowRunStatus(

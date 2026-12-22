@@ -6,6 +6,7 @@ import {
   createWorkflowTraceContext,
 } from "@/lib/observability/trace-context";
 import { prisma } from "@/lib/server/prisma";
+import { storySetupSchema } from "@/lib/studio/production-input";
 import { resolveProductionConfiguration } from "@/lib/production-configuration/store";
 import { configurationSnapshotSchema } from "@/lib/production-configuration/contract";
 import { assertPreviewConfiguration } from "@/lib/production-configuration/execution";
@@ -20,6 +21,7 @@ import {
   workflowRetryStepKeys,
 } from "./retry-scope";
 import { getWorkflowTemplate } from "./registry";
+import { findFirstEpisodeDraftRuns } from "./first-episode-draft";
 import { captureBillingSnapshotSet } from "@/lib/model-catalog/resolver";
 
 const include = {
@@ -29,8 +31,10 @@ const include = {
   stepAttempts: { orderBy: { createdAt: "asc" as const }, take: 200 },
 } as const;
 
+const storyPhaseTypes = ["story-package.phase", "story-package.episode.draft", "original.episode", "original.episode.draft"];
 const summarySelect = {
   id: true,
+  _count: { select: { artifacts: { where: { artifactType: { in: storyPhaseTypes } } } } },
   traceId: true,
   spanId: true,
   projectId: true,
@@ -314,7 +318,19 @@ export async function listWorkflowRunSummaries(
   ]);
   const rows = [...new Map([...recent, ...active].map(row => [row.id, row])).values()]
     .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
-  return rows.map(toRunSummary);
+  const draftRuns = await findFirstEpisodeDraftRuns(userId, projectId, rows);
+  const latestStory = rows.find((row) => row.workflowType === "story-package-generation");
+  // Expose just the editable brief. Keep the last results visible through completion.
+  const brief = latestStory && (latestStory._count.artifacts || ["queued", "running", "paused", "blocked", "failed", "canceling"].includes(latestStory.status))
+    ? storySetupSchema.safeParse((latestStory.input as Record<string, unknown> | null)?.setup)
+    : null;
+  return rows.map((row) => ({
+    ...toRunSummary(row),
+    storyPhaseCount: ["story-package-generation", "original-episode-generation"].includes(row.workflowType)
+      ? row._count.artifacts : undefined,
+    hasFirstEpisodeDraft: draftRuns.has(row.id) || undefined,
+    storySetup: row === latestStory && brief?.success ? brief.data : undefined,
+  }));
 }
 
 export async function updateWorkflowRunStatus(

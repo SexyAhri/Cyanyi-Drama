@@ -37,12 +37,12 @@ describe("workflow subrequest tracking", () => {
         targetId: "scene-2",
         inputHash: "scene-input",
       },
-      execute: async () => { throw new Error("provider rejected input"); },
+      execute: async () => { throw new Error("provider rejected input: unauthorized Bearer fixture-must-not-be-recorded"); },
     })).rejects.toThrow("provider rejected input");
     expect(recordRequest.mock.calls.at(-1)?.[0]).toMatchObject({
       requestId: "request-scene-2",
       status: "failed",
-      error: "provider rejected input",
+      error: "unauthorized",
     });
   });
 

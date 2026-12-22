@@ -1,3 +1,5 @@
+import { taskFailureMessage } from "@/lib/server/task-failure";
+
 export type WorkflowRequestUpdate = {
   requestId: string;
   requestType: string;
@@ -53,7 +55,7 @@ export async function trackWorkflowRequest<T>(input: {
     await input.recordRequest?.({
       ...requestSummary,
       status: "failed",
-      error: error instanceof Error ? error.message : String(error),
+      error: taskFailureMessage(error),
     });
     throw error;
   }
