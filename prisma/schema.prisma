@@ -29,6 +29,7 @@ model User {
   updatedAt                      DateTime                        @updatedAt @map("updated_at")
   sessions                       Session[]
   channels                       Channel[]
+  allowedChannelGroups           ChannelGroup[]                  @relation("ChannelGroupMembers")
   projects                       Project[]
   mediaTasks                     MediaTask[]
   workflowRuns                   WorkflowRun[]
@@ -232,6 +233,22 @@ model SystemSettings {
   @@map("system_settings")
 }
 
+model ChannelGroup {
+  id         String    @id @default(uuid())
+  name       String    @unique @db.VarChar(48)
+  multiplier Decimal   @default(1) @db.Decimal(10, 6)
+  sortOrder  Int       @default(0) @map("sort_order")
+  enabled    Boolean   @default(true)
+  restricted Boolean   @default(false)
+  version    Int       @default(1)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+  members    User[]    @relation("ChannelGroupMembers")
+  channels   Channel[]
+
+  @@map("channel_groups")
+}
+
 model Channel {
   id               String          @id
   userId           String          @map("user_id")
@@ -242,6 +259,8 @@ model Channel {
   encryptedApiKeys String          @map("encrypted_api_keys") @db.Text
   scope            ChannelScope    @default(SYSTEM)
   enabled          Boolean         @default(true)
+  groupId          String?         @map("group_id")
+  group            ChannelGroup?   @relation(fields: [groupId], references: [id], onDelete: Restrict)
   createdAt        DateTime        @default(now()) @map("created_at")
   updatedAt        DateTime        @updatedAt @map("updated_at")
   user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -249,6 +268,7 @@ model Channel {
 
   @@index([userId, createdAt])
   @@index([scope, enabled])
+  @@index([groupId])
   @@map("channels")
 }
 

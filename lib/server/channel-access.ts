@@ -8,6 +8,15 @@ export function accessibleChannelWhere(
     ...(id ? { id } : {}),
     enabled: true,
     OR: [{ scope: "SYSTEM" }, { scope: "USER", userId }],
+    AND: [{
+      OR: [
+        { groupId: null },
+        { group: { is: { enabled: true, OR: [
+          { restricted: false },
+          { members: { some: { id: userId, anonymous: false } } },
+        ] } } },
+      ],
+    }],
   };
 }
 

@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { BillingError } from "./errors";
-import type { PriceRate } from "./pricing-contract";
+export { scaledRates } from "./pricing-contract";
 
 export function parsePriceMultiplier(raw: unknown) {
   const value = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : "";
@@ -22,9 +22,4 @@ export async function savePriceMultiplier(raw: unknown) {
     select: { multiplier: true },
   });
   return settings.multiplier.toFixed();
-}
-
-/** Multiply only when preparing a fresh quote or snapshot. Round at task settlement. */
-export function scaledRates(rates: PriceRate[], multiplier: Prisma.Decimal) {
-  return rates.map(({ unit, unitPrice }) => ({ unit, unitPrice: multiplier.mul(unitPrice).toFixed() }));
 }

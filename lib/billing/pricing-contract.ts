@@ -1,3 +1,5 @@
+import type { Decimal } from "@prisma/client/runtime/index-browser";
+
 export const CAPABILITY_BILLING_UNITS: Record<string, readonly string[]> = {
   text: ["1m_input_tokens", "1m_output_tokens", "1m_cached_input_tokens", "1m_cache_write_tokens", "request"],
   image: ["request", "image"],
@@ -12,11 +14,19 @@ export const isTokenPriceUnit = (unit: string) => (TOKEN_PRICE_UNITS as readonly
 
 export type ModelPriceEntry = {
   id: string; provider: string; model: string; capability: string; unit: string;
+  channelGroup?: import("@/lib/channel-groups/contract").ChannelGroupInfo;
+  channelIds?: string[];
   /** Effective price for display and quotes. Admin edits always use baseUnitPrice. */
   unitPrice: string; baseUnitPrice?: string; preset?: boolean; active: boolean;
   catalogModelId?: string; priceVersion?: number; specKey?: string;
 };
 export type PriceRate = { unit: string; unitPrice: string | number };
+
+/** The binding review and the server use the same Decimal arithmetic. Only settlement rounds the total. */
+export function scaledRates(rates: PriceRate[], multiplier: Decimal, groupMultiplier = "1") {
+  const factor = multiplier.mul(groupMultiplier);
+  return rates.map(({ unit, unitPrice }) => ({ unit, unitPrice: factor.mul(unitPrice).toFixed() }));
+}
 
 /** A saved plan is exclusive: token components together, or one fixed media/request rate. */
 export function validatePricePlan(capability: string, rates: PriceRate[]) {
