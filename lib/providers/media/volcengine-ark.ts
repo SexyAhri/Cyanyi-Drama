@@ -329,7 +329,7 @@ function arkJsonHeaders(apiKey: string) {
 
 function arkResolution(value?: string) {
   const normalized = value?.trim().toLowerCase();
-  return normalized === "720p" || normalized === "1080p" ? normalized : "1080p";
+  return normalized && ["480p", "720p", "1080p", "4k"].includes(normalized) ? normalized : "1080p";
 }
 
 function durationSeconds(value?: string) {

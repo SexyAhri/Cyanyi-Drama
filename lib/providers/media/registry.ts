@@ -14,8 +14,11 @@ import type {
   MediaProviderAdapter,
 } from "./types";
 import { volcengineArkMediaProvider } from "./volcengine-ark";
+import { officialVideoAdapter } from "./official/adapter";
+import { officialVideoServices } from "./official/catalog";
 
 const providers: Partial<Record<ChannelProtocol, MediaProviderAdapter>> = {
+  ...Object.fromEntries(officialVideoServices.map(({ protocol }) => [protocol, officialVideoAdapter])),
   "openai-compatible": openAiCompatibleMediaProvider,
   "volcengine-ark": volcengineArkMediaProvider,
   "autodl-comfyui": autoDlComfyUiMediaProvider,
@@ -23,6 +26,7 @@ const providers: Partial<Record<ChannelProtocol, MediaProviderAdapter>> = {
 };
 
 export const MEDIA_CHANNEL_PROTOCOLS: ChannelProtocol[] = [
+  ...officialVideoServices.map(({ protocol }) => protocol),
   "openai-compatible",
   "volcengine-ark",
   "autodl-comfyui",

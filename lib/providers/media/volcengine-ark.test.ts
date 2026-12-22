@@ -18,6 +18,13 @@ beforeEach(() => {
 });
 
 describe("Volcengine Ark video audio policy", () => {
+  it.each(["480p", "720p", "1080p", "4k"])("sends the same %s resolution used for pricing", async resolution => {
+    await volcengineArkMediaProvider.generate({
+      protocol: "volcengine-ark", providerKey: "volcengine", baseUrl: "https://ark.test/api/v3",
+      apiKey: "key-1", model: "doubao-seedance-2-5-260628", kind: "video", request: { resolution },
+    });
+    expect(JSON.parse(fetchWithProviderRetry.mock.calls[0][1].body).resolution).toBe(resolution);
+  });
   it.each([
     ["full", true],
     ["ambient_only", true],

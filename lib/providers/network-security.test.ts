@@ -124,7 +124,20 @@ describe("credential transport boundaries", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(["Authorization", "X-API-Key", "X-Goog-Api-Key", "xi-api-key"])("filters echoed %s in split streams and strips upstream headers", async name => {
+  it("accepts only a complete signed CV header and filters echoed access keys", async () => {
+    const authorization = "HMAC-SHA256 Credential=AKLTtest/20260301/cn-north-1/cv/request, SignedHeaders=host;x-date, Signature=" + "a".repeat(64);
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ id: "AKLTtest" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await providerFetch(base)(base, { headers: { authorization } });
+    expect(await response.json()).toEqual({ id: "[redacted]" });
+    for (const invalid of [authorization.slice(0, -1), authorization + ", Bearer other", "Bearer key1, Bearer key2"]) {
+      await expect(providerFetch(base)(base, { headers: { authorization: invalid } })).rejects.toThrow("鉴权头无效");
+    }
+    await expect(providerFetch(base)(base, { headers: { authorization, "api-key": key } })).rejects.toThrow("鉴权头无效");
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Authorization", "X-API-Key", "X-Goog-Api-Key", "xi-api-key", "api-key"])("filters echoed %s in split streams and strips upstream headers", async name => {
     const raw = "data: " + key + key + " 中文 " + key + "\n\ndata: [DONE]\n\n";
     const bytes = new TextEncoder().encode(raw);
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({

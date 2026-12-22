@@ -1,4 +1,7 @@
+import { officialVideoServices } from "@/lib/providers/media/official/catalog";
+
 const resumableProtocols = new Set([
+  ...officialVideoServices.map(service => service.protocol),
   "volcengine-ark",
   "openai-compatible",
   "autodl-comfyui",

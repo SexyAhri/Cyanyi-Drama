@@ -27,7 +27,11 @@ export function providerFailureSummary(status: number, detail: string) {
   }
 }
 
-export const providerAuthHeaders = ["authorization", "x-api-key", "x-goog-api-key", "xi-api-key"];
+export const providerAuthHeaders = ["authorization", "x-api-key", "x-goog-api-key", "xi-api-key", "api-key"];
+
+// Only the signed CV header has a comma-separated grammar. Its secret stays on
+// the server, so redact the access key ID if the service echoes it by itself.
+const cvSignature = /^HMAC-SHA256 Credential=([a-zA-Z0-9_=-]{1,256})\/\d{8}\/cn-north-1\/cv\/request, SignedHeaders=host;x-date, Signature=[0-9a-f]{64}$/;
 
 export function providerCredential(headers: HeadersInit | undefined) {
   let values: Headers;
@@ -40,6 +44,11 @@ export function providerCredential(headers: HeadersInit | undefined) {
   const names = providerAuthHeaders.filter(name => values.has(name));
   if (!names.length) return "";
   const value = values.get(names[0])!;
+  if (names[0] === "authorization" && value.startsWith("HMAC-SHA256 ")) {
+    const match = cvSignature.exec(value);
+    if (names.length !== 1 || !match) throw new Error("渠道鉴权头无效");
+    return match[1];
+  }
   const credential = names[0] === "authorization" ? value.replace(/^(?:Bearer|Key|Token|Basic)\s+/i, "") : value;
   if (names.length !== 1 || !credential || credential.length > 8192 || credential.includes(",")) {
     throw new Error("渠道鉴权头无效");
