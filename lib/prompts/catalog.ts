@@ -15,7 +15,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.PRODUCTION_SCRIPT_ORGANIZATION]: {
     pathStem: "domain/production_script_organization",
-    version: 1,
+    version: 2,
     variables: ["source_units_json", "asset_library_json"],
     agent: defineAgent({
       id: "production_script_organizer",
@@ -389,7 +389,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.EPISODE_ADAPTATION]: {
     pathStem: "domain/episode_adaptation",
-    version: 11,
+    version: 12,
     variables: [
       "source_text",
       "target_duration_seconds",
@@ -455,7 +455,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.ASSET_VISUAL_DESIGN]: {
     pathStem: "domain/asset_visual_design",
-    version: 6,
+    version: 7,
     variables: [
       "asset_kind",
       "asset_name",
@@ -501,7 +501,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.STORYBOARD_MEDIA_PROMPT_DESIGN]: {
     pathStem: "domain/storyboard_media_prompt_design",
-    version: 4,
+    version: 6,
     variables: [
       "media_kind",
       "generation_mode",
@@ -604,7 +604,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.STUDIO_WORKFLOW_AGENT]: {
     pathStem: "domain/studio_workflow_agent",
-    version: 3,
+    version: 4,
     variables: ["state_json", "operation_candidates_json", "user_request"],
     agent: defineAgent({
       id: "studio_workflow_coordinator",

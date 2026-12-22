@@ -9,9 +9,9 @@ export const PROMPT_CANARY_MANIFEST = {
   "source_notes:zh": "d84bec610533a7e3f942ead062163b6928caa36ccefa7bab466c8d0a792bfdb0",
   "source_notes:en": "0dd21122d6decd5abd59df0ec24755dd62ce90c0d6b94b7dfb08c78c200af95b",
   "production_script_organization:zh":
-    "6f8ac32811966b7f7daaff5b65b019b195d24ff83bd9bf6581fb24065c53fcd1",
+    "d59515b6a2e8c498dc6b5aaba48a1cae9e3de9fd88d798168e6b98db41c85a22",
   "production_script_organization:en":
-    "b5660aee173d046a1069adef70fffab352e6d985c3fb46f3e84aed33cbb4b09e",
+    "16e3e894d69438fa95a816f66d8f0fe3726bd25617c004e173e3d77f639abc8f",
   "story_character_analysis:zh":
     "c388b9db862dded938fe0a9dcb0711d1a72bce7fdb702a89596fa68ce121c23b",
   "story_character_analysis:en":
@@ -77,13 +77,13 @@ export const PROMPT_CANARY_MANIFEST = {
   "asset_visual_extraction:en":
     "5c1acc32f9496f0f6f0c9932546a1c21eb5b11b3ed3432a60f31d524b61dd8c7",
   "asset_visual_design:zh":
-    "b7ad6d95c76eae01e278cc17a4246c5f14ea3ffe4939380596830864b73bb44e",
+    "d4d0bf53742f8cc9d5e9862de61aca703aff67c25753f1edb98211fafe27a58f",
   "asset_visual_design:en":
-    "44e5f0551f6fe2229adb7a615d8ec4985e88f2f363fc976c3bb594c9487b6a23",
+    "e0c6f466de5e5e1b2271cc9e4faa6e5b66d6a47095046927d615adef1d851ebc",
   "storyboard_media_prompt_design:zh":
-    "b96077e23081e24f6ca2768278353a7650e21406aa7a10898f4173f421e0a4a0",
+    "272e873db9b6d819c5ef668ea86943e341907f770e94d2e7f909b4d712c1125e",
   "storyboard_media_prompt_design:en":
-    "8c444486163b5df2992ded0bdf8d57fcca0bab47a4e184fe79f2970c9e976f12",
+    "392cc7ce709c7906c629bc2afd3c303f902ad1e7fd4b1fd01aaf0b0fc0c44752",
   "storyboard_video_review:zh": "07a65ca233495383b2dbd214f3f81cc6dbdccc264ddccc458ae4ce3aac04b6ee",
   "storyboard_video_review:en": "a787ae380bc2cba7c53b6933c27dcbfcaa768d404de0a6b91ef8b33930ed8eea",
   "character_reference_description:zh":
@@ -95,17 +95,17 @@ export const PROMPT_CANARY_MANIFEST = {
   "episode_split:en":
     "f04153d11057bbd8800178d4a310074e9c1a4e7ed937c9fcc9c6b9faeefbdcfb",
   "episode_adaptation:zh":
-    "cc62e8c8d3a1b4b1878e288adadb90766312259f97114eedd0882c56863446f0",
+    "55e36a2626bf16e6e06914865e897f3dddcd53e014bbb97adb221f0e671e29b6",
   "episode_adaptation:en":
-    "918448d9c71d83ffd9f146fc7ff313a086b65003767bbe352d2bfc0451112e36",
+    "93aaced6e46fa07ee25826b68f0f8761ee38570051a3dc9ca68079a25bacb9a2",
   "story_package_generation:zh":
-    "f566f2c37a9805c3f20ccdd4fb94dda602a4dd1ef8bd58d6b061c8d9c75170b0",
+    "96016471a9b025a9ae45d86e1ab265c4a44ea70782487ea1de98388d737fe25c",
   "story_package_generation:en":
-    "75ac0985832cd0bfc7ad5f021032c5f8e8bdb0f119410d6eb464daed07fd3dea",
+    "63f02cd637befe5b68890e83c9089705ef5d91ccd3fed960fc803d1e3d9995d6",
   "studio_workflow_agent:zh":
-    "2ecb2c75267998144bfab55f32f3ebd513bb11ca8551f1379d5f9d31187e3598",
+    "49a6f0f050ff567aa7b28186612402aaad521d5a1fc1f6f6b0595c65d8bf5f42",
   "studio_workflow_agent:en":
-    "ca6e7165a7deae4d9957e8405a09129803bf6af12d2621ab9dd323667e274f8d",
+    "6bde0443517593652fe791e88d5834d7c393e5e2922f6f7f87606cc9cc6fcba8",
 } satisfies Record<CanaryKey, string>;
 
 export type PromptCanaryIssue = {
