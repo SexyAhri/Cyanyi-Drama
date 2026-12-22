@@ -19,6 +19,28 @@ bash scripts/deploy-production.sh
 
 The script updates the Compose files from `main`, pulls the published image, applies Prisma migrations, and starts the app and worker. Run the same command after a later image build to update the server.
 
+## Database upgrades in 1Panel
+
+1. Back up the application database and the existing `APP_SECRET`. Use a dedicated database on your PostgreSQL instance. Create the database first and set an explicit `DATABASE_URL` with its host and database name on both services. The migration user needs permission to create and alter the application schema and tables.
+2. Let active jobs finish. For updates that change table structures, stop both old services before upgrading. Pull the same published image for both, preferably the same `sha-…` tag. Recreate both containers with the original secret, database, Redis URL and port mapping. Keep the image entrypoint. Use the default Web command (`pnpm start`) and set the Worker command to `pnpm worker`.
+3. Check both logs for `[migrate] 数据库迁移已就绪。` and confirm the site and worker start. Pulling a tag alone leaves existing containers on their old image. A restart of the old containers does the same.
+
+The entrypoint runs `prisma migrate deploy` before starting each service. It applies all bundled migrations to an empty database and uses `_prisma_migrations` to skip completed changes on subsequent starts. Prisma serializes deployments with a PostgreSQL advisory lock. Connection failures and timeouts (P1001 and P1002) get up to six attempts per container start, two seconds apart. Failure exits the entrypoint before the service runs. A container restart policy may retry the startup sequence.
+
+The image does not copy development data, reconcile arbitrary schema drift, or roll back schema changes when an older image starts. Only use `AUTO_MIGRATE=false` on **both** services if you apply migrations separately before starting them. The switch leaves manual commands and the explicit migration step in `scripts/deploy-production.sh` intact. Local pnpm commands are unchanged.
+
+### Troubleshooting startup
+
+Stop a failing restart loop and check the first migration error in the logs. For the bundled Compose file, inspect the database using the new image and the same production environment. In a custom 1Panel stack, run `pnpm exec prisma migrate status` as a one-off command with the same image, network and environment.
+
+```bash
+docker compose --env-file .env.production -f compose.production.yml run --rm --no-deps app pnpm exec prisma migrate status
+```
+
+- For connection or lock failures, check database readiness, credentials, permissions and any deployment still running. Allow the active migration to finish.
+- For P3005 or a missing baseline, verify the target database. A database created by `db push` may have tables without a matching migration history. Compare its schema with the migration files on a backup before planning a manual baseline. Never mark migrations applied without verifying their effects.
+- For P3009, P3018 or SQL errors, inspect the failed migration and its record in `_prisma_migrations`. Check for partial changes and follow [Prisma's production recovery procedure](https://www.prisma.io/docs/orm/prisma-migrate/workflows/patching-and-hotfixing) before restarting. Do not bypass a failed upgrade by disabling migrations, resetting the database or using `db push`.
+
 ## Public HTTPS and private services
 
 1. Keep TCP 3456 on the server loopback interface. Keep 5432 and 6379 on the private Compose network. Expose the HTTPS reverse proxy on 443. If you serve port 80, reject API requests there and redirect only ordinary page navigation to the fixed HTTPS origin. A redirect cannot protect credentials already sent in plaintext.
