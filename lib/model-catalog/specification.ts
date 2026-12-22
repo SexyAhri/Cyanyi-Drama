@@ -1,5 +1,11 @@
 const fields = new Set(["resolution", "quality", "ratio", "videoMode", "audioMode"]);
 
+function normalizedValue(key: string, value: string) {
+  if (key === "quality") return value.toLowerCase();
+  if (key === "resolution") return value.toLowerCase().replace(/^(\d+p)(?:竖|横|\(\d+:\d+\))$/, "$1");
+  return value;
+}
+
 /** Specs match the normalized request parameters sent by our existing media producers. */
 export function normalizePriceSpec(value: string): string {
   if (value.trim() === "default") return "default";
@@ -7,17 +13,19 @@ export function normalizePriceSpec(value: string): string {
   if (!parts.length || parts.length > fields.size || parts.some(([key, val, extra]) => !fields.has(key) || !val || extra !== undefined || !/^[a-zA-Z0-9._:/-]{1,80}$/.test(val)))
     throw new Error("规格格式无效，例如 resolution=1080p 或 resolution=2k&quality=hd");
   if (new Set(parts.map(([key]) => key)).size !== parts.length) throw new Error("规格条件不能重复");
-  return parts.sort(([left], [right]) => left.localeCompare(right)).map(pair => pair.join("=")).join("&");
+  return parts.sort(([left], [right]) => left.localeCompare(right)).map(([key, val]) => key + "=" + normalizedValue(key, val)).join("&");
 }
 
 export function priceSpecMatches(specKey: string, parameters: Record<string, unknown> = {}) {
   return specKey === "default" || specKey.split("&").every(part => {
     const [key, value] = part.split("=");
-    return String(parameters[key] ?? "") === value;
+    return normalizedValue(key, String(parameters[key] ?? "").trim()) === normalizedValue(key, value);
   });
 }
 
 export function priceSpecsAmbiguous(left: string, right: string) {
+  left = normalizePriceSpec(left);
+  right = normalizePriceSpec(right);
   if (left === "default" || right === "default" || left === right) return false;
   const a = Object.fromEntries(left.split("&").map(part => part.split("=")));
   const b = Object.fromEntries(right.split("&").map(part => part.split("=")));
