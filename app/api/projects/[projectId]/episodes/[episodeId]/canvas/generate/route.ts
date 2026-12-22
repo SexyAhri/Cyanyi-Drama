@@ -1,4 +1,4 @@
-import { getProjectArtStyleDirective } from "@/lib/projects/art-style";
+import { applyProjectArtStyle } from "@/lib/projects/art-style";
 import { z } from "zod";
 import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
 import { prisma } from "@/lib/server/prisma";
@@ -8,10 +8,13 @@ import { resolveCanvasGeneration } from "@/lib/studio/canvas-generation";
 import {
   createStoryboardPanelImageTask,
   createStoryboardPanelVideoTask,
+  prepareProjectImageRequest,
+  projectImageParameters,
   ProjectAssetTaskError,
   previewStoryboardPanelPrompt,
 } from "@/lib/media/project-asset-tasks";
 import { createMediaTask } from "@/lib/media/task-contract";
+import { sanitizeMediaPrompt } from "@/lib/media/provider-prompt-safety";
 import { createDatabaseMediaTaskStore } from "@/lib/media/task-store";
 import { fingerprintCanvasGenerationSource } from "@/lib/media/target-source-revision";
 import { enqueuePersistedMediaTask } from "@/lib/media/task-submit";
@@ -19,7 +22,7 @@ import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
 import { resolveVideoModelLimits } from "@/lib/media/video-segment-plan";
 import { normalizeVideoProductionParameters, resolveVideoProductionCapabilities, videoProductionIssues } from "@/lib/media/video-production-capabilities";
 import { resolveVideoVoiceReferences } from "@/lib/media/video-voice-references";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { BillingError } from "@/lib/billing/service";
 import { lockVideoAudioPerformance } from "@/lib/media/director-prompt-locks";
 import { soundPolicyAudioMode } from "@/lib/production-configuration/contract";
@@ -86,11 +89,13 @@ export async function POST(request: Request, context: Context) {
     });
     if (!compiled.prompt.trim())
       return reply({ message: "请先填写提示词" }, 400);
-    const mediaDefaults = await loadUserRuntimeSettings(user.id);
+    const mediaDefaults = await loadProjectMediaDefaults(user.id, projectId);
     const mode = compiled.references.some((item) => item.role === "last_frame")
       ? "first-last"
       : "reference";
-    if (node.panelId) {
+    const targets = input.kind === "image" ? canvasAssetTargets(node, document.data) : [];
+    const owner = targets[0];
+    if (node.panelId && !owner) {
       const panel = await prisma.storyboardPanel.findFirst({
         where: {
           id: node.panelId,
@@ -215,7 +220,20 @@ export async function POST(request: Request, context: Context) {
       )
         return reply({ message: "首尾帧模式需要同时连接首帧和尾帧" }, 400);
     }
-    const rawStandalonePrompt = [getProjectArtStyleDirective(episode.project.config?.artStyle ?? "realistic", "zh"), compiled.prompt].filter(Boolean).join("\n\n");
+    const assetRequest = owner ? await prepareProjectImageRequest({
+      userId: user.id,
+      projectId,
+      targetType: owner.entityType,
+      targetId: owner.entityId,
+      channelId: input.channelId,
+      model: input.model,
+      prompt: compiled.prompt,
+      mediaDefaults,
+    }, compiled.referenceImages) : undefined;
+    const referenceImages = assetRequest?.referenceImages ?? compiled.referenceImages;
+    const rawStandalonePrompt = assetRequest?.prompt ?? applyProjectArtStyle(
+      compiled.prompt, episode.project.config?.artStyle ?? "american-comic", "zh",
+    );
     const productionConfiguration = await resolveProductionRequestConfiguration(user.id, { projectId, episodeId });
     const productionCapabilities = input.kind === "video" ? resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol, capabilities: JSON.parse(model.capabilitiesJson || "{}") }) : undefined;
     const capabilityIssues = productionCapabilities ? videoProductionIssues(productionCapabilities, productionConfiguration.sound) : [];
@@ -225,20 +243,20 @@ export async function POST(request: Request, context: Context) {
     if (!input.preview) assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
     const standalonePrompt = input.kind === "video" ? lockVideoAudioPerformance(rawStandalonePrompt, { soundPolicy: productionConfiguration.sound }) : rawStandalonePrompt;
     const parameters = input.kind === "image"
-      ? { ratio: mediaDefaults.imageGenerationRatio, resolution: mediaDefaults.imageGenerationResolution, count: mediaDefaults.imageGenerationCount, n: mediaDefaults.imageGenerationCount, quality: mediaDefaults.imageGenerationQuality, format: "png" }
+      ? assetRequest?.parameters ?? projectImageParameters({ mediaDefaults })
       : { ratio: videoParameters!.ratio, resolution: videoParameters!.resolution, duration: videoParameters!.duration, videoMode: mode, audioMode: soundPolicyAudioMode(productionConfiguration.sound), format: "mp4" };
     const generationRequest = {
       productionConfiguration,
       productionCapabilities,
       prompt: standalonePrompt,
       ...parameters,
-      ...(compiled.referenceImages.length ? { referenceImages: compiled.referenceImages } : {}),
+      ...(referenceImages.length ? { referenceImages } : {}),
       ...(referenceAudios.length ? { referenceAudios } : {}),
     };
     const requestHash = mediaRequestPreviewFingerprint([{ model: input.model, channelId: input.channelId, request: generationRequest }]);
     if (input.preview)
       return reply({
-        prompt: standalonePrompt,
+        prompt: sanitizeMediaPrompt(standalonePrompt).prompt,
         references: compiled.references,
         productionConfiguration,
         configurationHash: productionConfigurationFingerprint(productionConfiguration),
@@ -262,10 +280,10 @@ export async function POST(request: Request, context: Context) {
       model: input.model,
       request: {
         ...generationRequest,
-        canvasInputFingerprint: fingerprintCanvasGenerationSource({ prompt: compiled.prompt, references: compiled.references, targets: input.kind === "image" ? canvasAssetTargets(node, document.data) : [], kind: input.kind }),
+        canvasInputFingerprint: fingerprintCanvasGenerationSource({ prompt: compiled.prompt, references: compiled.references, targets, kind: input.kind }),
         canvasRevision: canvas.revision,
         canvasPromptVersionId: node.promptVersions?.at(-1)?.id,
-        canvasAssetTargets: input.kind === "image" ? canvasAssetTargets(node, document.data) : [],
+        canvasAssetTargets: targets,
       },
     });
     await store.create(task);

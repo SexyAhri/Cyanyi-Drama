@@ -8,6 +8,7 @@ import {
   panelCard,
 } from "./canvas-view-model";
 import { syncCanvasProduction } from "./canvas-production-sync";
+import { canvasAssetSource } from "@/lib/studio/canvas-document";
 
 export const EPISODE_CANVAS_LAYOUT_VERSION = 4;
 
@@ -43,9 +44,14 @@ export function buildEpisodeCanvasGraph(
   const orderedPanels = [...panels].sort((a, b) => a.panelIndex - b.panelIndex);
   const nodes = document.nodes.filter((node) => !node.sourceEpisodeId).map((node) => ({ ...node }));
   const removedIds = new Set<string>();
+  const generatedEdge = (edge: CanvasDocument["edges"][number]) =>
+    edge.purpose === "episode_bridge" ? edge.id.startsWith("episode-bridge-") :
+      (edge.purpose === "shot_video" || edge.purpose === "shot_sequence" || edge.purpose === "story_asset") &&
+        edge.id.startsWith(`episode-${edge.purpose}-`);
   function branches(parentId: string, kind: "image" | "video") {
     const parent = nodes.find(node => node.id === parentId);
     return nodes.filter((node) => node.kind === kind &&
+      (kind !== "image" || canvasAssetSource(node, document)?.id === parentId) &&
       (kind !== "video" || !node.panelId || node.panelId === parent?.panelId) && document.edges.some(
       (edge) => edge.from === parentId && edge.to === node.id,
     ));
@@ -58,6 +64,7 @@ export function buildEpisodeCanvasGraph(
     // Anything with saved media, an active task or user edits remains a candidate.
     if (manual.length && auto && !auto.assetId && !auto.modelId &&
         !auto.promptVersions?.length && !protectedNodeIds.has(auto.id) &&
+        !document.edges.some(edge => edge.from === auto.id || (edge.to === auto.id && !generatedEdge(edge))) &&
         auto.text === templatePrompt && (!auto.videoText || auto.videoText === templatePrompt)) {
       removedIds.add(auto.id);
     }
@@ -124,8 +131,6 @@ export function buildEpisodeCanvasGraph(
   );
   const existingIds = new Set(nodes.map((node) => node.id));
   const usedAssetIds = new Set<string>();
-  const generatedEdge = (edge: CanvasDocument["edges"][number]) =>
-    edge.id.startsWith("episode-");
   const edges = document.edges.filter((edge) => !generatedEdge(edge));
   const addEdge = (
     from: string,
@@ -134,8 +139,11 @@ export function buildEpisodeCanvasGraph(
   ) => {
     if (edges.some((edge) => edge.from === from && edge.to === to && edge.purpose === purpose)) return;
     const prefix = purpose === "episode_bridge" ? "episode-bridge" : `episode-${purpose}`;
+    const id = `${prefix}-${from.slice(-20)}-${to.slice(-20)}`;
+    // A manually reassigned edge keeps its original ID and chosen purpose.
+    if (edges.some(edge => edge.id === id && edge.from === from && edge.to === to)) return;
     edges.push({
-      id: `${prefix}-${from.slice(-20)}-${to.slice(-20)}`,
+      id,
       from,
       to,
       purpose,
@@ -184,12 +192,16 @@ export function buildEpisodeCanvasGraph(
     const id = `episode-asset-image-${asset.id}`;
     const reused = reuseBranches(asset.id, "image", id, linkedCanvasAsset(asset, catalog)?.generationPrompt ?? "");
     if (reused.length) {
-      for (const branch of reused) branch.episodeLayer = "asset_image";
-      if (!edges.some((edge) => edge.from === asset.id && edge.to === reused[0].id))
-        addEdge(asset.id, reused[0].id, "story_asset");
+      for (const branch of reused) {
+        if (!edges.some((edge) => edge.from === asset.id && edge.to === branch.id))
+          addEdge(asset.id, branch.id, "story_asset");
+      }
       continue;
     }
     const existing = nodes.find((node) => node.id === id);
+    // A user can detach a sheet or give it a different owner while retaining
+    // its original ID. Do not recreate the old relation over their own inputs.
+    if (existing && document.edges.some(edge => edge.to === id && !generatedEdge(edge))) continue;
     const prompt = linkedCanvasAsset(asset, catalog)?.generationPrompt ?? "";
     const image = {
       ...existing,
@@ -258,9 +270,12 @@ export function arrangeEpisodeCausalGraph(
   const stepX = CARD_WIDTH + 160;
   const stepY = CARD_HEIGHT + 100;
   const t = (zh: string, en: string) => locale === "en" ? en : zh;
+  const imageOwners = new Map(document.nodes.filter(node => node.episodeLayer === "asset_image")
+    .map(node => [node.id, canvasAssetSource(node, document)?.id]));
   const children = (parent: CanvasDocument["nodes"][number]) => document.nodes.filter(node =>
     (node.kind === "image" || node.kind === "video" || node.kind === "audio") &&
     !positions.has(node.id) &&
+    (!imageOwners.has(node.id) || imageOwners.get(node.id) === parent.id) &&
     (document.edges.some(edge => edge.from === parent.id && edge.to === node.id) ||
       (parent.kind === "panel" && node.panelId === parent.panelId)),
   ).sort((a, b) => ["video", "image", "audio"].indexOf(a.kind) - ["video", "image", "audio"].indexOf(b.kind));

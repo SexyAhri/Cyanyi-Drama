@@ -78,7 +78,8 @@ export function CanvasInspector({
   onSelectNode: (id: string) => void;
 }) {
   const t = (zh: string, en: string) => (locale === "en" ? en : zh);
-  const panel = panels.find((item) => item.id === node?.panelId);
+  const assetImage = node?.kind === "image" && node.episodeLayer === "asset_image";
+  const panel = assetImage ? undefined : panels.find((item) => item.id === node?.panelId);
   const kind = node?.outputKind ?? (node?.kind === "video" ? "video" : "image");
   const compiled = node ? compileCanvasInput(document, node, kind) : undefined;
   const from = document.nodes.find((item) => item.id === edge?.from);
@@ -352,7 +353,7 @@ export function CanvasInspector({
                 </div>
               </details>
             )}
-            {generating && !panel && (
+            {generating && !panel && !assetImage && (
               <label className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
                 {t("关联正式镜头", "Link to production shot")}
                 <NativeSelect
@@ -431,7 +432,7 @@ export function CanvasInspector({
                     )}
               </Button>
             ))}
-            {node.panelId && node.assetId && (
+            {node.panelId && !assetImage && node.assetId && (
               <Button
                 size="sm"
                 variant="outline"

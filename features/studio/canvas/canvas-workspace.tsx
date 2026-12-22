@@ -3,7 +3,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type PointerEvent } from "react";
 import { GitBranch, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -144,7 +144,7 @@ export function CanvasWorkspace({
   const cacheRevision = useStudioCacheRevision();
   const assetRevision = `${getTaskOutputRevision(snapshot.tasks)}|${getWorkflowOutputRevision(snapshot.workflows)}`;
   const lastAssetRevision = useRef<string | undefined>(undefined);
-  const { document, current, replace } = state;
+  const { document, current, replace, save, refresh } = state;
   const arrowId = `canvas-arrow-${useId().replace(/:/g, "")}`;
   const [catalog, setCatalog] = useState<ProjectAssetCatalog | undefined>(() => peekStudioCache<ProjectAssetCatalog>(`/api/projects/${encodeURIComponent(projectId)}/asset-catalog`));
   const [storyboard, setStoryboard] = useState<StudioStoryboardData | undefined>(() => peekStudioCache<StudioStoryboardData>(`${url.replace(/\/canvas$/, "")}/storyboard`));
@@ -197,6 +197,9 @@ export function CanvasWorkspace({
   }>();
   const t = (zh: string, en: string) => (locale === "en" ? en : zh);
   const active = document.nodes.find((node) => selected.has(node.id));
+  const reviewable = document.nodes.filter(node =>
+    selected.has(node.id) && ["panel", "image", "video"].includes(node.kind),
+  );
   const activeEdge = document.edges.find((edge) => edge.id === edgeId);
   const reusableIds = useMemo(() => new Set(document.nodes.filter(node => isReusableCanvasBranch(node, document, catalog, snapshot.tasks)).map(node => node.id)), [document, catalog, snapshot.tasks]);
   const hiddenIds = useMemo(() => new Set(showReusableBranches ? [] : [...reusableIds].filter(id => !selected.has(id))), [showReusableBranches, reusableIds, selected]);
@@ -348,7 +351,7 @@ export function CanvasWorkspace({
         false,
       );
   }
-  function locate(node: CanvasCard) {
+  const locate = useCallback((node: CanvasCard) => {
     const rect = container.current?.getBoundingClientRect();
     const k = current.current.viewport.k;
     replace(
@@ -362,7 +365,7 @@ export function CanvasWorkspace({
       },
       false,
     );
-  }
+  }, [current, replace]);
   function createBranch(source: CanvasCard, kind: "image" | "video") {
     if (busyRef.current) return;
     const media = nodeMedia(source, catalog, panels, current.current);
@@ -383,10 +386,11 @@ export function CanvasWorkspace({
       !hasImage &&
       ["character", "location", "prop"].includes(source.kind) &&
       Boolean(source.entityId);
+    const assetImage = kind === "image" && linkedAsset;
     const branchSource =
       media?.kind === "image" && !linkedAsset
         ? { ...source, assetId: media.id }
-        : assetOnlySource && assetPrompt
+        : !assetImage && assetOnlySource && assetPrompt
           ? { ...source, text: source.text || assetPrompt }
           : source;
     const target: CanvasCard = {
@@ -394,20 +398,13 @@ export function CanvasWorkspace({
       kind,
       outputKind: kind,
       title: `${source.title} · ${kindLabel(kind, locale)}`.slice(0, 300),
-      text:
-        kind === "image"
-          ? hasImage
-            ? [assetPrompt, source.text]
-                .filter(Boolean)
-                .join("\n\n")
-                .slice(0, 30000)
-            : assetOnlySource
-            ? [assetPrompt, source.text]
-                .filter(Boolean)
-                .join("\n\n")
-                .slice(0, 30000)
-            : ""
-          : "",
+      text: kind === "image" && (hasImage || assetOnlySource)
+        ? [...new Set([assetPrompt?.trim(), source.text.trim()])].filter(Boolean).join("\n\n").slice(0, 30000)
+        : "",
+      ...(assetImage ? {
+        episodeLayer: "asset_image" as const,
+        assetPromptBase: { entityId: `${assetImage.kind}-${assetImage.id}`, prompt: assetImage.generationPrompt },
+      } : {}),
       videoText:
         kind === "video"
           ? source.videoText?.trim() || (assetOnlySource ? assetPrompt ?? "" : "")
@@ -419,7 +416,7 @@ export function CanvasWorkspace({
       ? kind === "video"
         ? "first_frame"
         : "reference"
-      : "context";
+      : assetImage ? "story_asset" : "context";
     const error = canvasConnectionError(hasImage ? { ...branchSource, assetId: media.id } : branchSource, target, purpose);
     if (error) {
       toast.error(error);
@@ -602,12 +599,12 @@ export function CanvasWorkspace({
         toast.error("请等待当前提交完成");
         return false;
       }
-      const saved = await state.save();
+      const saved = await save();
       if (!saved) toast.error("画布尚未保存，请重试保存或导出备份");
       return saved;
     });
     return () => registerBeforeLeave(undefined);
-  }, [registerBeforeLeave, state.save]);
+  }, [registerBeforeLeave, save]);
   useEffect(() => {
     const abort = new AbortController();
     const outputChanged = lastAssetRevision.current !== undefined && lastAssetRevision.current !== assetRevision;
@@ -640,10 +637,10 @@ export function CanvasWorkspace({
         toast.error(
           shots.reason instanceof Error ? shots.reason.message : "分镜加载失败",
         );
-      if (outputChanged && !busyRef.current) void state.refresh();
+      if (outputChanged && !busyRef.current) void refresh();
     });
     return () => abort.abort();
-  }, [projectId, episodeId, assetRevision, cacheRevision, url]);
+  }, [projectId, episodeId, assetRevision, cacheRevision, url, refresh]);
 
   useEffect(() => {
     if (!productionReady || state.loading || busy || !storyboard || !catalog) return;
@@ -676,7 +673,7 @@ export function CanvasWorkspace({
     );
   }, [productionReady, catalog, panels, snapshot.project.episodes, snapshot.tasks, episodeId, current]);
 
-  useEffect(() => {
+  const initializeView = useEffectEvent(() => {
     if (!productionReady || state.loading || !storyboard || layoutInitialized.current) return;
     if (!catalog && panels.length) return;
     layoutInitialized.current = true;
@@ -687,7 +684,8 @@ export function CanvasWorkspace({
         if (needsEpisodeCanvasLayout(current.current, graph)) {
           const arranged = arrangeEpisodeCausalGraph(graph, panels, locale);
           replace(arranged);
-          requestAnimationFrame(() => showEpisodeStart(arranged));
+          if (panels.some(panel => panel.id === focusedPanelId)) focusApplied.current = "";
+          else showEpisodeStart(arranged);
         }
         return;
       }
@@ -703,7 +701,10 @@ export function CanvasWorkspace({
     }
     if (current.current.layoutMode) return;
     showBranches();
-  }, [productionReady, state.loading, storyboard, catalog, currentEpisodeGraph]);
+  });
+  useEffect(() => {
+    if (!state.loading && productionReady && storyboard) initializeView();
+  }, [productionReady, state.loading, storyboard, catalog]);
 
   function assembleEpisodeGraph() {
     if (busyRef.current || !catalog || !panels.length) return;
@@ -711,7 +712,7 @@ export function CanvasWorkspace({
     if (!graph) return;
     const arranged = arrangeEpisodeCausalGraph(graph, panels, locale);
     replace(arranged);
-    requestAnimationFrame(() => showEpisodeStart(arranged));
+    showEpisodeStart(arranged);
   }
   useEffect(() => {
     if (state.loading || busy || !layoutInitialized.current || document.layoutMode !== "episode" || !catalog || !panels.length) return;
@@ -726,13 +727,15 @@ export function CanvasWorkspace({
       focusApplied.current === focusedPanelId
     )
       return;
+    // A saved shot is usable even when the separate asset catalogue is offline.
+    const savedNode = current.current.nodes.find(node =>
+      node.kind === "panel" && node.panelId === focusedPanelId,
+    );
     const panel = panels.find((panel) => panel.id === focusedPanelId);
-    if (!panel) return;
+    const node = savedNode ?? (panel && productionReady ? panelCard(panel, 0) : undefined);
+    if (!node) return;
     focusApplied.current = focusedPanelId;
-    const node =
-      current.current.nodes.find((node) => node.panelId === panel.id) ??
-      panelCard(panel, 0);
-    if (!current.current.nodes.some((item) => item.id === node.id)) {
+    if (!savedNode) {
       const added = {
         ...current.current,
         nodes: [...current.current.nodes, node],
@@ -745,10 +748,10 @@ export function CanvasWorkspace({
     }
     choose(node.id);
     locate(current.current.nodes.find((item) => item.id === node.id)!);
-  }, [focusedPanelId, state.loading, storyboard]);
+  }, [focusedPanelId, state.loading, productionReady, panels, current, replace, locale, locate]);
   useEffect(() => {
     onContextChange(active ? canvasSelection(active) : undefined);
-  }, [active?.id, active?.title, active?.panelId, onContextChange]);
+  }, [active, onContextChange]);
   useEffect(() => {
     onSelectionsChange(document.nodes.map(canvasSelection));
   }, [document.nodes, onSelectionsChange]);
@@ -762,7 +765,7 @@ export function CanvasWorkspace({
       onContextChange(canvasSelection(node));
     });
     return () => registerSelectNode(undefined);
-  }, [registerSelectNode, onContextChange]);
+  }, [registerSelectNode, onContextChange, current, locate]);
   useEffect(() => {
     registerEditPanel((nodeId) => {
       const node = current.current.nodes.find((node) => node.id === nodeId);
@@ -772,58 +775,59 @@ export function CanvasWorkspace({
       setEditingPanelId(node.panelId);
     });
     return () => registerEditPanel(undefined);
-  }, [registerEditPanel]);
+  }, [registerEditPanel, current, locate]);
+  const movePointer = useEffectEvent((event: globalThis.PointerEvent) => {
+    const drag = gesture.current;
+    if (!drag) return;
+    const dx = (event.clientX - drag.startX) / current.current.viewport.k,
+      dy = (event.clientY - drag.startY) / current.current.viewport.k;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+    if (!drag.moved && drag.nodes) state.checkpoint();
+    drag.moved = true;
+    if (drag.nodes) {
+      const positions = new Map(
+        drag.nodes.map((node) => [
+          node.id,
+          { x: node.x + dx, y: node.y + dy },
+        ]),
+      );
+      replace(
+        {
+          ...current.current,
+          nodes: current.current.nodes.map((node) =>
+            positions.has(node.id)
+              ? { ...node, ...positions.get(node.id) }
+              : node,
+          ),
+        },
+        false,
+      );
+    } else if (drag.origin) {
+      const p = point(event.clientX, event.clientY),
+        box = {
+          x: Math.min(p.x, drag.origin.x),
+          y: Math.min(p.y, drag.origin.y),
+          w: Math.abs(p.x - drag.origin.x),
+          h: Math.abs(p.y - drag.origin.y),
+        };
+      setMarquee(box);
+      const ids = current.current.nodes
+        .filter(
+          (node) =>
+            !hiddenIds.has(node.id) &&
+            node.x + CARD_WIDTH >= box.x &&
+            node.x <= box.x + box.w &&
+            node.y + CARD_HEIGHT >= box.y &&
+            node.y <= box.y + box.h,
+        )
+        .map((node) => node.id);
+      setSelected(
+        (previous) => new Set(drag.add ? [...previous, ...ids] : ids),
+      );
+    }
+  });
   useEffect(() => {
-    const move = (event: globalThis.PointerEvent) => {
-      const drag = gesture.current;
-      if (!drag) return;
-      const dx = (event.clientX - drag.startX) / current.current.viewport.k,
-        dy = (event.clientY - drag.startY) / current.current.viewport.k;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
-      if (!drag.moved && drag.nodes) state.checkpoint();
-      drag.moved = true;
-      if (drag.nodes) {
-        const positions = new Map(
-          drag.nodes.map((node) => [
-            node.id,
-            { x: node.x + dx, y: node.y + dy },
-          ]),
-        );
-        replace(
-          {
-            ...current.current,
-            nodes: current.current.nodes.map((node) =>
-              positions.has(node.id)
-                ? { ...node, ...positions.get(node.id) }
-                : node,
-            ),
-          },
-          false,
-        );
-      } else if (drag.origin) {
-        const p = point(event.clientX, event.clientY),
-          box = {
-            x: Math.min(p.x, drag.origin.x),
-            y: Math.min(p.y, drag.origin.y),
-            w: Math.abs(p.x - drag.origin.x),
-            h: Math.abs(p.y - drag.origin.y),
-          };
-        setMarquee(box);
-        const ids = current.current.nodes
-          .filter(
-            (node) =>
-              !hiddenIds.has(node.id) &&
-              node.x + CARD_WIDTH >= box.x &&
-              node.x <= box.x + box.w &&
-              node.y + CARD_HEIGHT >= box.y &&
-              node.y <= box.y + box.h,
-          )
-          .map((node) => node.id);
-        setSelected(
-          (previous) => new Set(drag.add ? [...previous, ...ids] : ids),
-        );
-      }
-    };
+    const move = (event: globalThis.PointerEvent) => movePointer(event);
     const end = () => {
       gesture.current = null;
       setMarquee(undefined);
@@ -838,7 +842,7 @@ export function CanvasWorkspace({
       window.removeEventListener("pointercancel", end);
       window.removeEventListener("blur", end);
     };
-  }, [current, replace, hiddenIds]);
+  }, []);
   function dragNode(node: CanvasCard, event: PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0 || busyRef.current) return;
     event.preventDefault();
@@ -857,40 +861,41 @@ export function CanvasWorkspace({
       moved: false,
     };
   }
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      busyRef.current ||
+      !container.current?.contains(window.document.activeElement) ||
+      (event.target instanceof Element &&
+        event.target.closest("input,textarea,select,[contenteditable=true]"))
+    )
+      return;
+    const modifier = event.ctrlKey || event.metaKey;
+    if (modifier && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      state.undo(event.shiftKey);
+    }
+    if (modifier && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      setSelected(new Set(current.current.nodes.map((node) => node.id)));
+    }
+    if (modifier && event.key.toLowerCase() === "d") {
+      event.preventDefault();
+      duplicate();
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      remove();
+    }
+    if (event.key === "Escape") {
+      setSelected(new Set());
+      setEdgeId(undefined);
+    }
+  });
   useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (
-        busyRef.current ||
-        !container.current?.contains(window.document.activeElement) ||
-        (event.target instanceof Element &&
-          event.target.closest("input,textarea,select,[contenteditable=true]"))
-      )
-        return;
-      const modifier = event.ctrlKey || event.metaKey;
-      if (modifier && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        state.undo(event.shiftKey);
-      }
-      if (modifier && event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        setSelected(new Set(current.current.nodes.map((node) => node.id)));
-      }
-      if (modifier && event.key.toLowerCase() === "d") {
-        event.preventDefault();
-        duplicate();
-      }
-      if (event.key === "Delete" || event.key === "Backspace") {
-        event.preventDefault();
-        remove();
-      }
-      if (event.key === "Escape") {
-        setSelected(new Set());
-        setEdgeId(undefined);
-      }
-    };
+    const key = (event: KeyboardEvent) => handleShortcut(event);
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [selected, edgeId]);
+  }, []);
   async function savePanel(panel: StudioStoryboardPanel) {
     const fresh = await loadStudioStoryboard(projectId, episodeId);
     const existing = fresh.storyboard?.panels.find(
@@ -1073,11 +1078,7 @@ export function CanvasWorkspace({
   }
   async function startReview() {
     if (busyRef.current) return;
-    const nodes = current.current.nodes.filter(
-      (node) =>
-        selected.has(node.id) &&
-        ["panel", "image", "video"].includes(node.kind),
-    );
+    const nodes = reviewable;
     if (!nodes.length) {
       toast.error("请选择需要生成的图片、视频或镜头");
       return;
@@ -1431,6 +1432,7 @@ export function CanvasWorkspace({
     showReusableBranches,
     onToggleReusableBranches: () => setShowReusableBranches(value => !value),
     selectedCount: selected.size,
+    reviewCount: reviewable.length,
     canUndo: state.canUndo,
     canRedo: state.canRedo,
     outlineOpen,
@@ -1938,10 +1940,9 @@ export function CanvasWorkspace({
         <DialogContent className="sm:max-w-2xl">
           <DialogTitle>{t("生成前审核", "Review generation")}</DialogTitle>
           <DialogDescription>
-            {t(
-              "确认保存的提示词、模型和输入。视频同步生成对白、画外音、心声和场景声音，字幕在项目后期合成。",
-              "Review saved prompts and inputs. Generate dialogue, voiceover, inner monologue and scene sound with the video; compose subtitles in post.",
-            )}
+            {review.some(({ node }) => (node.outputKind ?? node.kind) === "video")
+              ? t("视频同步生成对白和场景声音，字幕在后期合成。", "Videos include dialogue and scene audio. Subtitles are added in post.")
+              : t("核对模型、参考图和实际提示词。", "Check the model, reference images and final prompt.")}
           </DialogDescription>
           <div className="max-h-[60vh] space-y-4 overflow-y-auto">
             {reviewPreparing ? (
@@ -1962,23 +1963,19 @@ export function CanvasWorkspace({
                   {item.model ? getStudioModelName(item.model) : t("未配置模型", "No model configured")}
                   {item.model?.channelName.trim() ? ` · ${item.model.channelName.trim()}` : ""}
                 </p>
-                <p className="text-xs">
+                {item.references.length > 0 && <p className="text-xs">
                   {t("画布关系与说明：", "Canvas connections and notes: ")}
-                  {item.references.join(" / ") ||
-                    t(
-                      "没有画布连线。正式镜头参考以下方实际请求为准。",
-                      "No canvas connections. Production shot references are listed below.",
-                    )}
-                </p>
+                  {item.references.join(" / ")}
+                </p>}
                 <CanvasReferencePreview references={item.actualReferences} catalog={catalog} locale={locale} />
-                <details className="mt-2" open>
+                {item.finalPrompt && <details className="mt-2" open>
                   <summary className="cursor-pointer text-xs">
                     {t("实际提示词", "Submitted prompt")}
                   </summary>
                   <p className="mt-2 whitespace-pre-wrap text-xs leading-6">
-                    {item.finalPrompt ?? item.prompt}
+                    {item.finalPrompt}
                   </p>
-                </details>
+                </details>}
                 {item.productionParameters ? <details className="mt-2"><summary className="cursor-pointer rounded py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring">{locale === "en" ? "Actual request parameters" : "实际请求参数"}</summary><pre className="mt-2 whitespace-pre-wrap break-all rounded-md border p-3 text-xs">{JSON.stringify(item.productionParameters, null, 2)}</pre></details> : null}
                 {item.error && (
                   <p role="alert" className="mt-2 text-xs text-destructive">

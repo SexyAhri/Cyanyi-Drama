@@ -39,6 +39,26 @@ describe("canvas generation shares real project references", () => {
     expect((await resolve(doc)).references[0].assetId).toBe("own-output");
     expect(mocks.media).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ task: expect.objectContaining({ userId: "owner", projectId: "project", episodeId: "episode", targetId: image.id, status: "succeeded" }) }) }));
   });
+  it("never borrows a shot frame as a missing asset sheet reference", async () => {
+    const image: CanvasCard = { ...node, id: "legacy-sheet", episodeLayer: "asset_image", panelId: "old-shot" };
+    const doc = document(image);
+    doc.nodes.push(source);
+    doc.edges.push({ id: "asset", from: source.id, to: image.id, purpose: "story_asset" });
+    mocks.location.mockResolvedValue(null);
+    mocks.panel.mockResolvedValue({ imageAssetId: "unrelated-shot" });
+    await expect(resolve(doc)).rejects.toThrow("还没有可用图片");
+    expect(mocks.panel).not.toHaveBeenCalled();
+  });
+  it("does not repeat inherited sheet text, while preserving added context", async () => {
+    const image: CanvasCard = { ...node, episodeLayer: "asset_image", text: "设定，加入绿植" };
+    const note: CanvasCard = { ...node, kind: "text", id: "note", title: "补充", text: "清晨" };
+    const doc: CanvasDocument = {
+      ...document(), nodes: [source, image, note],
+      edges: [source, note].map(item => ({ id: item.id, from: item.id, to: image.id, purpose: "context" })),
+    };
+    const result = await resolveCanvasGeneration({ document: doc, node: image, kind: "image", userId: "owner", projectId: "project", episodeId: "episode" });
+    expect(result.prompt).toBe("设定，加入绿植\n\n补充：清晨");
+  });
   it("supports character and prop selected references", async () => {
     mocks.character.mockResolvedValue({ imageAssetId: "character-baseline" });
     expect((await resolve(document({ ...source, kind: "character" }))).references[0].assetId).toBe("character-baseline");

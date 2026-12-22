@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createMediaTask } from "@/lib/media/task-contract";
 import type { ProjectAssetCatalog, ProjectMediaAsset, StudioStoryboardPanel } from "../types";
 import type { CanvasCard, CanvasDocument } from "./types";
-import { canvasAssetSource } from "@/lib/studio/canvas-document";
+import { canvasAssetSource, canvasAssetTargets, compileCanvasInput } from "@/lib/studio/canvas-document";
 import { buildEpisodeCanvasGraph, needsEpisodeCanvasLayout } from "./canvas-layout";
 import { canvasImageAvailability, canvasNodeTask, nodeCandidates, nodeMedia } from "./canvas-view-model";
 
@@ -65,6 +65,24 @@ describe("canvas uses shared workflow assets", () => {
   });
   it("still reads older automatic branches without a document argument", () => {
     expect(nodeMedia({ ...branch, id: "episode-asset-image-location-courtyard" }, catalog())?.id).toBe("baseline");
+  });
+  it.each(["manual", "automatic"])("keeps the %s sheet owner distinct from extra references and notes", type => {
+    const sheet: CanvasCard = type === "automatic"
+      ? { ...branch, id: "episode-asset-image-location-courtyard" }
+      : { ...branch, assetPromptBase: { entityId: "location-courtyard", prompt: "庭院设定" } };
+    const other: CanvasCard = { ...entity, id: "character-other", kind: "character", entityId: "other", title: "人物" };
+    const note: CanvasCard = { id: "note", kind: "text", title: "补充", text: "晨光", x: 0, y: 0 };
+    const graph: CanvasDocument = { ...doc, nodes: [other, note, entity, sheet], edges: [
+      { id: "other", from: other.id, to: sheet.id, purpose: "reference" },
+      { id: "note", from: note.id, to: sheet.id, purpose: "context" },
+      { id: "origin", from: entity.id, to: sheet.id, purpose: "reference" },
+    ] };
+    expect(canvasAssetTargets(sheet, graph)).toEqual([{ entityType: "location", entityId: "courtyard" }]);
+    expect(compileCanvasInput(graph, sheet, "image").prompt).toBe("我的编辑\n\n补充：晨光");
+    graph.edges = graph.edges.filter(edge => edge.id !== "origin");
+    expect(canvasAssetTargets(sheet, graph)).toEqual([]);
+    expect(nodeMedia(sheet, catalog(), [], graph)).toBeUndefined();
+    expect(compileCanvasInput(graph, sheet, "image").inputs).toHaveLength(2);
   });
   it("shows shared candidate task progress and failures on entities and branches", () => {
     const tasks = [task("candidate-1", "failed"), task("candidate-2")];

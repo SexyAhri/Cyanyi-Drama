@@ -3,7 +3,7 @@ import type { CanvasDocument } from "./types";
 function content(document: CanvasDocument) {
   return JSON.stringify({
     nodes: document.nodes
-      .map(({ x, y, ...node }) => node)
+      .map(node => ({ ...node, x: undefined, y: undefined }))
       .sort((a, b) => a.id.localeCompare(b.id)),
     edges: [...document.edges].sort((a, b) => a.id.localeCompare(b.id)),
   });

@@ -202,7 +202,7 @@ function inheritedCanvasAsset(node: CanvasCard, catalog?: ProjectAssetCatalog, d
   if (!catalog || node.kind !== "image") return;
   const source = canvasAssetSource(node, document);
   if (source) return linkedCanvasAsset(source, catalog);
-  if (document?.edges.some(edge => edge.to === node.id && document.nodes.some(parent => parent.id === edge.from && parent.entityId && ["character", "location", "prop"].includes(parent.kind)))) return;
+  if (document) return;
   if (!node.id.startsWith(prefix)) return;
   return canvasAssetEntities(catalog).get(node.id.slice(prefix.length));
 }
@@ -225,7 +225,7 @@ export function isReusableCanvasBranch(node: CanvasCard, document: CanvasDocumen
   if (node.kind !== "image" || !catalog) return false;
   const incoming = document.edges.filter(edge => edge.to === node.id);
   const parent = document.nodes.find(source => source.id === incoming[0]?.from);
-  if (incoming.length !== 1 || !parent || node.title !== `${parent.title} · 图片`.slice(0, 300) || document.edges.some(edge => edge.from === node.id)) return false;
+  if (incoming.length !== 1 || incoming[0].purpose === "reference" || !parent || node.title !== `${parent.title} · 图片`.slice(0, 300) || document.edges.some(edge => edge.from === node.id)) return false;
   // Legacy generated branches can duplicate the baseline already shown on the asset.
   // Fold only a single adopted result with no pending work or prompt edits.
   const parentEntity = linkedCanvasAsset(parent, catalog);
@@ -256,7 +256,7 @@ export function canvasCardSummary(node: CanvasCard, catalog: ProjectAssetCatalog
   const entity = linkedCanvasAsset(node, catalog);
   if (entity)
     return entity.visualProfile?.spec.shapeAndStructure || entity.description || entity.name;
-  const inherited = inheritedCanvasAsset(node, catalog, document) ?? (parent && linkedCanvasAsset(parent, catalog));
+  const inherited = inheritedCanvasAsset(node, catalog, document);
   if (inherited)
     return locale === "en" ? `Image candidates for ${inherited.name}. Select to review or create a new version.` : `${inherited.name}的参考图候选。点击查看或生成新版本。`;
 }

@@ -4,6 +4,7 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select";
 import { useState } from "react";
+import Image from "next/image";
 import { X, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type {
@@ -195,9 +196,11 @@ export function CanvasLibrary({
                     title={`${card.title} · ${t("添加到画布", "Add to canvas")}`}
                     className="min-w-0 overflow-hidden rounded-lg border bg-card text-left hover:border-primary focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <div className="flex aspect-video items-center justify-center overflow-hidden bg-muted text-[10px] text-muted-foreground">
+                    <div className="relative flex aspect-video items-center justify-center overflow-hidden bg-muted text-[10px] text-muted-foreground">
                       {asset?.kind === "image" && asset.url ? (
-                        <img
+                        <Image
+                          fill
+                          unoptimized
                           src={asset.url}
                           alt=""
                           loading="lazy"

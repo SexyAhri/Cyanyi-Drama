@@ -40,6 +40,12 @@ export function syncCanvasProduction(
     const patch = (value: Partial<CanvasCard>) => {
       node = { ...node, ...value };
     };
+    // An asset sheet can be used by many shots. A legacy shot link must never
+    // replace its draft or attach the shot's selected frame during synchronization.
+    if (node.kind === "image" && node.episodeLayer === "asset_image" &&
+      (node.panelId || node.detachedPanelId || node.panelPromptBase)) {
+      patch({ panelId: undefined, detachedPanelId: undefined, panelPromptBase: undefined });
+    }
     const panel = node.panelId ? byId.get(node.panelId) : undefined;
     if (node.panelId && !panel) {
       const previous = previousPanels.find(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import type { CanvasDocument } from "./types";
 import { CARD_WIDTH, PORT_Y } from "./canvas-view-model";
 
@@ -17,16 +17,16 @@ export function useCanvasConnections(
   const connect = useRef(onConnect);
   useLayoutEffect(() => { connect.current = onConnect; }, [onConnect]);
 
-  function cancel() {
+  const cancel = useCallback(() => {
     sourceRef.current = undefined; gesture.current = null;
     setSource(undefined); setCursor(undefined); setTarget(undefined);
-  }
-  function complete(to: string) {
+  }, []);
+  const complete = useCallback((to: string) => {
     const from = sourceRef.current;
     if (!from || from === to) return;
     if (!document.current.nodes.some(node => node.id === from) || !document.current.nodes.some(node => node.id === to)) { cancel(); return; }
     connect.current(from, to); cancel();
-  }
+  }, [document, cancel]);
   function begin(from: string, event?: PointerEvent<HTMLButtonElement>) {
     event?.stopPropagation(); event?.preventDefault();
     if (event && event.button !== 0) return;
@@ -64,7 +64,7 @@ export function useCanvasConnections(
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") cancel(); };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", cancel); window.addEventListener("keydown", key); window.addEventListener("blur", cancel);
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); window.removeEventListener("keydown", key); window.removeEventListener("blur", cancel); };
-  }, [container, document]);
+  }, [container, document, complete, cancel]);
 
   return { source, cursor, target, begin, complete, cancel };
 }

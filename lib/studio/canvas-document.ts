@@ -77,6 +77,15 @@ export const canvasDocumentSchema = z.object({
           )
           .max(12)
           .optional(),
+      }).transform((node) => {
+        // Older canvases let an asset sheet keep an unrelated shot binding.
+        // Normalize on read and save, without touching the draft or its history.
+        if (node.kind === "image" && node.episodeLayer === "asset_image") {
+          delete node.panelId;
+          delete node.detachedPanelId;
+          delete node.panelPromptBase;
+        }
+        return node;
       }),
     )
     .max(1000),
@@ -105,15 +114,23 @@ export type CanvasPurpose = z.infer<typeof canvasPurposeSchema>;
 export function canvasAssetSource(node: CanvasCard, document?: CanvasDocument): CanvasCard | undefined {
   if (node.entityId && ["character", "location", "prop"].includes(node.kind)) return node;
   if (node.kind !== "image" || node.episodeLayer !== "asset_image" || !document) return;
-  const parents = document.edges.filter(edge => edge.to === node.id)
-    .flatMap(edge => document.nodes.filter(source => source.id === edge.from && source.entityId && ["character", "location", "prop"].includes(source.kind)));
+  const incoming = document.edges.filter(edge => edge.to === node.id);
+  const bindings = incoming.filter(edge => edge.purpose === "story_asset");
+  // Branches created from an existing picture can have only a reference edge.
+  // Identify their original asset even when the user adds or removes other inputs.
+  const ownerKey = node.assetPromptBase?.entityId ?? (node.id.startsWith("episode-asset-image-")
+    ? node.id.slice("episode-asset-image-".length) : undefined);
+  const parents = (bindings.length ? bindings : incoming)
+    .flatMap(edge => document.nodes.filter(source => source.id === edge.from && source.entityId &&
+      ["character", "location", "prop"].includes(source.kind) &&
+      (bindings.length || !ownerKey || ownerKey === `${source.kind}-${source.entityId}`)));
   const unique = [...new Map(parents.map(parent => [`${parent.kind}:${parent.entityId}`, parent])).values()];
   return unique.length === 1 ? unique[0] : undefined;
 }
 
 /** Only an explicitly marked asset branch owns output; free references never do. */
 export function canvasAssetTargets(node: CanvasCard, document: CanvasDocument) {
-  if (node.kind !== "image" || node.panelId) return [];
+  if (node.kind !== "image") return [];
   const source = canvasAssetSource(node, document);
   return source?.entityId
     ? [{ entityType: source.kind as "character" | "location" | "prop", entityId: source.entityId }]
@@ -190,10 +207,12 @@ export function compileCanvasInput(
         ? [{ edge, source, purpose: canvasEdgePurpose(edge, source) }]
         : [];
     });
+  const owner = kind === "image" && node.kind === "image" ? canvasAssetSource(node, document) : undefined;
   const prompt = [
     kind === "video" ? (node.videoText ?? node.text) : node.text,
     ...inputs
-      .filter((item) => item.purpose === "context")
+      .filter((item) => item.purpose === "context" &&
+        !(item.source.id === owner?.id && node.text.includes(item.source.text.trim())))
       .map((item) => `${item.source.title}：${item.source.text}`),
   ]
     .filter((value) => value?.trim())

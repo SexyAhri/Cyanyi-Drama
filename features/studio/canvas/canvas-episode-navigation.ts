@@ -17,7 +17,7 @@ export async function switchCanvasEpisode(
   const params = new URLSearchParams(search);
   params.set("episode", episodeId);
   params.set("view", "canvas");
-  for (const key of ["panel", "task", "run"]) params.delete(key);
+  for (const key of ["panel", "scene", "asset", "task", "run", "fromShot", "media", "preview"]) params.delete(key);
   navigate(params.toString());
   return true;
 }

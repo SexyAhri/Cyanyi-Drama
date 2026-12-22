@@ -36,6 +36,7 @@ export type CanvasToolbarProps = {
   showReusableBranches: boolean;
   onToggleReusableBranches: () => void;
   selectedCount: number;
+  reviewCount: number;
   canUndo: boolean;
   canRedo: boolean;
   outlineOpen: boolean;
@@ -176,15 +177,17 @@ export function CanvasHeader(props: CanvasToolbarProps) {
 }
 export function CanvasDock(props: CanvasToolbarProps) {
   const t = (zh: string, en: string) => (props.locale === "en" ? en : zh);
+  const reviewLabel = props.selectedCount > 1 && props.reviewCount > 0
+    ? `${t("审核生成", "Review")} ${props.reviewCount}` : t("审核生成", "Review");
   return (
     <div
       data-canvas-no-zoom
-      className="absolute inset-x-3 bottom-4 z-10 flex justify-center"
+      className="@container/dock absolute inset-x-2 bottom-4 z-10 flex justify-center"
     >
       <div
         role="toolbar"
         aria-label={t("画布创作工具", "Canvas creation tools")}
-        className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border bg-background p-1.5 shadow-lg"
+        className="flex max-w-full items-center overflow-x-auto rounded-xl border bg-background p-1 shadow-lg @min-[22rem]/dock:gap-0.5 @min-[28rem]/dock:gap-1 @min-[28rem]/dock:p-1.5"
       >
         <Tool
           icon={MousePointer2}
@@ -198,7 +201,7 @@ export function CanvasDock(props: CanvasToolbarProps) {
           active={props.tool === "pan"}
           onClick={() => props.onTool("pan")}
         />
-        <span className="mx-1 h-5 border-l" />
+        <span className="mx-1 hidden h-5 border-l @min-[28rem]/dock:block" />
         <Tool
           icon={FileText}
           label={t("添加文本", "Add text")}
@@ -223,7 +226,7 @@ export function CanvasDock(props: CanvasToolbarProps) {
           disabled={props.busy}
           onClick={props.onImport}
         />
-        <span className="mx-1 h-5 border-l" />
+        <span className="mx-1 hidden h-5 border-l @min-[28rem]/dock:block" />
         <Tool
           icon={Undo2}
           label={t("撤销", "Undo")}
@@ -244,14 +247,14 @@ export function CanvasDock(props: CanvasToolbarProps) {
         />
         <Button
           size="sm"
-          className="ml-1 shrink-0 rounded-lg"
-          disabled={props.busy || !props.selectedCount}
+          className="shrink-0 rounded-lg px-1 @min-[22rem]/dock:px-2 @min-[28rem]/dock:ml-1"
+          disabled={props.busy || !props.reviewCount}
+          aria-label={reviewLabel}
+          title={!props.reviewCount ? t("请选择镜头、图片或视频节点", "Select a shot, image or video node") : reviewLabel}
           onClick={props.onReview}
         >
-          <Sparkles className="mr-1 size-3.5" />
-          {props.selectedCount > 1
-            ? `${t("审核生成", "Review")} ${props.selectedCount}`
-            : t("审核生成", "Review")}
+          <Sparkles className="size-3.5 @min-[22rem]/dock:hidden @min-[28rem]/dock:block" />
+          <span className="hidden @min-[22rem]/dock:inline">{reviewLabel}</span>
         </Button>
       </div>
     </div>

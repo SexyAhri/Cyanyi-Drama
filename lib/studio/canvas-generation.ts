@@ -51,7 +51,7 @@ export async function resolveCanvasGeneration(input: {
       const entity = canvasAssetSource(item.source, input.document);
       if (entity?.entityId) assetId = await resolveEntityImage(entity, input.userId, input.projectId);
     }
-    if (!assetId && item.source.panelId) {
+    if (!assetId && item.source.panelId && item.source.episodeLayer !== "asset_image") {
       const panel = await prisma.storyboardPanel.findFirst({
         where: {
           id: item.source.panelId,

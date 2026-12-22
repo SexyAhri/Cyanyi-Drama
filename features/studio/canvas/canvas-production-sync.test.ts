@@ -15,6 +15,65 @@ function catalog(summary = "旧庭院设定"): ProjectAssetCatalog {
 const branchId = "episode-asset-image-location-court";
 
 describe("canvas production synchronization", () => {
+  it("removes stale shot bindings before refreshing an asset image, preserving its edits and history", () => {
+    const graph = buildEpisodeCanvasGraph(empty, panels, catalog());
+    const node = graph.nodes.find(item => item.id === branchId)!;
+    const promptVersions = [{ id: "before", kind: "image", prompt: "旧草稿", createdAt: "2026-12-20" }];
+    Object.assign(node, {
+      panelId: "one", detachedPanelId: "two", panelPromptBase: { image: "手改庭院", video: "Video one" },
+      text: "手改庭院", modelId: "custom", assetId: "version", promptVersions,
+    });
+    for (const synced of [syncCanvasProduction(graph, panels, catalog()), buildEpisodeCanvasGraph(graph, panels, catalog())]) {
+      const sheet = synced.nodes.find(item => item.id === branchId)!;
+      expect(sheet.panelId).toBeUndefined();
+      expect(sheet.detachedPanelId).toBeUndefined();
+      expect(sheet.panelPromptBase).toBeUndefined();
+      expect(sheet).toMatchObject({ text: "手改庭院", modelId: "custom", assetId: "version", promptVersions });
+      expect(compileCanvasInput(synced, sheet, "image").prompt).toBe("手改庭院");
+      expect(syncCanvasProduction(synced, panels, catalog())).toBe(synced);
+    }
+    expect(node.panelId).toBe("one");
+  });
+
+  it("does not turn a shot or free image using a reference into the asset sheet on relayout", () => {
+    const graph = buildEpisodeCanvasGraph(empty, panels, catalog());
+    for (const id of ["free", "frame"]) {
+      graph.nodes.push({ id, kind: "image", title: id, text: "参考庭院画夜景", x: 10, y: 20, panelId: id === "frame" ? "one" : undefined });
+      graph.edges.push({ id: id + "-ref", from: "location-court", to: id, purpose: "reference" });
+    }
+    const rebuilt = buildEpisodeCanvasGraph(graph, panels, catalog());
+    expect(rebuilt.nodes.filter(node => node.episodeLayer === "asset_image").map(node => node.id)).toEqual([branchId]);
+    expect(rebuilt.nodes.find(node => node.id === "frame")?.panelId).toBe("one");
+    expect(rebuilt.nodes.find(node => node.id === "free")?.text).toBe("参考庭院画夜景");
+  });
+
+  it("keeps user-reassigned references and notes when a second sheet is added and the graph rebuilt", () => {
+    const graph = buildEpisodeCanvasGraph(empty, panels, catalog());
+    const template = graph.nodes.find(node => node.id === branchId)!;
+    const edge = graph.edges.find(item => item.to === branchId)!;
+    edge.purpose = "reference";
+    graph.nodes.push(
+      { ...template, id: "other-sheet", text: "另一张庭院" },
+      { id: "note", kind: "text", text: "花树", title: "补充", x: 0, y: 0 },
+    );
+    graph.edges.push(
+      { id: "new-owner", from: edge.from, to: "other-sheet", purpose: "story_asset" },
+      { id: "user-note", from: "note", to: branchId, purpose: "context" },
+    );
+    const rebuilt = buildEpisodeCanvasGraph(graph, panels, catalog());
+    const sheet = rebuilt.nodes.find(node => node.id === branchId)!;
+    expect(sheet).toBeDefined();
+    expect(rebuilt.edges.filter(item => item.to === branchId)).toEqual([edge, graph.edges.at(-1)]);
+    expect(compileCanvasInput(rebuilt, sheet, "image").prompt).toContain("补充：花树");
+    expect(rebuilt.nodes.some(item => item.id === "other-sheet")).toBe(true);
+    const detached = buildEpisodeCanvasGraph({
+      ...graph,
+      nodes: graph.nodes.filter(node => node.id !== "other-sheet"),
+      edges: graph.edges.filter(item => item.id === "user-note"),
+    }, panels, catalog());
+    expect(detached.edges.filter(item => item.to === branchId).map(item => item.id)).toEqual(["user-note"]);
+  });
+
   it("updates untouched automatic asset templates in the actual compiled input, including free layout", () => {
     const graph = buildEpisodeCanvasGraph(empty, panels, catalog());
     const baseline = graph.nodes.find(node => node.id === branchId)!;
