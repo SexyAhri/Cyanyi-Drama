@@ -1,8 +1,18 @@
 import { CAPABILITY_BILLING_UNITS, validatePricePlan, type ModelPriceEntry, type PriceRate } from "@/lib/billing/pricing-contract";
 import type { CatalogModelOption } from "./model-catalog-page";
 
-export type PriceChannel = { id: string; name: string; providerKey: string; models?: Array<{ id: string; modelId?: string; name: string; type?: string; selected?: boolean; catalogModelId?: string | null; catalogModel?: { key: string; name: string } | null }> };
-export type ModelPricePlan = { key: string; provider: string; model: string; capability: string; label: string; channel: string; prices: ModelPriceEntry[]; legacy: boolean; catalogModelId?: string; priceVersion?: number; specKey?: string };
+export type PriceChannel = {
+  id: string; name: string; providerKey: string;
+  models?: Array<{
+    id: string; modelId?: string; name: string; type?: string; selected?: boolean;
+    capabilities?: { modalities?: string[] };
+    catalogModelId?: string | null; catalogModel?: { key: string; name: string } | null;
+  }>;
+};
+export type ModelPricePlan = {
+  key: string; group: string; provider: string; model: string; capability: string; label: string; channel: string;
+  prices: ModelPriceEntry[]; legacy: boolean; disabled: boolean; catalogModelId?: string; priceVersion?: number; specKey: string;
+};
 export type PriceDraft = { mode: string; values: Record<string, string> };
 
 export const priceUnitLabels: Record<string, string> = {
@@ -12,49 +22,69 @@ export const priceUnitLabels: Record<string, string> = {
 export const capabilityLabels: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频", lipsync: "口型同步", voicedesign: "声音设计" };
 
 export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntry[], catalogModels: CatalogModelOption[] = []): ModelPricePlan[] {
-  const plans = new Map<string, ModelPricePlan>();
-  const keyFor = (provider: string, model: string, capability: string, spec = "default") => JSON.stringify([provider, model, capability, spec]);
-  for (const model of catalogModels) for (const capability of model.capabilities) {
-    const specs = new Set(["default", ...model.priceSchemes?.filter(value => value.capability === capability).map(value => value.specKey) ?? []]);
-    const channel = channels.filter(channel => channel.models?.some(binding => binding.catalogModelId === model.id && binding.selected !== false)).map(channel => channel.name).join(" / ");
-    for (const specKey of specs) {
-      const scheme = model.priceSchemes?.find(value => value.capability === capability && value.specKey === specKey);
-      const key = keyFor("catalog", model.id, capability, specKey);
-      plans.set(key, { key, provider: "catalog", model: model.key, capability, label: model.name, channel, prices: [], legacy: false,
-        catalogModelId: model.id, priceVersion: scheme?.version ?? 0, specKey });
+  const catalog = new Map(catalogModels.map(model => [model.id, model]));
+  const groups = new Map<string, { plan: ModelPricePlan; channels: Set<string>; specs: Map<string, ModelPriceEntry[]> }>();
+  const groupKey = (provider: string, model: string, capability: string, catalogId?: string | null) =>
+    JSON.stringify(catalogId ? [catalogId, capability] : [provider, model, capability]);
+
+  // Only selected bindings create rows. Catalog metadata and saved prices can outlive a channel.
+  for (const channel of channels) for (const binding of channel.models ?? []) {
+    if (binding.selected === false) continue;
+    const id = binding.modelId || binding.id;
+    const canonical = binding.catalogModelId ? catalog.get(binding.catalogModelId) : undefined;
+    const primary = binding.type === "llm" ? "text" : binding.type;
+    const modalities = binding.capabilities?.modalities ?? [];
+    for (const capability of new Set([primary, ...modalities])) {
+      if (!capability || !Object.hasOwn(CAPABILITY_BILLING_UNITS, capability) || (canonical && !canonical.capabilities.includes(capability))) continue;
+      const group = groupKey(channel.providerKey, id, capability, binding.catalogModelId);
+      const existing = groups.get(group);
+      if (existing) { existing.channels.add(channel.name); continue; }
+      const suffix = " · " + channel.name;
+      const model = canonical ?? binding.catalogModel;
+      const plan = {
+        key: group, group, provider: binding.catalogModelId ? "catalog" : channel.providerKey, model: model?.key ?? id, capability,
+        label: model?.name ?? (binding.name.endsWith(suffix) ? binding.name.slice(0, -suffix.length) : binding.name),
+        channel: channel.name, prices: [], legacy: false, disabled: false, specKey: "default",
+        ...(binding.catalogModelId ? { catalogModelId: binding.catalogModelId, priceVersion: 0 } : {}),
+      };
+      groups.set(group, { plan, channels: new Set([channel.name]), specs: new Map([["default", []]]) });
     }
   }
-  for (const channel of channels) for (const model of channel.models ?? []) {
-    if (model.selected === false) continue;
-    const capability = model.type === "llm" ? "text" : model.type ?? "image";
-    if (!CAPABILITY_BILLING_UNITS[capability]) continue;
-    const id = model.modelId || model.id, key = keyFor(model.catalogModelId ? "catalog" : channel.providerKey, model.catalogModelId || id, capability);
-    const existing = plans.get(key);
-    if (existing) { if (!existing.catalogModelId) existing.channel = [existing.channel, channel.name].filter(Boolean).join(" / "); continue; }
-    const suffix = " · " + channel.name;
-    plans.set(key, { key, provider: model.catalogModelId ? "catalog" : channel.providerKey, model: model.catalogModel?.key ?? id, capability, label: model.catalogModel?.name ?? (model.name.endsWith(suffix) ? model.name.slice(0, -suffix.length) : model.name), channel: channel.name, prices: [], legacy: false,
-      ...(model.catalogModelId ? { catalogModelId: model.catalogModelId, priceVersion: 0, specKey: "default" } : {}) });
-  }
   for (const price of prices) {
-    if (!price.catalogModelId && channels.some(channel => channel.providerKey === price.provider && channel.models?.some(model => model.catalogModelId && (model.modelId || model.id) === price.model))) continue;
-    const key = keyFor(price.catalogModelId ? "catalog" : price.provider, price.catalogModelId || price.model, price.capability, price.specKey);
-    const base = plans.get(keyFor("catalog", price.catalogModelId ?? "", price.capability));
-    const plan: ModelPricePlan = plans.get(key) ?? { key, provider: price.provider, model: price.model, capability: price.capability, label: base?.label ?? price.model, channel: base?.channel ?? price.provider, prices: [], legacy: false };
-    if (price.catalogModelId) { plan.catalogModelId = price.catalogModelId; plan.priceVersion = price.priceVersion; plan.specKey = price.specKey; }
-    if (price.active) plan.prices.push(price);
-    if (price.active || price.catalogModelId) plans.set(key, plan);
+    const group = groups.get(groupKey(price.provider, price.model, price.capability, price.catalogModelId));
+    if (!group) continue;
+    const spec = price.specKey ?? "default";
+    const entries = group.specs.get(spec) ?? [];
+    entries.push(price);
+    group.specs.set(spec, entries);
   }
-  for (const plan of plans.values()) {
-    if (!plan.prices.length) continue;
-    try { validatePricePlan(plan.capability, plan.prices); } catch { plan.legacy = true; }
+
+  const plans: ModelPricePlan[] = [];
+  for (const { plan, channels, specs } of groups.values()) for (const [specKey, entries] of specs) {
+    const active = entries.filter(entry => entry.active);
+    const disabled = entries.length > 0 && !active.length;
+    const rates = disabled ? entries : active;
+    let legacy = false;
+    if (rates.length) {
+      try { validatePricePlan(plan.capability, rates); } catch { legacy = true; }
+    }
+    plans.push({
+      ...plan, specKey, key: JSON.stringify([plan.group, specKey]), channel: [...channels].join(" / "),
+      prices: rates, disabled, legacy, priceVersion: rates[0]?.priceVersion ?? plan.priceVersion,
+    });
   }
-  return [...plans.values()];
+  return plans;
+}
+
+type Rate = { unit: string; unitPrice: string; baseUnitPrice?: string };
+export function draftForRates(capability: string, rates: Rate[]): PriceDraft {
+  const token = capability === "text" && (!rates.length || rates.some(rate => rate.unit.startsWith("1m_")));
+  const mode = token ? "tokens" : rates[0]?.unit ?? (capability === "image" ? "image" : ["video", "lipsync"].includes(capability) ? "second" : capability === "audio" ? "minute" : "request");
+  return { mode, values: Object.fromEntries(rates.map(rate => [rate.unit, rate.baseUnitPrice ?? rate.unitPrice])) };
 }
 
 export function draftForPlan(plan: ModelPricePlan): PriceDraft {
-  const token = plan.capability === "text" && (plan.legacy || !plan.prices.length || plan.prices.some(p => p.unit.startsWith("1m_")));
-  const mode = token ? "tokens" : plan.prices[0]?.unit ?? (plan.capability === "image" ? "image" : ["video", "lipsync"].includes(plan.capability) ? "second" : plan.capability === "audio" ? "minute" : "request");
-  return { mode, values: Object.fromEntries((plan.legacy ? [] : plan.prices).map(p => [p.unit, p.unitPrice])) };
+  return draftForRates(plan.capability, plan.legacy ? [] : plan.prices);
 }
 
 export function draftRates(draft: PriceDraft): PriceRate[] {
@@ -62,8 +92,17 @@ export function draftRates(draft: PriceDraft): PriceRate[] {
   return units.map(unit => ({ unit, unitPrice: draft.values[unit]?.trim() ?? "" }));
 }
 
-export function pricePlanSummary(plan: ModelPricePlan) {
-  if (!plan.prices.length) return "未配置";
-  return [...plan.prices].sort((a, b) => (CAPABILITY_BILLING_UNITS[plan.capability]?.indexOf(a.unit) ?? 0) - (CAPABILITY_BILLING_UNITS[plan.capability]?.indexOf(b.unit) ?? 0))
-    .map(price => `${price.unit === "1m_input_tokens" ? "输入 " : price.unit === "1m_output_tokens" ? "输出 " : price.unit === "1m_cached_input_tokens" ? "缓存读取 " : price.unit === "1m_cache_write_tokens" ? "缓存写入 " : ""}¥${price.unitPrice}${price.unit.includes("tokens") ? "/M" : `/${priceUnitLabels[price.unit] ?? price.unit}`}`).join(" · ");
+export function pricePlanSummary(plan: ModelPricePlan, base = false) {
+  if (plan.disabled && !base) return "已停用";
+  return rateSummary(plan.capability, plan.prices, base);
+}
+
+const tokenLabels: Record<string, string> = {
+  "1m_input_tokens": "输入 ", "1m_output_tokens": "输出 ", "1m_cached_input_tokens": "缓存读取 ", "1m_cache_write_tokens": "缓存写入 ",
+};
+export function rateSummary(capability: string, rates: Rate[], base = false) {
+  if (!rates.length) return "未配置";
+  const units = CAPABILITY_BILLING_UNITS[capability];
+  return [...rates].sort((a, b) => units.indexOf(a.unit) - units.indexOf(b.unit))
+    .map(rate => (tokenLabels[rate.unit] ?? "") + "¥" + (base ? rate.baseUnitPrice ?? rate.unitPrice : rate.unitPrice) + "/" + (rate.unit.includes("tokens") ? "M" : priceUnitLabels[rate.unit] ?? rate.unit)).join(" · ");
 }

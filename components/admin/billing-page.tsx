@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
-import { AdminPage } from "@/components/admin/admin-page";
+import type { ModelPriceEntry } from "@/lib/billing/pricing-contract";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,21 +37,6 @@ import { billingBreakdownLines } from "@/lib/billing/display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type User = { id: string; displayName: string; email: string | null };
-type Price = {
-  id: string;
-  provider: string;
-  model: string;
-  capability: string;
-  unit: string;
-  unitPrice: string;
-  active: boolean;
-};
-type Channel = {
-  id: string;
-  name: string;
-  providerKey: string;
-  models?: Array<{ id: string; modelId?: string; name: string; type?: string; selected?: boolean }>;
-};
 type Balance = {
   id: string;
   balance: string;
@@ -73,7 +58,8 @@ type Transaction = {
 };
 
 export function BillingPage() {
-  const [prices, setPrices] = useState<Price[]>([]);
+  const [prices, setPrices] = useState<ModelPriceEntry[]>([]);
+  const [multiplier, setMultiplier] = useState("1");
   const [channels, setChannels] = useState<PriceChannel[]>([]);
   const [catalogModels, setCatalogModels] = useState<CatalogModelOption[]>([]);
   const [balances, setBalances] = useState<Balance[]>([]);
@@ -98,8 +84,9 @@ export function BillingPage() {
       setBalances((billing.balances as Balance[]) ?? []);
       setTransactions((billing.transactions as Transaction[]) ?? []);
       setUsers((billing.users as User[]) ?? []);
-      setPrices((pricePayload.prices as Price[]) ?? []);
-      setChannels((channelPayload.channels as Channel[]) ?? []);
+      setPrices((pricePayload.prices as ModelPriceEntry[]) ?? []);
+      setMultiplier(String(pricePayload.multiplier ?? "1"));
+      setChannels((channelPayload.channels as PriceChannel[]) ?? []);
       setCatalogModels((catalogPayload.models as CatalogModelOption[]) ?? []);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "扣费数据加载失败");
@@ -135,28 +122,25 @@ export function BillingPage() {
   }
 
   return (
-    <AdminPage
-      actions={
-        <div className="flex gap-2">
-          <Button onClick={() => setCreditOpen(true)}><Plus />手动入账</Button>
-          <Button disabled={loading} onClick={() => void load()} size="icon" title="刷新" variant="outline">
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
-          </Button>
-        </div>
-      }
-      description="配置模型计费单价，检查用户余额、冻结金额和每一笔扣费流水。"
-      title="计费与余额"
-    >
+    <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden p-4 sm:px-6">
       {error ? <Alert className="shrink-0" variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
       <Tabs className="min-h-0 flex-1 overflow-hidden" defaultValue="prices">
-        <TabsList className="shrink-0" variant="line">
-          <TabsTrigger value="prices">模型价格</TabsTrigger>
-          <TabsTrigger value="balances">用户余额</TabsTrigger>
-          <TabsTrigger value="transactions">扣费流水</TabsTrigger>
-        </TabsList>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2">
+          <TabsList className="shrink-0" variant="line">
+            <TabsTrigger value="prices">模型价格</TabsTrigger>
+            <TabsTrigger value="balances">用户余额</TabsTrigger>
+            <TabsTrigger value="transactions">扣费流水</TabsTrigger>
+          </TabsList>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => setCreditOpen(true)}><Plus />手动入账</Button>
+            <Button disabled={loading} onClick={() => void load()} size="icon" title="刷新" aria-label="刷新" variant="outline">
+              <RefreshCw className={loading ? "animate-spin" : undefined} />
+            </Button>
+          </div>
+        </div>
 
         <TabsContent className="mt-1 min-h-0 min-w-0 flex-1 overflow-hidden" value="prices">
-          {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载模型价格…</div> : error ? null : <ModelPricePanel channels={channels} prices={prices} onChange={setPrices} catalogModels={catalogModels} />}
+          {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载模型价格…</div> : error ? null : <ModelPricePanel channels={channels} prices={prices} multiplier={multiplier} onChange={(next, value) => { setPrices(next); setMultiplier(value); }} catalogModels={catalogModels} />}
         </TabsContent>
 
         <TabsContent className="mt-1 flex min-h-0 flex-1 flex-col overflow-hidden" value="balances">
@@ -209,7 +193,7 @@ export function BillingPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </AdminPage>
+    </div>
   );
 }
 

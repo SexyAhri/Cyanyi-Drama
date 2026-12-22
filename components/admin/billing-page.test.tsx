@@ -2,23 +2,72 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { modelPricePlans, draftForPlan, draftRates, pricePlanSummary } from "./model-price-plan";
-import { PriceRateFields } from "./model-price-panel";
+import { ModelPricePanel, PriceRateFields } from "./model-price-panel";
+import { specFromFields, specLabel } from "./model-price-spec";
 import { billingBreakdownLines } from "@/lib/billing/display";
 
+const channel = { id: "c", providerKey: "custom", name: "Plus", models: [{ id: "test-model", type: "llm", name: "Test · Plus", selected: true }] };
 const base = { id: "price-1", provider: "custom", model: "test-model", capability: "text", unit: "request", unitPrice: "0.02", active: true };
 describe("conventional model pricing editor", () => {
   it("groups additive legacy rows into one model and requires an explicit new price", () => {
-    const plans = modelPricePlans([], [base, { ...base, id: "price-2", unit: "1k_character", unitPrice: "0.003" }]);
+    const plans = modelPricePlans([channel], [base, { ...base, id: "price-2", unit: "1k_character", unitPrice: "0.003" }]);
     expect(plans).toHaveLength(1);
     expect(plans[0].legacy).toBe(true);
     expect(draftForPlan(plans[0])).toEqual({ mode: "tokens", values: {} });
     expect(pricePlanSummary(plans[0])).toContain("0.003");
   });
-  it("lists unpriced channel models and ignores deactivated historical prices", () => {
-    const plans = modelPricePlans([{ id: "c", providerKey: "custom", name: "Plus", models: [{ id: "test-model", type: "llm", name: "Test · Plus" }] }], [{ ...base, active: false }]);
+  it("distinguishes unpriced and disabled plans and retains disabled base rates for editing", () => {
+    const missing = modelPricePlans([channel], []);
+    expect(missing[0]).toMatchObject({ label: "Test", channel: "Plus", prices: [], legacy: false, disabled: false });
+    expect(draftForPlan(missing[0]).mode).toBe("tokens");
+    const disabled = modelPricePlans([channel], [{ ...base, active: false, unitPrice: "0", baseUnitPrice: "0.12" }]);
+    expect(pricePlanSummary(disabled[0])).toBe("已停用");
+    expect(draftForPlan(disabled[0])).toEqual({ mode: "request", values: { request: "0.12" } });
+  });
+
+  it("never lists unselected, deleted, unmatched or unbound catalog entries", () => {
+    const catalog = { id: "unused", key: "unused", name: "Unused", capabilities: ["text"], enabled: true, version: 1 };
+    const prices = [base, { ...base, catalogModelId: catalog.id }, { ...base, model: "not-selected", preset: true }];
+    expect(modelPricePlans([], prices, [catalog])).toEqual([]);
+    const channels = [{ ...channel, models: [...channel.models, { ...channel.models[0], id: "not-selected", selected: false }] }];
+    const plans = modelPricePlans(channels, prices, [catalog]);
     expect(plans).toHaveLength(1);
-    expect(plans[0]).toMatchObject({ label: "Test", channel: "Plus", prices: [], legacy: false });
-    expect(draftForPlan(plans[0]).mode).toBe("tokens");
+    expect(plans[0].prices).toEqual([base]);
+  });
+
+  it("deduplicates capability rows shared by selected bindings and limits catalog capabilities", () => {
+    const catalog = { id: "shared", key: "shared", name: "Shared", capabilities: ["image", "audio"], enabled: true, version: 1 };
+    const model = { ...channel.models[0], capabilities: { modalities: ["image", "text", "unknown"] } };
+    const one = { ...channel, models: [model, { ...model, catalogModelId: catalog.id }] };
+    const two = { ...channel, id: "other", name: "Two", models: [model] };
+    const plans = modelPricePlans([one, two], [base], [catalog]);
+    expect(plans.map(plan => [plan.model, plan.capability, plan.channel])).toEqual([
+      ["test-model", "text", "Plus / Two"], ["test-model", "image", "Plus / Two"], ["shared", "image", "Plus"],
+    ]);
+  });
+
+  it("separates channel-only specifications and uses base prices in drafts when the multiplier is zero", () => {
+    const channels = [{ ...channel, models: [{ ...channel.models[0], type: "video" }] }];
+    const prices = ["resolution=480p", "default"].map((specKey, index) => ({
+      ...base, id: specKey, capability: "video", specKey, unit: "second", baseUnitPrice: index ? "0.6" : "0.35", unitPrice: "0",
+    }));
+    const plans = modelPricePlans(channels, prices);
+    expect(plans.map(plan => plan.specKey)).toEqual(["default", "resolution=480p"]);
+    expect(pricePlanSummary(plans[0])).toBe("¥0/秒");
+    expect(pricePlanSummary(plans[0], true)).toBe("¥0.6/秒");
+    expect(draftRates(draftForPlan(plans[1]))).toEqual([{ unit: "second", unitPrice: "0.35" }]);
+    const html = renderToStaticMarkup(createElement(ModelPricePanel, { channels, prices, multiplier: "0", onChange: vi.fn() }));
+    expect(html.match(/新增规格/g)).toHaveLength(1);
+    expect(html).toContain("统一倍率");
+    expect(html).toContain("¥0.6/秒");
+    expect(html).toContain("¥0/秒");
+  });
+
+  it("composes canonical specs from fields and rejects empty or injected conditions", () => {
+    expect(specFromFields({ quality: " HIGH ", resolution: "2K", ratio: "" })).toBe("quality=high&resolution=2k");
+    expect(specLabel("quality=high&resolution=2k")).toBe("画质 high · 分辨率 2k");
+    expect(() => specFromFields({ resolution: "  " })).toThrow("至少填写");
+    expect(() => specFromFields({ resolution: "2k&quality=low" })).toThrow("条件值");
   });
   it("submits an exclusive complete plan, preserving explicit zero rates", () => {
     const values = { "1m_input_tokens": "2", "1m_output_tokens": "8", "1m_cached_input_tokens": "0", request: "0.02" };
