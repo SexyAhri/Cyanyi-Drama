@@ -24,13 +24,9 @@ import { cn } from "@/lib/utils";
 import { AgentSettingsDialog } from "./agent-settings-dialog";
 import type { ShellCopy } from "./chat-shell-i18n";
 import type {
-  ModelOption,
-  ChannelModelUpdate,
-  RuntimeConnectionSettings,
   ShellThread,
   ShellUser,
 } from "./chat-shell-types";
-import type { ShellSettings } from "./shell-settings";
 
 export type ShellPanel = "archive" | "help" | "search" | "settings";
 
@@ -39,21 +35,14 @@ type ChatShellPanelsProps = {
   appVersion?: string;
   archivedThreads: ShellThread[];
   copy: ShellCopy;
-  models: ModelOption[];
+  paymentReturn: boolean;
   onOpenChange: (panel: ShellPanel | null) => void;
-  onRuntimeConnectionClear: () => void;
-  onRuntimeConnectionChange: (settings: RuntimeConnectionSettings) => void;
-  onModelsChange?: (update: ChannelModelUpdate) => void;
-  onTestRuntimeConnection: () => void;
   onSearchChange: (value: string) => void;
   onSelectThread: (threadId: string) => void;
-  onSettingsChange: (settings: ShellSettings) => void;
   onUnarchiveThread?: (threadId: string) => void;
   openPanel: ShellPanel | null;
   searchQuery: string;
   searchResults: ShellThread[];
-  runtimeConnection: RuntimeConnectionSettings;
-  settings: ShellSettings;
   user?: ShellUser | null;
 };
 
@@ -62,21 +51,14 @@ export function ChatShellPanels({
   appVersion,
   archivedThreads,
   copy,
-  models,
+  paymentReturn,
   onOpenChange,
-  onRuntimeConnectionClear,
-  onRuntimeConnectionChange,
-  onModelsChange,
   onSearchChange,
   onSelectThread,
-  onSettingsChange,
-  onTestRuntimeConnection,
   onUnarchiveThread,
   openPanel,
   searchQuery,
   searchResults,
-  runtimeConnection,
-  settings,
   user,
 }: ChatShellPanelsProps) {
   return (
@@ -143,16 +125,9 @@ export function ChatShellPanels({
 
       <AgentSettingsDialog
         copy={copy}
-        models={models}
-        onModelsChange={onModelsChange}
+        initialTab={paymentReturn ? "account" : "preferences"}
         onOpenChange={(open) => onOpenChange(open ? "settings" : null)}
-        onRuntimeConnectionChange={onRuntimeConnectionChange}
-        onRuntimeConnectionClear={onRuntimeConnectionClear}
-        onSettingsChange={onSettingsChange}
-        onTestRuntimeConnection={onTestRuntimeConnection}
         open={openPanel === "settings"}
-        runtimeConnection={runtimeConnection}
-        settings={settings}
         user={user}
       />
     </>

@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { FolderOpen, Grid2X2, List, RotateCcw, Search, X } from "lucide-react";
+import dynamic from "next/dynamic";
 
+import { getShellCopy } from "@/components/agent/shell/chat-shell-i18n";
 import { Button } from "@/components/ui/button";
 import type { ProjectCreationIntent } from "@/lib/projects/creation-intent";
 import type { AuthUser } from "@/lib/server/auth";
@@ -31,6 +33,11 @@ import { CreateProjectDialog } from "./create-project-dialog";
 import { ProjectItem } from "./project-item";
 import { StudioAppHeader } from "./studio-app-header";
 
+const AgentSettingsDialog = dynamic(
+  () => import("@/components/agent/shell/agent-settings-dialog").then(module => module.AgentSettingsDialog),
+  { ssr: false },
+);
+
 export function ProjectsPage({
   user,
   creationIntent,
@@ -41,6 +48,7 @@ export function ProjectsPage({
   const { locale, toggleLocale } = useStudioLocale();
   const copy = getStudioCopy(locale);
   const [search, setSearch] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [view, setView] = useState<"grid" | "list">("grid");
   const { createProject, data, deleteProject, error, isLoading, reload } =
     useProjects(search);
@@ -52,8 +60,17 @@ export function ProjectsPage({
         <StudioAppHeader
           locale={locale}
           onLocaleChange={toggleLocale}
+          onOpenSettings={() => setSettingsOpen(true)}
           user={user}
         />
+        {settingsOpen && (
+          <AgentSettingsDialog
+            copy={getShellCopy(locale)}
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            user={{ id: user.id, name: user.displayName, email: user.email, role: user.role }}
+          />
+        )}
 
         <main className="studio-enter min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-7xl px-4 pb-6 sm:px-6">

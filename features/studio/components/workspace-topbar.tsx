@@ -15,13 +15,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useSettingsNavigation } from "@/features/studio/hooks/use-workspace-navigation";
-import { toast } from "sonner";
 
 import {
   AgentSettingsDialog,
-  createDefaultShellSettings,
   getShellCopy,
-  type ShellSettings,
 } from "@/components/agent/shell";
 import { AuthAccountMenu } from "@/components/auth/account-menu";
 import { ProductNavigation } from "@/components/navigation/product-navigation";
@@ -34,7 +31,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useRuntimeConnection } from "@/hooks/use-runtime-connection";
 import type { ProjectConfig } from "@/lib/projects/types";
 import type { AuthUser } from "@/lib/server/auth";
 import {
@@ -44,7 +40,6 @@ import {
 } from "@/components/ui/tooltip";
 
 import { getStudioCopy } from "../i18n";
-import { updateStudioProjectConfig } from "../api";
 import type { StudioLocale } from "../types";
 import type { InspectorTab } from "../inspector/studio-inspector";
 
@@ -57,7 +52,6 @@ export function WorkspaceTopbar({
   onLocaleChange,
   activityTab,
   onOpenActivity,
-  onModelsChange,
   onOpenEpisodes,
   onProjectConfigChange,
   onRefresh,
@@ -74,7 +68,6 @@ export function WorkspaceTopbar({
   onLocaleChange: () => void;
   activityTab: InspectorTab | null;
   onOpenActivity: (tab: InspectorTab) => void;
-  onModelsChange: () => void;
   onOpenEpisodes: () => void;
   onProjectConfigChange: () => Promise<unknown> | void;
   onRefresh: () => void;
@@ -88,11 +81,6 @@ export function WorkspaceTopbar({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { searchParams, replace } = useSettingsNavigation();
   const requestedSettingsTab = parseSettingsTab(searchParams.get("settings"));
-  const runtime = useRuntimeConnection([]);
-  const [settings, setSettings] = useState<ShellSettings>(() =>
-    createDefaultShellSettings(""),
-  );
-
   useEffect(() => {
     setSettingsOpen(Boolean(requestedSettingsTab));
   }, [requestedSettingsTab]);
@@ -113,76 +101,6 @@ export function WorkspaceTopbar({
     const params = new URLSearchParams(searchParams.toString());
     params.set("settings", tab);
     replace(params);
-  }
-
-  useEffect(() => {
-    const selectedModel = (modelId: string | null) =>
-      runtime.models.find(
-        (model) => model.modelId === modelId || model.id === modelId,
-      )?.id ?? "";
-    setSettings((current) => ({
-      ...current,
-      analysisModel: selectedModel(projectConfig.analysisModel),
-      characterModel: selectedModel(projectConfig.characterModel),
-      locationModel: selectedModel(projectConfig.locationModel),
-      storyboardModel: selectedModel(projectConfig.storyboardModel),
-      editModel: selectedModel(projectConfig.editModel),
-      videoModel: selectedModel(projectConfig.videoModel),
-      audioModel: selectedModel(projectConfig.audioModel),
-      videoRatio: projectConfig.videoRatio,
-      artStyle: projectConfig.artStyle,
-      visualEra: projectConfig.visualEra,
-      visualEraCustom: projectConfig.visualEraCustom ?? "",
-      ttsRate: projectConfig.ttsRate,
-      episodeTargetDurationSeconds:
-        projectConfig.episodeTargetDurationSeconds,
-    }));
-  }, [projectConfig, runtime.models]);
-
-  function handleSettingsChange(next: ShellSettings) {
-    const previous = settings;
-    const modelId = (value: string) =>
-      runtime.models.find((model) => model.id === value)?.modelId ?? value;
-    const patch: Parameters<typeof updateStudioProjectConfig>[1] = {};
-    if (next.analysisModel !== previous.analysisModel)
-      patch.analysisModel = modelId(next.analysisModel) || null;
-    if (next.characterModel !== previous.characterModel)
-      patch.characterModel = modelId(next.characterModel) || null;
-    if (next.locationModel !== previous.locationModel)
-      patch.locationModel = modelId(next.locationModel) || null;
-    if (next.storyboardModel !== previous.storyboardModel)
-      patch.storyboardModel = modelId(next.storyboardModel) || null;
-    if (next.editModel !== previous.editModel)
-      patch.editModel = modelId(next.editModel) || null;
-    if (next.videoModel !== previous.videoModel)
-      patch.videoModel = modelId(next.videoModel) || null;
-    if (next.audioModel !== previous.audioModel)
-      patch.audioModel = modelId(next.audioModel) || null;
-    if (next.videoRatio !== previous.videoRatio)
-      patch.videoRatio = next.videoRatio;
-    if (next.artStyle !== previous.artStyle) patch.artStyle = next.artStyle;
-    if (next.visualEra !== previous.visualEra)
-      patch.visualEra = next.visualEra;
-    if (next.visualEraCustom !== previous.visualEraCustom)
-      patch.visualEraCustom = next.visualEraCustom.trim() || null;
-    if (next.ttsRate !== previous.ttsRate) patch.ttsRate = next.ttsRate;
-    if (
-      next.episodeTargetDurationSeconds !==
-      previous.episodeTargetDurationSeconds
-    )
-      patch.episodeTargetDurationSeconds =
-        next.episodeTargetDurationSeconds;
-    setSettings(next);
-    if (!Object.keys(patch).length) return;
-    void updateStudioProjectConfig(projectId, patch)
-      .then(async () => {
-        toast.success(copy.projectSettingsSaved);
-        await onProjectConfigChange();
-      })
-      .catch((error) => {
-        setSettings(previous);
-        toast.error(error instanceof Error ? error.message : copy.actionFailed);
-      });
   }
 
   return (
@@ -333,20 +251,10 @@ export function WorkspaceTopbar({
 
       <AgentSettingsDialog
         copy={shellCopy}
-        models={runtime.models}
-        onModelsChange={(update) => {
-          runtime.addChannelModels(update);
-          onModelsChange();
-        }}
+        user={{ id: user.id, name: user.displayName, email: user.email, role: user.role }}
+        project={{ id: projectId, name: projectName, config: projectConfig, refresh: onProjectConfigChange }}
         onOpenChange={changeSettingsOpen}
-        onRuntimeConnectionChange={runtime.setConnection}
-        onRuntimeConnectionClear={runtime.clearConnection}
-        onSettingsChange={handleSettingsChange}
-        onTestRuntimeConnection={runtime.fetchModels}
         open={settingsOpen}
-        runtimeConnection={runtime.connection}
-        settings={settings}
-        showProjectVisualWorld
         productionScope={{ projectId, episodeId, panelId }}
         initialTab={requestedSettingsTab ?? "preferences"}
         onActiveTabChange={changeSettingsTab}

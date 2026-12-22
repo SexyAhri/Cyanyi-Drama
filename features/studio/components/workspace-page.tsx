@@ -25,6 +25,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 import { useStudioLocale } from "../hooks/use-studio-locale";
+import { projectModelKey, resolveProjectModel } from "@/lib/model-catalog/choices";
 import { useStudioModels } from "../hooks/use-studio-models";
 import { useStudioWideLayout } from "../hooks/use-studio-wide-layout";
 import { useWorkspace } from "../hooks/use-workspace";
@@ -120,7 +121,8 @@ function WorkspaceProject({
     undefined,
   );
   const [focus, setFocus] = useState<{ scope: string; selection?: StudioSelectionContext }>();
-  const [analysisModelId, setAnalysisModelId] = useState("");
+  const [pendingModel, setPendingModel] = useState<{ projectId: string; key: string }>();
+  const modelSave = useRef(Promise.resolve());
   const [packageSync, setPackageSync] = useState<{
     key: string;
     error?: string;
@@ -281,26 +283,25 @@ function WorkspaceProject({
     [activeStage, selectedEpisode?.id, selection, canvasOpen],
   );
 
-  useEffect(() => {
-    if (analysisModels.some((model) => model.id === analysisModelId)) return;
-    const configured = analysisModels.find(
-      (model) => model.modelId === snapshot?.project.config.analysisModel,
-    );
-    setAnalysisModelId(configured?.id ?? analysisModels[0]?.id ?? "");
-  }, [analysisModelId, analysisModels, snapshot?.project.config.analysisModel]);
+  const analysisKey = pendingModel?.projectId === projectId
+    ? pendingModel.key : snapshot?.project.config.analysisModel;
+  const analysisModelId = resolveProjectModel(analysisModels, analysisKey)?.id ?? "";
 
   function changeAnalysisModel(nextModelId: string) {
     const model = analysisModels.find((item) => item.id === nextModelId);
     if (!model) return;
-    setAnalysisModelId(nextModelId);
-    void updateStudioProjectConfig(projectId, {
-      analysisModel: model.modelId,
-    }).catch((requestError) => {
-      toast.error(
-        requestError instanceof Error
-          ? requestError.message
-          : copy.actionFailed,
-      );
+    const pending = { projectId, key: projectModelKey(model) };
+    setPendingModel(pending);
+    // Serialize rapid selections so a slower first write cannot overwrite the last one.
+    modelSave.current = modelSave.current.then(async () => {
+      try {
+        await updateStudioProjectConfig(projectId, { analysisModel: pending.key });
+        await refresh();
+      } catch (requestError) {
+        toast.error(requestError instanceof Error ? requestError.message : copy.actionFailed);
+      } finally {
+        setPendingModel(current => current === pending ? undefined : current);
+      }
     });
   }
 
@@ -489,7 +490,12 @@ function WorkspaceProject({
 
   function configureModel() {
     const params = new URLSearchParams(searchParams.toString());
-    params.set("settings", "runtime");
+    if (!analysisModels.length && user.role === "ADMIN") {
+      window.open("/admin/channels", "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (!analysisModels.length) toast.info(locale === "en" ? "Ask an administrator to enable text models." : "暂无可用文本模型，请联系管理员开通。");
+    params.set("settings", "preferences");
     replace(params);
   }
 
@@ -614,9 +620,8 @@ function WorkspaceProject({
                 setDirectoryHidden((value) => !value);
               else setOpenDirectory((value) => !value);
             }}
-            onModelsChange={() => void refreshModels()}
-            onProjectConfigChange={() => refresh()}
-            onRefresh={() => void refresh()}
+            onProjectConfigChange={() => Promise.all([refresh(), refreshModels()])}
+            onRefresh={() => void Promise.all([refresh(), refreshModels()])}
             projectConfig={snapshot.project.config}
             projectId={projectId}
             projectName={snapshot.project.name}
@@ -944,14 +949,14 @@ function WorkspaceProject({
             <div className={cn("h-full w-full lg:border-l", expanded ? "lg:w-[clamp(26rem,42vw,40rem)]" : "lg:w-96")}>
               <StudioInspector
                 visible={activityOpen}
-                videoModel={videoModels.find(m => m.modelId === snapshot.project.config.videoModel)}
+                videoModel={resolveProjectModel(videoModels, snapshot.project.config.videoModel)}
                 activeTab={activityTab ?? "agent"}
                 onTabChange={selectActivity}
                 onClose={closeActivity}
                 expanded={expanded}
                 onExpand={() => setExpanded(value => !value)}
                 director={director}
-                analysisModelId={analysisModels.some(model => model.id === directorModelId) ? directorModelId : analysisModelId}
+                analysisModelId={directorModelId ? resolveProjectModel(analysisModels, directorModelId)?.id ?? "" : analysisModelId}
                 context={inspectorContext}
                 onLocate={(episodeId, panelId, stageId, focus) => void updateSelection({
                   ...focus, episodeId, panelId, stageId: stageId ?? (panelId ? "storyboard" : "writing"),

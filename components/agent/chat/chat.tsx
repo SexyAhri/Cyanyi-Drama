@@ -78,7 +78,7 @@ export function Chat({
     locale ?? "en",
   );
   const [input, setInput] = useState("");
-  const runtime = useRuntimeConnection(modelOptions);
+  const runtime = useRuntimeConnection(modelOptions, user?.id);
   const composerModelOptions = useMemo(
     () => resolveComposerModelOptions(runtime.models),
     [runtime.models],
@@ -438,22 +438,17 @@ export function Chat({
       onActiveModelChange={runtime.setSelectedModel}
       onLocaleChange={onLocaleChange ?? setActiveLocale}
       onModelChange={runtime.setSelectedModel}
-      onModelsChange={runtime.addChannelModels}
       onNewChat={handleNewChat}
       onLogout={onLogout}
-      onRuntimeConnectionClear={runtime.clearConnection}
-      onRuntimeConnectionChange={runtime.setConnection}
       archivedThreads={threads.filter((thread) => thread.archived)}
       onArchiveThread={handleArchiveThread}
       onDeleteThread={handleDeleteThread}
       onRenameThread={renameThread}
       onReorderThread={reorderThread}
       onSelectThread={handleSelectThread}
-      onTestRuntimeConnection={runtime.fetchModels}
       onToggleThreadPinned={toggleThreadPinned}
       onUnarchiveThread={unarchiveThread}
       recentThreads={threads.filter((thread) => !thread.archived)}
-      runtimeConnection={runtime.connection}
       selectedModel={runtime.selectedModel}
       topbarActions={process.env.NODE_ENV === "development"
         ? <>{shellActions}<DebugPanel agent={agent} /></>
@@ -503,9 +498,9 @@ export function Chat({
               isGenerating={isAgentBusy}
               onChange={setInput}
               onSettingsChange={handleComposerSettingsChange}
+              settings={composerSettings}
               onSubmit={handleSubmit}
               placeholder={copy.inputPlaceholder}
-              settings={composerSettings}
               transcribeAudio={async () => ""}
               value={input}
               videoModelOptions={composerModelOptions.videoModelOptions}

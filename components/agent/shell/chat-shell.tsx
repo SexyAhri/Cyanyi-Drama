@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { inferModelCapabilities } from "@/lib/agent/provider-types";
@@ -12,16 +12,10 @@ import {
   ChatShellPanels,
   type ShellPanel,
 } from "./chat-shell-panels";
-import {
-  createDefaultShellSettings,
-  type ShellSettings,
-} from "./shell-settings";
 import { ChatTopbar } from "./chat-topbar";
 import type {
   AgentLocale,
   ModelOption,
-  ChannelModelUpdate,
-  RuntimeConnectionSettings,
   ShellThread,
   ShellUser,
 } from "./chat-shell-types";
@@ -44,18 +38,13 @@ type ChatShellProps = {
   onDeleteThread?: (threadId: string) => void;
   onLogout?: () => void;
   onModelChange: (modelId: string) => void;
-  onModelsChange?: (update: ChannelModelUpdate) => void;
   onNewChat: () => void;
   onRenameThread?: (threadId: string, title: string) => void;
   onReorderThread?: (draggedThreadId: string, targetThreadId: string) => void;
-  onRuntimeConnectionClear?: () => void;
-  onRuntimeConnectionChange?: (settings: RuntimeConnectionSettings) => void;
   onSelectThread?: (thread: ShellThread) => void;
-  onTestRuntimeConnection?: () => void;
   onToggleThreadPinned?: (threadId: string) => void;
   onUnarchiveThread?: (threadId: string) => void;
   recentThreads?: ShellThread[];
-  runtimeConnection?: RuntimeConnectionSettings;
   selectedModel: string;
   topbarActions?: React.ReactNode;
   user?: ShellUser | null;
@@ -74,22 +63,13 @@ export function ChatShell({
   onDeleteThread,
   onLogout,
   onModelChange,
-  onModelsChange,
   onNewChat,
   onRenameThread,
   onReorderThread,
-  onRuntimeConnectionClear,
-  onRuntimeConnectionChange,
   onSelectThread,
-  onTestRuntimeConnection,
   onToggleThreadPinned,
   onUnarchiveThread,
   recentThreads = demoRecentThreads,
-  runtimeConnection = {
-    apiKey: "",
-    baseUrl: "",
-    status: "idle",
-  },
   selectedModel,
   topbarActions,
   user,
@@ -100,9 +80,18 @@ export function ChatShell({
   >(null);
   const [openPanel, setOpenPanel] = useState<ShellPanel | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [settings, setSettings] = useState<ShellSettings>(() =>
-    createDefaultShellSettings(selectedModel),
-  );
+
+  const [paymentReturn, setPaymentReturn] = useState(false);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const payment = url.searchParams.get("payment");
+    if (payment !== "returned" && payment !== "unknown") return;
+    setPaymentReturn(true);
+    setOpenPanel("settings");
+    url.searchParams.delete("payment");
+    url.searchParams.delete("trade_no");
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
 
   const allThreads = useMemo(
     () => [...recentThreads, ...archivedThreads],
@@ -115,7 +104,6 @@ export function ChatShell({
   );
 
   const activeThreadId = currentThreadId === undefined ? internalActiveThreadId : currentThreadId;
-  const shellModels = useMemo(() => models, [models]);
   const chatModels = useMemo(
     () => models.filter(isConversationModel),
     [models],
@@ -171,7 +159,7 @@ export function ChatShell({
       <div className="relative flex min-h-0 flex-1">
         <ChatSidebar
           activeThreadId={activeThreadId}
-          compact={settings.compactSidebar}
+          compact={false}
           copy={copy}
           locale={locale}
           mobileActions={topbarActions}
@@ -194,26 +182,18 @@ export function ChatShell({
         appVersion={appVersion}
         archivedThreads={archivedThreads}
         copy={copy}
-        models={shellModels}
+        paymentReturn={paymentReturn}
         onOpenChange={panel => {
           if (panel !== "search") setSearchQuery("");
+          if (panel !== "settings") setPaymentReturn(false);
           setOpenPanel(panel);
         }}
-        onModelsChange={onModelsChange}
-        onRuntimeConnectionClear={onRuntimeConnectionClear ?? (() => undefined)}
-        onRuntimeConnectionChange={
-          onRuntimeConnectionChange ?? (() => undefined)
-        }
         onSearchChange={setSearchQuery}
         onSelectThread={handleSelectThread}
-        onSettingsChange={setSettings}
-        onTestRuntimeConnection={onTestRuntimeConnection ?? (() => undefined)}
         onUnarchiveThread={onUnarchiveThread}
         openPanel={openPanel}
         searchQuery={searchQuery}
         searchResults={searchResults}
-        runtimeConnection={runtimeConnection}
-        settings={settings}
         user={user}
       />
     </SidebarProvider>

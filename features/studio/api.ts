@@ -204,7 +204,9 @@ export async function updateStudioProjectConfig(
       | "editModel"
       | "videoModel"
       | "audioModel"
+      | "lipSyncModel"
       | "videoRatio"
+      | "videoResolution"
       | "artStyle"
       | "visualEra"
       | "visualEraCustom"
@@ -253,7 +255,7 @@ export async function loadStudioModels(signal?: AbortSignal, force = false) {
         };
       }>;
     }>;
-  }>("/api/channels", { signal, cache: force ? "no-store" : undefined });
+  }>("/api/channels?purpose=use", { signal, cache: force ? "no-store" : undefined });
 
   const models = result.channels.flatMap((channel) =>
     channel.models.flatMap((model): StudioModelOption[] => {

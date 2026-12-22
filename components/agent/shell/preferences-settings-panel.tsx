@@ -1,292 +1,251 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronDown, RotateCcw } from "lucide-react";
+import { toast } from "sonner";
 
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-
-import type { ShellCopy } from "./chat-shell-i18n";
-import type { ShellSettings } from "./shell-settings";
-import type { ModelOption } from "./chat-shell-types";
-import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProjectArtStylePicker } from "@/components/projects/project-art-style-picker";
-import { groupCatalogChoices } from "@/lib/model-catalog/choices";
+import { groupCatalogChoices, projectModelKey, resolveProjectModel } from "@/lib/model-catalog/choices";
+import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
+import type { ProjectConfig } from "@/lib/projects/types";
+import { loadCreativeDefaults, saveCreativeDefaults } from "@/lib/settings/creative-client";
+import {
+  modelFields, preferenceChanges, preferenceFields, supportsPreference,
+  systemPreferences, type Preferences, type ModelField,
+} from "@/lib/settings/creative-preferences";
+import { runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
+import { updateStudioProjectConfig } from "@/features/studio/api";
+import type { ShellCopy } from "./chat-shell-i18n";
+import type { ModelOption } from "./chat-shell-types";
 
-type PreferencesSettingsPanelProps = {
-  copy: ShellCopy;
-  models: ModelOption[];
-  onChange: (settings: ShellSettings) => void;
-  settings: ShellSettings;
-  showProjectVisualWorld?: boolean;
+const modelLabels = {
+  analysisModel: "settingsAnalysisModel", characterModel: "settingsCharacterModel",
+  locationModel: "settingsLocationModel", storyboardModel: "settingsStoryboardModel",
+  editModel: "settingsEditModel", videoModel: "settingsVideoModel",
+  audioModel: "settingsAudioModel", lipSyncModel: "settingsLipSyncModel",
+} as const satisfies Record<ModelField, keyof ShellCopy>;
+
+export const PREFERENCES_FORM_ID = "creative-preferences";
+export type PreferenceStatus = { busy: boolean; dirty: boolean; ready: boolean };
+export type ProjectPreferences = {
+  id: string;
+  name: string;
+  config: ProjectConfig;
+  refresh: () => void | Promise<unknown>;
 };
 
-type ModelType = "llm" | "image" | "video" | "audio" | "lipsync";
-type SelectOption = { label: string; value: string };
-
-const modelFields: Array<{
-  field: keyof Pick<
-    ShellSettings,
-    | "analysisModel"
-    | "characterModel"
-    | "locationModel"
-    | "storyboardModel"
-    | "editModel"
-    | "videoModel"
-    | "audioModel"
-    | "lipSyncModel"
-  >;
-  label: keyof ShellCopy;
-  type: ModelType;
-}> = [
-  { field: "analysisModel", label: "settingsAnalysisModel", type: "llm" },
-  { field: "videoModel", label: "settingsVideoModel", type: "video" },
-  { field: "characterModel", label: "settingsCharacterModel", type: "image" },
-  { field: "locationModel", label: "settingsLocationModel", type: "image" },
-  { field: "storyboardModel", label: "settingsStoryboardModel", type: "image" },
-  { field: "editModel", label: "settingsEditModel", type: "image" },
-  { field: "audioModel", label: "settingsAudioModel", type: "audio" },
-  { field: "lipSyncModel", label: "settingsLipSyncModel", type: "lipsync" },
-];
-
-const ratioOptions: SelectOption[] = [
-  "16:9",
-  "9:16",
-  "1:1",
-  "3:2",
-  "2:3",
-  "4:3",
-  "3:4",
-  "5:4",
-  "4:5",
-  "21:9",
-].map((value) => ({ label: value, value }));
-
-const ttsRateOptions: Array<{ label: keyof ShellCopy; value: string }> = [
-  { label: "settingsTtsRateNormal", value: "+0%" },
-  { label: "settingsTtsRateSlightlyFast", value: "+20%" },
-  { label: "settingsTtsRateFast", value: "+50%" },
-  { label: "settingsTtsRateVeryFast", value: "+100%" },
-];
+function projectValues(config: ProjectConfig) {
+  return Object.fromEntries(preferenceFields.map(key => [key, config[key] ?? systemPreferences[key]])) as Preferences;
+}
 
 export function PreferencesSettingsPanel({
-  copy,
-  models,
-  onChange,
-  settings,
-  showProjectVisualWorld = false,
-}: PreferencesSettingsPanelProps) {
-  const [visualEraCustomDraft, setVisualEraCustomDraft] = useState(
-    settings.visualEraCustom,
-  );
+  copy, models, project, onStatusChange, admin,
+}: {
+  copy: ShellCopy;
+  models: ModelOption[];
+  project?: ProjectPreferences;
+  onStatusChange: (status: PreferenceStatus) => void;
+  admin: boolean;
+}) {
+  const en = copy.locale === "en";
+  const [defaults, setDefaults] = useState<Preferences>();
+  const [retry, setRetry] = useState(0);
+  const [failure, setFailure] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [initial, setInitial] = useState<Preferences>();
+  const [draft, setDraft] = useState<Preferences>();
+  const [seconds, setSeconds] = useState("");
+  // Workspace polling refreshes config objects while the user is editing.
+  const [config] = useState(project?.config);
 
   useEffect(() => {
-    setVisualEraCustomDraft(settings.visualEraCustom);
-  }, [settings.visualEraCustom]);
+    const controller = new AbortController();
+    setFailure(false);
+    loadCreativeDefaults(controller.signal).then(personal => {
+      if (controller.signal.aborted) return;
+      const saved = config
+        ? projectValues(config)
+        : personal;
+      setInitial(saved);
+      setDraft(saved);
+      setSeconds(String(saved.episodeTargetDurationSeconds));
+      setDefaults(config ? personal : systemPreferences);
+    }).catch(() => { if (!controller.signal.aborted) setFailure(true); });
+    return () => controller.abort();
+  }, [config, retry]);
 
-  function update(patch: Partial<ShellSettings>) {
-    onChange({ ...settings, ...patch });
-  }
+  const dirty = !!initial && !!draft && (Number(seconds) !== initial.episodeTargetDurationSeconds ||
+    preferenceFields.some(key => initial[key] !== draft[key]));
+  useEffect(() => {
+    onStatusChange({ dirty, busy: saving, ready: !!draft });
+  }, [dirty, draft, saving, onStatusChange]);
 
-  return (
-    <div className="grid gap-6">
-      <SettingsSection
-        description={copy.settingsWorkflowModelsDescription}
-        title={copy.settingsWorkflowModels}
-      >
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {modelFields.map(({ field, label, type }) => (
-            <ModelField
-              key={field}
-              label={copy[label] as string}
-              models={getModelsForType(models, type)}
-              onChange={(value) => update({ [field]: value })}
-              value={settings[field]}
-            />
-          ))}
-        </div>
-      </SettingsSection>
+  if (failure) return <div role="alert" className="flex items-center gap-3 text-sm">
+    {en ? "Could not load preferences" : "偏好设置加载失败"}
+    <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>{en ? "Retry" : "重试"}</Button>
+  </div>;
+  if (!draft || !defaults || !initial) return <p className="text-sm text-muted-foreground" role="status">{en ? "Loading…" : "正在读取设置…"}</p>;
 
-      <SettingsSection
-        description={copy.settingsCreativeDefaultsDescription}
-        title={copy.settingsCreativeDefaults}
-      >
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <SelectField
-            label={copy.settingsVideoRatio}
-            onChange={(value) => update({ videoRatio: value })}
-            options={ratioOptions}
-            value={settings.videoRatio}
-          />
-          <div className="grid min-w-0 gap-1.5">
-            <Label className="truncate text-xs">{copy.settingsArtStyle}</Label>
-            <ProjectArtStylePicker
-              locale={copy.locale}
-              onChange={(value) => update({ artStyle: value })}
-              trigger={
-                <Button
-                  className="h-9 w-full justify-between gap-2 px-3 text-sm"
-                  variant="outline"
-                >
-                  <span className="truncate">
-                    {getProjectArtStyleLabel(settings.artStyle, copy.locale)}
-                  </span>
-                  <ChevronDown className="size-4 shrink-0 opacity-50" />
-                </Button>
-              }
-              value={settings.artStyle}
-            />
-          </div>
-          {showProjectVisualWorld ? (
-            <SelectField
-              label={copy.settingsVisualEra}
-              onChange={(value) =>
-                update({
-                  visualEra: value as ShellSettings["visualEra"],
-                })
-              }
-              options={[
-                { label: copy.settingsVisualEraSource, value: "source" },
-                {
-                  label: copy.settingsVisualEraPremodern,
-                  value: "premodern",
-                },
-                {
-                  label: copy.settingsVisualEraContemporary,
-                  value: "contemporary",
-                },
-                { label: copy.settingsVisualEraCustom, value: "custom" },
-              ]}
-              value={settings.visualEra}
-            />
-          ) : null}
-          <SelectField
-            label={copy.settingsTtsRate}
-            onChange={(value) => update({ ttsRate: value })}
-            options={ttsRateOptions.map(({ label, value }) => ({
-              label: copy[label] as string,
-              value,
-            }))}
-            value={settings.ttsRate}
-          />
-          {showProjectVisualWorld ? (
-            <div className="grid min-w-0 gap-1.5">
-              <Label className="truncate text-xs" htmlFor="episode-target-duration">
-                {copy.settingsEpisodeTargetDuration}
-              </Label>
-              <Input
-                aria-describedby="episode-target-duration-hint"
-                className="h-9"
-                id="episode-target-duration"
-                max={180}
-                min={60}
-                onChange={(event) => {
-                  const value = Number(event.target.value);
-                  if (Number.isInteger(value) && value >= 60 && value <= 180)
-                    update({ episodeTargetDurationSeconds: value });
-                }}
-                step={5}
-                type="number"
-                value={settings.episodeTargetDurationSeconds}
-              />
-              <p
-                className="text-xs leading-5 text-muted-foreground"
-                id="episode-target-duration-hint"
-              >
-                {copy.settingsEpisodeTargetDurationHint}
-              </p>
-            </div>
-          ) : null}
-        </div>
-        {showProjectVisualWorld && settings.visualEra === "custom" ? (
-          <div className="grid gap-1.5">
-            <Label className="text-xs" htmlFor="project-visual-era-custom">
-              {copy.settingsVisualEraCustomPrompt}
-            </Label>
-            <Textarea
-              id="project-visual-era-custom"
-              maxLength={2_000}
-              onChange={(event) =>
-                setVisualEraCustomDraft(event.target.value)
-              }
-              onBlur={() => {
-                if (visualEraCustomDraft !== settings.visualEraCustom)
-                  update({ visualEraCustom: visualEraCustomDraft });
-              }}
-              placeholder={copy.settingsVisualEraCustomPlaceholder}
-              value={visualEraCustomDraft}
-            />
-          </div>
-        ) : null}
-      </SettingsSection>
-    </div>
-  );
-}
-
-function SettingsSection({
-  children,
-  description,
-  title,
-}: React.PropsWithChildren<{ description: string; title: string }>) {
-  return (
-    <section className="grid gap-3">
-      <div>
-        <h3 className="text-base font-semibold">{title}</h3>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+  const update = (patch: Partial<Preferences>) => setDraft({ ...draft, ...patch });
+  const source = project ? (en ? "Personal" : "个人默认") : (en ? "System" : "系统默认");
+  const custom = project ? (en ? "Project" : "项目设置") : (en ? "Personal" : "个人设置");
+  const changed = (key: keyof Preferences) => key === "episodeTargetDurationSeconds"
+    ? Number(seconds) !== defaults[key] : draft[key] !== defaults[key];
+  const field = (key: keyof Preferences, label: string, content: ReactNode) => {
+    const action = (en ? "Restore " : "恢复") + source + " · " + label;
+    return <div key={key} className="grid min-w-0 content-start gap-1">
+      <div className="flex h-6 items-center justify-between gap-1">
+        <Label className="min-w-0 truncate text-xs" title={label}>{label}</Label>
+        {changed(key) ? (
+          <button className="inline-flex h-6 shrink-0 items-center gap-1 text-[11px] text-primary hover:underline"
+            type="button" title={action} aria-label={action}
+            onClick={() => {
+              if (key === "episodeTargetDurationSeconds") setSeconds(String(defaults[key]));
+              else update({ [key]: defaults[key] });
+            }}>{custom}<RotateCcw className="size-3" /></button>
+        ) : <span className="shrink-0 text-[11px] text-muted-foreground">{source}</span>}
       </div>
-      {children}
-    </section>
-  );
+      {content}
+    </div>;
+  }
+  return <form id={PREFERENCES_FORM_ID} onSubmit={async event => {
+    event.preventDefault();
+    if (!dirty || saving) return;
+    const changes = preferenceChanges(initial, { ...draft, episodeTargetDurationSeconds: Number(seconds) });
+    setSaving(true);
+    try {
+      if (project) {
+        const { config: saved } = await updateStudioProjectConfig(project.id, changes);
+        const next = projectValues(saved);
+        setInitial(next);
+        setDraft(next);
+        await project.refresh();
+      } else {
+        const saved = await saveCreativeDefaults(changes);
+        setInitial(saved);
+        setDraft(saved);
+      }
+      toast.success(project ? (en ? "Project settings saved" : "项目设置已更新") : (en ? "Personal defaults saved" : "个人默认已保存"));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : (en ? "Save failed" : "设置保存失败"));
+    } finally { setSaving(false); }
+  }}>
+    <fieldset disabled={saving} className="grid min-w-0 gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{project ? (en ? "Current project · " : "当前项目 · ") + project.name : (en ? "Personal defaults" : "个人默认")}</p>
+          <p className="text-xs leading-5 text-muted-foreground">{project
+            ? en ? "Only this project changes. Restore a field to copy your current personal default." : "仅修改当前项目。恢复时使用此刻的个人默认值。"
+            : en ? "Copied into new projects. Video format is shared with runtime settings." : "新项目创建时采用。视频比例与分辨率和运行设置同步。"}</p>
+        </div>
+        <Button type="button" variant="outline" size="sm" disabled={!preferenceFields.some(changed)} onClick={() => {
+          setDraft(defaults);
+          setSeconds(String(defaults.episodeTargetDurationSeconds));
+        }}><RotateCcw />{en ? "Restore " + source.toLowerCase() + " defaults" : "恢复" + source}</Button>
+      </div>
+
+      <section className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">{copy.settingsWorkflowModels}</h3>
+          {admin && <a className="text-xs text-primary hover:underline" href="/admin/channels" target="_blank" rel="noreferrer">{en ? "Manage channels ↗" : "管理渠道 ↗"}</a>}
+        </div>
+        {!models.length && !admin && <p className="text-xs text-muted-foreground">{en ? "Ask an administrator to enable models for this account." : "当前账号暂无可用模型，请联系管理员开通。"}</p>}
+        <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
+          {modelFields.map(key => field(key, copy[modelLabels[key]], <ModelPicker
+            label={copy[modelLabels[key]]} models={models.filter(model => supportsPreference(model, key))}
+            en={en} value={draft[key]} onChange={value => update({ [key]: value })} />))}
+        </div>
+        <p className="text-xs text-muted-foreground">{en ? "The edit model applies to canvas image nodes with a reference image." : "修图模型用于画布中接入参考图的图片节点。"}</p>
+      </section>
+
+      <section className="grid gap-2 border-t pt-4">
+        <h3 className="text-sm font-medium">{copy.settingsCreativeDefaults}</h3>
+        <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-3">
+          {field("videoRatio", copy.settingsVideoRatio, <Choice label={copy.settingsVideoRatio} value={draft.videoRatio}
+            options={runtimeSettingsSchema.shape.videoGenerationRatio.options} onChange={videoRatio => update({ videoRatio })} />)}
+          {field("videoResolution", copy.settingsGenerationResolution, <Choice label={copy.settingsGenerationResolution} value={draft.videoResolution}
+            options={runtimeSettingsSchema.shape.videoGenerationResolution.options} onChange={videoResolution => update({ videoResolution })} />)}
+          {field("episodeTargetDurationSeconds", copy.settingsEpisodeTargetDuration, <Input aria-label={copy.settingsEpisodeTargetDuration}
+            className="h-9" required min={60} max={180} step={1} type="number" value={seconds} onChange={event => setSeconds(event.target.value)} />)}
+          {field("artStyle", copy.settingsArtStyle, <ProjectArtStylePicker locale={copy.locale} value={draft.artStyle}
+            onChange={artStyle => update({ artStyle })} trigger={<Button type="button" className="h-9 w-full justify-between overflow-hidden" variant="outline">
+              <span className="truncate">{getProjectArtStyleLabel(draft.artStyle, copy.locale)}</span><ChevronDown /></Button>} />)}
+          {field("visualEra", copy.settingsVisualEra, <Choice label={copy.settingsVisualEra} value={draft.visualEra}
+            options={["source","premodern","contemporary","custom"] as const}
+            labels={[copy.settingsVisualEraSource,copy.settingsVisualEraPremodern,copy.settingsVisualEraContemporary,copy.settingsVisualEraCustom]}
+            onChange={visualEra => update({ visualEra })} />)}
+          {field("ttsRate", copy.settingsTtsRate, <Choice label={copy.settingsTtsRate} value={draft.ttsRate}
+            options={["+0%","+20%","+50%","+100%"] as const}
+            labels={[copy.settingsTtsRateNormal,copy.settingsTtsRateSlightlyFast,copy.settingsTtsRateFast,copy.settingsTtsRateVeryFast]}
+            onChange={ttsRate => update({ ttsRate })} />)}
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">{en ? "Episode length is 60–180 seconds. Speed applies to compatible speech models." : "单集时长为 60–180 秒。语速仅用于支持该参数的配音模型。"}</p>
+        {draft.visualEra === "custom" && field("visualEraCustom",copy.settingsVisualEraCustomPrompt,
+          <Textarea maxLength={2000} aria-label={copy.settingsVisualEraCustomPrompt} value={draft.visualEraCustom ?? ""}
+            placeholder={copy.settingsVisualEraCustomPlaceholder} onChange={event => update({ visualEraCustom: event.target.value || null })} />)}
+      </section>
+    </fieldset>
+  </form>;
 }
 
-function ModelField({
+function Choice<T extends string>({ label, options, value, onChange, labels }: {
+  label: string; options: readonly T[]; value: T; onChange: (value: T) => void; labels?: string[];
+}) {
+  return <Select value={value} onValueChange={next => next && onChange(next as T)}>
+    <SelectTrigger aria-label={label} className="h-9 w-full"><SelectValue>{labels?.[options.indexOf(value)] ?? value}</SelectValue></SelectTrigger>
+    <SelectContent>{options.map((option, i) => <SelectItem key={option} value={option}>{labels?.[i] ?? option}</SelectItem>)}</SelectContent>
+  </Select>;
+}
+
+function ModelPicker({
+  en,
   label,
   models,
   onChange,
   value,
 }: {
+  en: boolean;
   label: string;
   models: ModelOption[];
-  onChange: (value: string) => void;
-  value: string;
+  onChange: (value: string | null) => void;
+  value: string | null;
 }) {
   const [showChannels, setShowChannels] = useState(false);
-  const grouped = groupCatalogChoices(models, value);
+  const selectedModel = value ? resolveProjectModel(models, value) : undefined;
+  const grouped = groupCatalogChoices(models, selectedModel?.id);
   const options = showChannels ? models : grouped;
-  const selectedModel = options.find((model) => model.id === value);
-  const selectedValue = selectedModel ? selectedModel.id : "";
+  const selectedValue = selectedModel?.id ?? (value ? "" : "__auto__");
 
   return (
     <div className="grid min-w-0 gap-1.5">
-      <Label className="truncate text-xs" title={label}>
-        {label}
-      </Label>
-      {grouped.length < models.length ? <Button size="sm" variant="ghost" onClick={() => setShowChannels(current => !current)}>{showChannels ? "按模型聚合" : "指定渠道"}</Button> : null}
-      <Select onValueChange={(next) => next && onChange(next)} value={selectedValue}>
-        <SelectTrigger className="h-9 w-full text-sm">
+      {grouped.length < models.length ? <Button type="button" size="sm" variant="ghost" onClick={() => setShowChannels(current => !current)}>{showChannels ? en ? "Group models" : "按模型聚合" : en ? "Show channels" : "指定渠道"}</Button> : null}
+      <Select onValueChange={next => {
+        const selected = models.find(model => model.id === next);
+        if (next === "__auto__") onChange(null);
+        else if (selected) onChange(projectModelKey(selected));
+      }} value={selectedValue}>
+        <SelectTrigger aria-label={label} className="h-9 w-full text-sm">
           <SelectValue>
-            {selectedModel ? getModelDisplayName(selectedModel) : undefined}
+            {selectedModel ? [getModelDisplayName(selectedModel), selectedModel.channelName,
+            ].filter(Boolean).join(" · ") : value ? en ? "Unavailable · choose again" : "原模型不可用，请重选" : en ? "Automatic" : "自动选择"}
           </SelectValue>
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="min-w-[min(19rem,calc(100vw-1rem))]">
+          <SelectItem value="__auto__">{en ? "Automatic" : "自动选择"}</SelectItem>
           {options.length > 0 ? (
             options.map((model) => (
               <SelectItem key={model.id || "empty-model"} value={model.id}>
-                {getModelDisplayName(model)}
+                {[getModelDisplayName(model), model.channelName].filter(Boolean).join(" · ")}
               </SelectItem>
             ))
           ) : (
             <SelectItem disabled value="__no-models__">
-              No models
+              {en ? "No models" : "暂无可用模型"}
             </SelectItem>
           )}
         </SelectContent>
@@ -312,59 +271,4 @@ function getModelDisplayName(model: ModelOption) {
   return idSeparator >= 0
     ? withoutChannelName.slice(idSeparator + 2)
     : withoutChannelName;
-}
-
-function SelectField({
-  label,
-  onChange,
-  options,
-  value,
-}: {
-  label: string;
-  onChange: (value: string) => void;
-  options: SelectOption[];
-  value: string;
-}) {
-  const selectedOption = options.find((option) => option.value === value);
-  return (
-    <div className="grid min-w-0 gap-1.5">
-      <Label className="truncate text-xs" title={label}>
-        {label}
-      </Label>
-      <Select onValueChange={(next) => next && onChange(next)} value={value}>
-        <SelectTrigger className="h-9 w-full text-sm">
-          <SelectValue>{selectedOption?.label}</SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
-function getModelsForType(models: ModelOption[], type: ModelType) {
-  return models.filter((model) => inferModelType(model) === type);
-}
-
-function inferModelType(model: ModelOption): ModelType {
-  const declaredModalities = model.capabilities?.modalities ?? [];
-  const mediaType = declaredModalities.find((modality) => modality !== "text");
-  if (mediaType === "image" || mediaType === "video" || mediaType === "audio" || mediaType === "lipsync") {
-    return mediaType;
-  }
-
-  const id = `${model.id} ${model.modelId ?? ""} ${model.name}`.toLowerCase();
-  if (/(lipsync|lip[-_ ]?sync|retalk)/.test(id)) return "lipsync";
-  if (/(tts|text[-_ ]?to[-_ ]?speech|speech|voice|audio|index)/.test(id)) return "audio";
-  if (/(video|seedance|veo|kling|runway|luma|hailuo|pixverse|wan|sora)/.test(id)) return "video";
-  if (/(image|gpt-image|nano[-_ ]?banana|seedream|flux|imagen|banana|dall[-_ ]?e|stable[-_ ]?diffusion|recraft|ideogram)/.test(id)) return "image";
-  if (model.type === "image" || model.type === "video" || model.type === "audio" || model.type === "lipsync") {
-    return model.type;
-  }
-  return "llm";
 }

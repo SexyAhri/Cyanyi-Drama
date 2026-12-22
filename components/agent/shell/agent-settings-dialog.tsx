@@ -34,9 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import type { ShellCopy } from "./chat-shell-i18n";
 import type {
-  ChannelModelUpdate,
   ModelOption,
-  RuntimeConnectionSettings,
   ShellUser,
 } from "./chat-shell-types";
 import {
@@ -44,13 +42,13 @@ import {
   AccountSettingsPanel,
   type AccountSettingsPanelStatus,
 } from "./account-settings-panel";
-import { PreferencesSettingsPanel } from "./preferences-settings-panel";
+import { loadRuntimeChannels } from "@/hooks/use-runtime-connection";
+import { PreferencesSettingsPanel, PREFERENCES_FORM_ID, type PreferenceStatus, type ProjectPreferences } from "./preferences-settings-panel";
 import {
   RUNTIME_SETTINGS_FORM_ID,
   RuntimeSettingsPanel,
   type RuntimeSettingsPanelStatus,
 } from "./runtime-settings-panel";
-import type { ShellSettings } from "./shell-settings";
 import { UsageRecordsPanel } from "@/components/usage/usage-records-panel";
 
 export type SettingsTab =
@@ -63,18 +61,10 @@ export type SettingsTab =
 
 type AgentSettingsDialogProps = {
   copy: ShellCopy;
-  models: ModelOption[];
-  onModelsChange?: (update: ChannelModelUpdate) => void;
+  project?: ProjectPreferences;
   onOpenChange: (open: boolean) => void;
-  onRuntimeConnectionClear: () => void;
-  onRuntimeConnectionChange: (settings: RuntimeConnectionSettings) => void;
-  onSettingsChange: (settings: ShellSettings) => void;
-  onTestRuntimeConnection: () => void;
   open: boolean;
-  runtimeConnection: RuntimeConnectionSettings;
-  settings: ShellSettings;
   user?: ShellUser | null;
-  showProjectVisualWorld?: boolean;
   productionScope?: ConfigurationScope;
   initialTab?: SettingsTab;
   onActiveTabChange?: (tab: SettingsTab) => void;
@@ -82,13 +72,10 @@ type AgentSettingsDialogProps = {
 
 export function AgentSettingsDialog({
   copy,
-  models,
+  project,
   onOpenChange,
-  onSettingsChange,
   open,
-  settings,
   user,
-  showProjectVisualWorld = false,
   productionScope,
   initialTab = "preferences",
   onActiveTabChange,
@@ -98,7 +85,29 @@ export function AgentSettingsDialog({
     useState<RuntimeSettingsPanelStatus>({ loading: true, saving: false });
   const [accountStatus, setAccountStatus] =
     useState<AccountSettingsPanelStatus>({ loading: true, submitting: false });
-  const runtimeBusy = runtimeStatus.loading || runtimeStatus.saving;
+  const runtimeBusy = runtimeStatus.loading || runtimeStatus.saving || runtimeStatus.failed;
+  const [preferenceStatus, setPreferenceStatus] = useState<PreferenceStatus>({ dirty: false, busy: false, ready: false });
+  const [models, setModels] = useState<ModelOption[]>();
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setError(false);
+    setModels(undefined);
+    loadRuntimeChannels(controller.signal).then(result => {
+      if (!controller.signal.aborted) setModels(result.models);
+    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [open, retry, user?.id]);
+
+  const en = copy.locale === "en";
+  const modelState = error
+    ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+        {en ? "Could not load models" : "模型列表加载失败"}
+        <Button variant="outline" size="sm" onClick={() => setRetry(i => i + 1)}>{en ? "Retry" : "重试"}</Button>
+      </div>
+    : <p role="status" className="text-sm text-muted-foreground">{en ? "Loading models…" : "正在读取模型…"}</p>;
   const [productionStatus, setProductionStatus] =
     useState<ProductionPanelStatus>({ dirty: false, busy: false });
   const configurationCopy = productionCopy[copy.locale];
@@ -108,12 +117,26 @@ export function AgentSettingsDialog({
     if (open) setActiveTab(initialTab);
   }, [initialTab, open]);
   async function canLeaveConfiguration() {
+    if (activeTab === "account") return !accountStatus.submitting;
+    if (activeTab === "preferences" || activeTab === "runtime") {
+      const status = activeTab === "preferences" ? preferenceStatus : {
+        dirty: !!runtimeStatus.dirty, busy: runtimeStatus.saving,
+      };
+      return confirmConfigurationDiscard(status, confirm, configurationCopy, {
+        description: en ? "Leaving will discard your changes." : "离开后将丢弃本次修改。",
+      });
+    }
     if (!configurationActive) return true;
     return confirmConfigurationDiscard(productionStatus, confirm, configurationCopy);
   }
+  function resetStatus() {
+    setPreferenceStatus({ dirty: false, ready: false, busy: false });
+    setProductionStatus({ dirty: false, busy: false });
+    setRuntimeStatus({ loading: true, saving: false });
+  }
   async function changeOpen(next: boolean) {
     if (!next && !(await canLeaveConfiguration())) return;
-    if (!next) setProductionStatus({ dirty: false, busy: false });
+    if (!next) resetStatus();
     onOpenChange(next);
   }
 
@@ -127,7 +150,7 @@ export function AgentSettingsDialog({
             </div>
             <DialogTitle>{copy.settings}</DialogTitle>
           </div>
-          <DialogDescription>{copy.settingsDescription}</DialogDescription>
+          <DialogDescription className="sr-only">{copy.settingsDescription}</DialogDescription>
         </DialogHeader>
 
         <Tabs
@@ -135,7 +158,7 @@ export function AgentSettingsDialog({
           className="grid min-h-0 w-full min-w-0 grid-cols-[3rem_minmax(0,1fr)] gap-3 sm:grid-cols-[10.5rem_minmax(0,1fr)] sm:gap-5"
           onValueChange={async (value) => {
             if (value === activeTab || !(await canLeaveConfiguration())) return;
-            setProductionStatus({ dirty: false, busy: false });
+            resetStatus();
             setActiveTab(value as SettingsTab);
             onActiveTabChange?.(value as SettingsTab);
           }}
@@ -196,33 +219,34 @@ export function AgentSettingsDialog({
             className={`min-h-0 min-w-0 overflow-x-hidden ${activeTab === "agents" || activeTab === "usage" ? "overflow-y-hidden" : "overflow-y-auto"}`}
           >
             <TabsContent className="mt-0 h-full min-h-0" value="agents">
-              <ProductionConfigurationPanel
+              {models ? <ProductionConfigurationPanel
                 key="agents"
                 section="agents"
                 locale={copy.locale}
                 models={models}
                 scope={productionScope}
                 onStatusChange={setProductionStatus}
-              />
+              /> : modelState}
             </TabsContent>
             <TabsContent className="mt-0" value="sound">
               <ProductionConfigurationPanel
                 key="sound"
                 section="sound"
                 locale={copy.locale}
-                models={models}
+                models={models ?? []}
                 scope={productionScope}
                 onStatusChange={setProductionStatus}
               />
             </TabsContent>
             <TabsContent className="mt-0 grid gap-3" value="preferences">
-              <PreferencesSettingsPanel
+              {open && activeTab === "preferences" && (models ? <PreferencesSettingsPanel
+                key={project?.id ?? user?.id}
                 copy={copy}
                 models={models}
-                onChange={onSettingsChange}
-                settings={settings}
-                showProjectVisualWorld={showProjectVisualWorld}
-              />
+                project={project}
+                admin={user?.role === "ADMIN"}
+                onStatusChange={setPreferenceStatus}
+              /> : modelState)}
             </TabsContent>
 
             <TabsContent className="mt-0" value="runtime">
@@ -235,19 +259,28 @@ export function AgentSettingsDialog({
 
             <TabsContent className="mt-0" value="account">
               <AccountSettingsPanel
+                locale={copy.locale}
                 formId={ACCOUNT_SETTINGS_FORM_ID}
                 onStatusChange={setAccountStatus}
                 user={user}
               />
             </TabsContent>
             <TabsContent className="mt-0 flex h-full min-h-0 flex-col overflow-hidden" value="usage">
-              <UsageRecordsPanel locale={copy.locale} />
+              <UsageRecordsPanel projectId={productionScope?.projectId} locale={copy.locale} />
             </TabsContent>
           </div>
         </Tabs>
 
         <DialogFooter>
-          {activeTab === "runtime" ? (
+          {activeTab === "preferences" ? (
+            <>
+              <Button variant="outline" type="button" disabled={preferenceStatus.busy} onClick={() => void changeOpen(false)}>{copy.settingsFinish}</Button>
+              <Button disabled={!preferenceStatus.ready || !preferenceStatus.dirty || preferenceStatus.busy} form={PREFERENCES_FORM_ID} type="submit">
+                <Save />
+                {preferenceStatus.busy ? copy.settingsRuntimeSaving : copy.settingsSave}
+              </Button>
+            </>
+          ) : activeTab === "runtime" ? (
             <>
               <Button
                 disabled={runtimeBusy}
@@ -259,7 +292,7 @@ export function AgentSettingsDialog({
                 {copy.settingsRuntimeReset}
               </Button>
               <Button
-                disabled={runtimeBusy}
+                disabled={runtimeBusy || !runtimeStatus.dirty}
                 form={RUNTIME_SETTINGS_FORM_ID}
                 type="submit"
               >

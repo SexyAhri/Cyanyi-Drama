@@ -1,33 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type {
-  ChannelModelUpdate,
   ModelOption,
   RuntimeChannel,
-  RuntimeConnectionSettings,
 } from "@/components/agent/shell";
-import { inferModelCapabilities, publicCapabilities } from "@/lib/agent/provider-types";
-import { submitCredentials } from "@/lib/auth/credential-request";
+import { inferModelCapabilities } from "@/lib/agent/provider-types";
 
 const STORAGE_KEY = "agent-ui-runtime-connection";
 const LEGACY_DEMO_MODEL_IDS = new Set([
   "openai/gpt-5-mini",
   "anthropic/claude-haiku-4.5",
 ]);
-
-type StoredRuntimeConnection = {
-  protocol?: RuntimeConnectionSettings["protocol"];
-  modelId?: string;
-  models?: ModelOption[];
-  channelRoutes?: Record<string, Pick<RuntimeChannel, "channelId" | "channelName" | "protocol">>;
-};
-
-type ModelsResponse = {
-  message?: string;
-  models?: ModelOption[];
-};
 
 type RuntimeApiChannel = {
   id: string;
@@ -36,13 +21,39 @@ type RuntimeApiChannel = {
   models?: Array<ModelOption & { selected?: boolean }>;
 };
 
-export function useRuntimeConnection(initialModels: ModelOption[]) {
-  const [connection, setConnection] = useState<RuntimeConnectionSettings>({
-    apiKey: "",
-    baseUrl: "",
-    protocol: "openai-compatible",
-    status: "idle",
-  });
+export async function loadRuntimeChannels(signal?: AbortSignal) {
+  const response = await fetch("/api/channels?purpose=use", { cache: "no-store", signal });
+  if (!response.ok) throw new Error("模型列表加载失败");
+  const payload = await response.json() as { channels: RuntimeApiChannel[] };
+  const activeModels = payload.channels.flatMap((channel) =>
+    (channel.models ?? [])
+      .filter((model) => model.selected)
+      .map((model) => ({
+        ...model,
+        channelId: channel.id,
+        channelName: channel.name,
+        protocol: channel.protocol,
+      })),
+  );
+  const activeRoutes = Object.fromEntries(
+    payload.channels.map((channel) => [
+      channel.id,
+      {
+        channelId: channel.id,
+        channelName: channel.name,
+        protocol: channel.protocol,
+        baseUrl: "",
+        apiKey: "",
+        apiKeys: [],
+      },
+    ]),
+  );
+
+  return { models: normalizeRuntimeModels(activeModels), routes: activeRoutes };
+}
+
+export function useRuntimeConnection(initialModels: ModelOption[], userId?: string) {
+  const storageKey = userId ? STORAGE_KEY + ":" + userId : null;
   const [models, setModels] = useState<ModelOption[]>(() =>
     normalizeRuntimeModels(initialModels),
   );
@@ -52,275 +63,42 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
   const [channelRoutes, setChannelRoutes] = useState<
     Record<string, RuntimeChannel>
   >({});
-  const [hasHydrated, setHasHydrated] = useState(false);
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      const stored = raw ? (JSON.parse(raw) as StoredRuntimeConnection) : null;
-
-      if (!stored) {
-        return;
-      }
-
-      setConnection({
-        apiKey: "",
-        baseUrl: "",
-        protocol: stored.protocol ?? "openai-compatible",
-        status: "idle",
-      });
-
-      if (stored.models) {
-        setModels(normalizeRuntimeModels(stored.models));
-      }
-
-      if (stored.channelRoutes) {
-        setChannelRoutes(
-          Object.fromEntries(
-            Object.entries(stored.channelRoutes).map(([id, route]) => [
-              id,
-              { channelId: route.channelId, channelName: route.channelName, protocol: route.protocol,
-                baseUrl: "", apiKey: "", apiKeys: [] },
-            ]),
-          ),
-        );
-      }
-
-      if (
-        stored.modelId &&
-        stored.models?.some(
-          (model) =>
-            model.id === stored.modelId &&
-            Boolean(model.channelId) &&
-            isConversationModel(model) &&
-            !LEGACY_DEMO_MODEL_IDS.has(model.id),
-        )
-      ) {
-        setSelectedModel(stored.modelId);
-      }
-    } catch {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } finally {
-      setHasHydrated(true);
-    }
-  }, []);
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setModels([]);
+    setChannelRoutes({});
+    setSelectedModel("");
+    setLoadedFor(null);
 
-    void fetch("/api/channels", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error("Failed to load channels.");
-        }
-        return (await response.json()) as { channels?: RuntimeApiChannel[] };
-      })
-      .then((payload) => {
-        if (cancelled || !Array.isArray(payload.channels)) {
-          return;
-        }
-
-        const activeModels = payload.channels.flatMap((channel) =>
-          (channel.models ?? [])
-            .filter((model) => model.selected)
-            .map((model) => ({
-              ...model,
-              channelId: channel.id,
-              channelName: channel.name,
-              protocol: channel.protocol,
-            })),
-        );
-        const activeRoutes = Object.fromEntries(
-          payload.channels.map((channel) => [
-            channel.id,
-            {
-              channelId: channel.id,
-              channelName: channel.name,
-              protocol: channel.protocol,
-              baseUrl: "",
-              apiKey: "",
-              apiKeys: [],
-            },
-          ]),
-        );
-
-        setModels(normalizeRuntimeModels(activeModels));
-        setChannelRoutes(activeRoutes);
+    void loadRuntimeChannels()
+      .then(({ models: nextModels, routes }) => {
+        if (cancelled) return;
+        setModels(nextModels);
+        setChannelRoutes(routes);
+        const selected = storageKey ? window.localStorage.getItem(storageKey) : null;
         setSelectedModel((current) => {
-          const nextModels = normalizeRuntimeModels(activeModels);
+          if (selected && nextModels.some(model => model.id === selected && isConversationModel(model))) return selected;
           return current && nextModels.some(
             (model) => model.id === current && isConversationModel(model),
           )
             ? current
             : (getConversationModels(nextModels)[0]?.id ?? "");
         });
+        setLoadedFor(storageKey);
       })
       .catch(() => {
-        // Keep the local cache when the channel API is temporarily unavailable.
+        // No model or route from another account may be used as a fallback.
+        if (!cancelled) setChannelRoutes({});
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    return () => { cancelled = true; };
+  }, [storageKey]);
 
   useEffect(() => {
-    if (!hasHydrated) {
-      return;
-    }
-
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        protocol: connection.protocol,
-        modelId: selectedModel,
-        models: models.map(({ id, modelId, name, type, protocol, channelId, channelName, capabilities }) => ({
-          id, modelId, name, type, protocol, channelId, channelName,
-          capabilities: capabilities ? publicCapabilities(capabilities) : undefined,
-        })),
-        channelRoutes: Object.fromEntries(
-          Object.entries(channelRoutes).map(([id, route]) => [
-            id,
-            { channelId: route.channelId, channelName: route.channelName, protocol: route.protocol },
-          ]),
-        ),
-      } satisfies StoredRuntimeConnection),
-    );
-  }, [
-    channelRoutes,
-    connection.protocol,
-    hasHydrated,
-    models,
-    selectedModel,
-  ]);
-
-  useEffect(() => {
-    const normalized = normalizeRuntimeModels(models);
-    if (
-      normalized.length !== models.length ||
-      normalized.some((model, index) => model.id !== models[index]?.id)
-    ) {
-      setModels(normalized);
-    }
-  }, [models]);
-
-  useEffect(() => {
-    setSelectedModel((current) =>
-      current &&
-      models.some(
-        (model) => model.id === current && isConversationModel(model),
-      )
-        ? current
-        : (getConversationModels(models)[0]?.id ?? ""),
-    );
-  }, [models]);
-
-  const fetchModels = useCallback(async () => {
-    if (connection.status === "loading") {
-      return;
-    }
-
-    if (!connection.baseUrl.trim() || !connection.apiKey.trim()) {
-      setConnection((current) => ({
-        ...current,
-        status: "error",
-        statusMessage: "Base URL and API Key are required.",
-      }));
-      return;
-    }
-
-    setConnection((current) => ({
-      ...current,
-      status: "loading",
-      statusMessage: undefined,
-    }));
-
-    try {
-      const response = await submitCredentials("/api/models", {
-        apiKey: connection.apiKey,
-        baseUrl: connection.baseUrl,
-        protocol: connection.protocol,
-      });
-      const payload = (await response.json()) as ModelsResponse;
-
-      if (!response.ok) {
-        throw new Error(payload.message || "Failed to fetch models.");
-      }
-
-      const nextModels = payload.models ?? [];
-      const channelModels = nextModels.map((model) => ({
-        ...model,
-        id: composeChannelModelId("default", model.modelId || model.id),
-        name: `${model.name} · 默认渠道`,
-        modelId: model.modelId || model.id,
-        channelId: "default",
-        channelName: "默认渠道",
-      }));
-
-      setModels((current) => [
-        ...current.filter((model) => model.channelId !== "default"),
-        ...normalizeRuntimeModels(channelModels),
-      ]);
-      setSelectedModel((current) =>
-        channelModels.some(
-          (model) => model.id === current && isConversationModel(model),
-        )
-          ? current
-          : (getConversationModels(channelModels)[0]?.id ?? current),
-      );
-      setConnection((current) => ({
-        ...current,
-        status: "success",
-        statusMessage: `${nextModels.length} models`,
-      }));
-    } catch (error) {
-      setConnection((current) => ({
-        ...current,
-        status: "error",
-        statusMessage: getReadableErrorMessage(error),
-      }));
-    }
-  }, [
-    connection.apiKey,
-    connection.baseUrl,
-    connection.protocol,
-    connection.status,
-  ]);
-
-  const clearConnection = useCallback(() => {
-    window.localStorage.removeItem(STORAGE_KEY);
-    setConnection({
-      apiKey: "",
-      baseUrl: "",
-      status: "idle",
-      statusMessage: undefined,
-    });
-    setModels([]);
-    setSelectedModel("");
-  }, []);
-
-  const addChannelModels = useCallback((update: ChannelModelUpdate) => {
-    setModels((current) => [
-      ...current.filter(
-        (model) =>
-          Boolean(model.channelId) && model.channelId !== update.channelId,
-      ),
-      ...normalizeRuntimeModels(
-        update.models.filter((model) => model.channelId === update.channelId),
-      ),
-    ]);
-    setChannelRoutes((current) => ({
-      ...current,
-      [update.channelId]: {
-        channelId: update.channelId,
-        channelName: update.channelName,
-        protocol: update.protocol,
-        baseUrl: "",
-        apiKey: "",
-        apiKeys: [],
-      },
-    }));
-  }, []);
+    if (storageKey && loadedFor === storageKey && selectedModel)
+      window.localStorage.setItem(storageKey, selectedModel);
+  }, [storageKey, loadedFor, selectedModel]);
 
   const metadata = useMemo(() => {
     const selected = models.find((model) => model.id === selectedModel);
@@ -328,7 +106,7 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
       ? channelRoutes[selected.channelId]
       : undefined;
     const protocol =
-      route?.protocol || connection.protocol || "openai-compatible";
+      route?.protocol || "openai-compatible";
     const modelRoutes = Object.fromEntries(
       models
         .filter((model) => model.channelId && channelRoutes[model.channelId])
@@ -354,26 +132,16 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     };
   }, [
     channelRoutes,
-    connection.protocol,
     models,
     selectedModel,
   ]);
 
   return {
-    clearConnection,
-    connection,
-    fetchModels,
     metadata,
     models,
     selectedModel,
-    addChannelModels,
-    setConnection,
     setSelectedModel,
   };
-}
-
-function composeChannelModelId(channelId: string, modelId: string) {
-  return `${channelId}::${modelId}`;
 }
 
 function normalizeRuntimeModels(models: ModelOption[]) {
@@ -403,18 +171,4 @@ function isConversationModel(model: ModelOption) {
   return !(["image", "video", "audio", "lipsync", "voicedesign"] as const).some(
     (modality) => modalities.has(modality),
   );
-}
-
-function getReadableErrorMessage(error: unknown) {
-  const message =
-    error instanceof Error ? error.message : "Failed to fetch models.";
-  const normalized = message.trim().replace(/\s+/g, " ");
-
-  if (!normalized) {
-    return "Failed to fetch models.";
-  }
-
-  return normalized.length > 180
-    ? `${normalized.slice(0, 177).trimEnd()}...`
-    : normalized;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { Languages } from "lucide-react";
+import { Languages, Settings } from "lucide-react";
 
 import { AuthAccountMenu } from "@/components/auth/account-menu";
 import { ProductHeader } from "@/components/navigation/product-navigation";
@@ -21,20 +21,42 @@ export function StudioAppHeader({
   locale,
   mobileMenu,
   onLocaleChange,
+  onOpenSettings,
   user,
 }: {
   children?: React.ReactNode;
   locale: StudioLocale;
   mobileMenu?: React.ReactNode;
   onLocaleChange: () => void;
+  onOpenSettings?: () => void;
   user: AuthUser;
 }) {
   const copy = getStudioCopy(locale);
+  const personalSettings = locale === "en" ? "Personal settings" : "个人设置";
 
   return (
     <ProductHeader isAdmin={user.role === "ADMIN"} locale={locale} mobileMenu={mobileMenu}>
       {children}
       <div className="ml-auto flex items-center gap-1">
+        {onOpenSettings && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  aria-label={personalSettings}
+                  aria-haspopup="dialog"
+                  onClick={onOpenSettings}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                />
+              }
+            >
+              <Settings className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent>{personalSettings}</TooltipContent>
+          </Tooltip>
+        )}
         <ThemeToggle label={copy.theme} locale={locale} />
         <Tooltip>
           <TooltipTrigger
