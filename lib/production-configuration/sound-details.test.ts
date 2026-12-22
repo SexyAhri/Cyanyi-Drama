@@ -10,9 +10,9 @@ describe("configured approved speech and sound cues", () => {
   ], voiceProfiles: [{ speaker: "甲", language: "普通话", direction: "低沉" }], effectCues: [{ description: "开门木轴吱响", startSeconds: 0, endSeconds: 1 }] };
   it("compiles selected speakers, speech kinds, timing, voice direction and action cues", () => {
     const prompt = lockVideoAudioPerformance("开门离开", { lipSyncText: "旧对白", soundPolicy: policy });
-    expect(prompt).toContain("甲逐字说出原文对白一次：“走吧”；时间 1秒–2秒；表演要求：轻声");
-    expect(prompt).toContain("以画外音／旁白"); expect(prompt).toContain("以心声／内心独白");
-    expect(prompt).toContain("画面人物不对这段声音做口型"); expect(prompt).toContain("语言 普通话");
+    expect(prompt).toContain("甲（对白）：“走吧”；时间 1秒–2秒；表演要求：轻声");
+    expect(prompt).toContain("旁白：“雨停了”"); expect(prompt).toContain("（心声）");
+    expect(prompt).toContain("仅对白者对口型"); expect(prompt).toContain("语言 普通话");
     expect(prompt).toContain("低沉"); expect(prompt).toContain("开门木轴吱响"); expect(prompt).not.toContain("旧对白");
   });
   it("removes disabled speech types and action effects", () => {

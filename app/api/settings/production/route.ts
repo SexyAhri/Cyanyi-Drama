@@ -110,7 +110,7 @@ function failure(error: unknown, sessionId: string | null) {
           error instanceof SyntaxError
         ? 400
         : 500;
-  if (status === 500) console.error("Production configuration failed", error);
+  if (status === 500) console.error("Production configuration failed");
   return attachSessionCookie(
     Response.json(
       {

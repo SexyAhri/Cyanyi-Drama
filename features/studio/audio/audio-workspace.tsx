@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ArrowLeft,
   AudioLines,
   Ban,
   Download,
@@ -15,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { shotDialogue } from "../shots/shot-view-model";
 import { StoryboardReviewNotice } from "../components/storyboard-review-notice";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -84,10 +86,10 @@ import { VoicePresetDialog } from "./voice-preset-dialog";
 const copy = {
   "zh-CN": {
     title: "对白与声音后期",
-    analyze: "分析台词",
-    reanalyze: "重新分析台词",
-    designVoices: "AI 配音设计",
-    redesignVoices: "AI 重新设计配音",
+    analyze: "分析本集台词",
+    reanalyze: "重新分析本集台词",
+    designVoices: "设计本集配音",
+    redesignVoices: "重新设计本集配音",
     aiDialogueTools: "AI台词处理",
     analysisModel: "分析模型",
     textAnalysisModel: "文本分析模型",
@@ -143,10 +145,10 @@ const copy = {
   },
   en: {
     title: "Dialogue and sound post",
-    analyze: "Analyze dialogue",
-    reanalyze: "Analyze again",
-    designVoices: "AI voice design",
-    redesignVoices: "AI voice redesign",
+    analyze: "Analyze episode dialogue",
+    reanalyze: "Reanalyze episode dialogue",
+    designVoices: "Design episode voices",
+    redesignVoices: "Redesign episode voices",
     aiDialogueTools: "AI dialogue tools",
     analysisModel: "Analysis model",
     textAnalysisModel: "Text analysis model",
@@ -217,6 +219,8 @@ export function AudioWorkspace({
   analysisModels,
   audioModels,
   episode,
+  focusedPanelId,
+  onReturnShot,
   lipSyncModels,
   locale,
   onContextChange,
@@ -226,6 +230,8 @@ export function AudioWorkspace({
   analysisModels: StudioModelOption[];
   audioModels: StudioModelOption[];
   episode: WorkspaceSnapshot["project"]["episodes"][number];
+  focusedPanelId?: string;
+  onReturnShot?: () => void;
   lipSyncModels: StudioModelOption[];
   locale: StudioLocale;
   onContextChange: (selection?: StudioSelectionContext) => void;
@@ -233,6 +239,8 @@ export function AudioWorkspace({
   snapshot: WorkspaceSnapshot;
 }) {
   const text = copy[locale];
+  const en = locale === "en";
+  const [shotOnly, setShotOnly] = useState(Boolean(focusedPanelId));
   const { confirm, confirmationDialog } = useStudioConfirmation(locale);
   const projectId = snapshot.project.id;
   const audioWorkflowRevision = snapshot.workflows
@@ -254,7 +262,7 @@ export function AudioWorkspace({
   const [busyHeaderAction, setBusyHeaderAction] = useState<HeaderAction>(null);
   const [busyTaskId, setBusyTaskId] = useState("");
   const [selectedLineId, setSelectedLineId] = useState("");
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [markedIds, setCheckedIds] = useState<string[]>([]);
   const [analysisModelId, setAnalysisModelId] = useState("");
   const [audioModelId, setAudioModelId] = useState("");
   const [lipModelId, setLipModelId] = useState("");
@@ -327,11 +335,18 @@ export function AudioWorkspace({
     snapshot.project.config.audioModel,
   ]);
 
-  const lines = useMemo(
+  const allLines = useMemo(
     () => data?.production.voiceLines ?? [],
     [data?.production.voiceLines],
   );
   const panels = data?.storyboard.storyboard?.panels ?? [];
+  const focus = panels.find(panel => panel.id === focusedPanelId);
+  const linked = useMemo(() => focusedPanelId ?
+    allLines.filter(line => line.matchedPanelId === focusedPanelId) : [],
+    [allLines, focusedPanelId]);
+  const lines = shotOnly && focus ? linked : allLines;
+  const checkedIds = markedIds.filter(id => lines.some(line => line.id === id));
+  const pendingDialogue = focus && shotOnly && !linked.length ? shotDialogue(focus) : [];
   const speakerOptions = [
     ...new Set([
       locale === "en" ? "Narrator" : "旁白",
@@ -392,7 +407,7 @@ export function AudioWorkspace({
 
   async function analyze() {
     if (
-      lines.length &&
+      allLines.length &&
       !(await confirm({
         title:
           locale === "en"
@@ -422,8 +437,8 @@ export function AudioWorkspace({
 
   async function designVoices() {
     if (
-      lines.length &&
-      lines.every((line) => line.voiceProfilePrompt && line.emotionPrompt) &&
+      allLines.length &&
+      allLines.every((line) => line.voiceProfilePrompt && line.emotionPrompt) &&
       !(await confirm({
         title:
           locale === "en"
@@ -439,7 +454,7 @@ export function AudioWorkspace({
     )
       return;
     const model = analysisModels.find((item) => item.id === analysisModelId);
-    if (!model || !lines.length) return;
+    if (!model || !allLines.length) return;
     await run(
       () =>
         designStudioVoicePerformance(projectId, episode.id, {
@@ -447,7 +462,7 @@ export function AudioWorkspace({
           model: model.modelId,
           locale: locale === "en" ? "en" : "zh",
           options: {
-            fillMissingVoiceDesign: lines.some(
+            fillMissingVoiceDesign: allLines.some(
               (line) => !line.voiceProfilePrompt || !line.emotionPrompt,
             ),
           },
@@ -488,20 +503,7 @@ export function AudioWorkspace({
       text.submitted,
     );
   }
-  async function generateConfiguredSpeech() {
-    const model = audioModels.find((item) => item.id === audioModelId);
-    if (!model) return;
-    await run(
-      () =>
-        generateStudioVoiceLineBatch(projectId, episode.id, {
-          channelId: model.channelId,
-          model: model.modelId,
-          lineIds: [],
-          configuredSpeech: true,
-        }),
-      text.submitted,
-    );
-  }
+
 
   async function retryFailed() {
     const failed = latestFailedVoiceTasks(checkedIds, tasks);
@@ -564,13 +566,13 @@ export function AudioWorkspace({
 
   return (
     <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-7 sm:py-7 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
-      <header className="flex shrink-0 flex-col gap-4 border-b pb-5 2xl:flex-row 2xl:items-end 2xl:justify-between">
-        <div className="min-w-0">
-          <p className="truncate text-xs text-muted-foreground">
-            {String(episode.episodeNumber).padStart(2, "0")} · {episode.name}
-          </p>
-          <h1 className="mt-1 text-xl font-semibold">{text.title}</h1>
-        </div>
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b pb-3">
+        {onReturnShot && (
+          <Button size="sm" variant="outline" onClick={onReturnShot}>
+            <ArrowLeft />{en ? "Back to shot" : "返回原镜头"}
+            {focus && " " + String(focus.panelIndex + 1).padStart(2, "0")}
+          </Button>
+        )}
         <div className="flex min-w-0 flex-wrap gap-2 2xl:justify-end">
           <ModelSelect
             ariaLabel={text.textAnalysisModel}
@@ -586,28 +588,27 @@ export function AudioWorkspace({
             disabled={busy || !analysisModelId}
             onClick={analyze}
             size="sm"
-            variant={lines.length ? "outline" : "default"}
+            variant={allLines.length ? "outline" : "default"}
           >
             {busyHeaderAction === "analyze" ? (
               <LoaderCircle className="size-4 animate-spin" />
-            ) : lines.length ? (
+            ) : allLines.length ? (
               <RotateCcw className="size-4" />
             ) : (
               <Sparkles className="size-4" />
             )}
-            {lines.length ? text.reanalyze : text.analyze}
+            {allLines.length ? text.reanalyze : text.analyze}
           </Button>
           <Button
             disabled={
               busy ||
               !analysisModelId ||
-              !lines.length ||
-              data?.storyboard.storyboard?.status === "director_review_required"
+              !allLines.length
             }
             onClick={() => void designVoices()}
             size="sm"
             variant={
-              lines.every(
+              allLines.every(
                 (line) => line.voiceProfilePrompt && line.emotionPrompt,
               )
                 ? "outline"
@@ -619,7 +620,7 @@ export function AudioWorkspace({
             ) : (
               <Sparkles className="size-4" />
             )}
-            {lines.every(
+            {allLines.every(
               (line) => line.voiceProfilePrompt && line.emotionPrompt,
             )
               ? text.redesignVoices
@@ -666,7 +667,23 @@ export function AudioWorkspace({
           className="mt-4 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
           value="dialogue"
         >
-          <div className="mb-4 flex shrink-0 flex-col gap-3 rounded-lg border bg-muted/20 p-3 sm:flex-row sm:items-end">
+          <div className="mb-3 flex shrink-0 flex-wrap items-end gap-3">
+            {focus && (
+              <div role="group" aria-label={en ? "Dialogue filter" : "台词范围"} className="flex items-center gap-1">
+                {[true, false].map(only => (
+                  <Button key={String(only)} size="sm" variant={shotOnly === only ? "secondary" : "ghost"}
+                    aria-pressed={shotOnly === only}
+                    onClick={() => {
+                      if (only === shotOnly) return;
+                      setCheckedIds([]);
+                      setShotOnly(only);
+                    }}>
+                    {only ? en ? "This shot" : "本镜台词" : en ? "Episode" : "本集全部"} · {only ? linked.length : allLines.length}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {!!lines.length && (
             <label className="grid min-w-0 flex-1 gap-1 text-xs font-medium">
               {text.audioModel}
               <ModelSelect
@@ -678,46 +695,29 @@ export function AudioWorkspace({
                 value={audioModelId}
               />
             </label>
-            <Button
-              className="min-h-10"
-              variant="outline"
-              disabled={busy || !audioModelId}
-              onClick={() => void generateConfiguredSpeech()}
-            >
-              <Volume2 className="size-4" />
-              {locale === "en"
-                ? "Generate confirmed configuration speech"
-                : "配音已发布的配置台词"}
-            </Button>
+            )}
           </div>
-          <p className="mb-3 shrink-0 text-xs text-muted-foreground">
-            {locale === "en"
-              ? "Uses speech, delivery and voice settings published for each shot; new speech is added to the voice list when you generate."
-              : "读取各镜头已发布的台词、声音类型和角色声音要求；新配置台词在生成时加入配音列表。"}
-          </p>
           {!lines.length ? (
-            <div className="flex min-h-96 flex-col items-center justify-center gap-2 border-y text-center text-muted-foreground">
+            <div className="flex min-h-48 flex-col items-center justify-center gap-2 overflow-y-auto border-y py-5 text-center text-muted-foreground">
               <AudioLines className="size-6" />
               <h2 className="text-sm font-medium text-foreground">
-                {text.noLines}
+                {focus && shotOnly ? en ? "No dialogue linked to this shot" : "本镜还没有关联台词" : text.noLines}
               </h2>
-              <p className="max-w-md text-sm leading-6">{text.noLinesDetail}</p>
+              {pendingDialogue.map((item, index) => (
+                <p className="max-w-lg text-left text-sm" key={index}>
+                  {item.speaker && <strong className="mr-2">{item.speaker}</strong>}{item.content}
+                </p>
+              ))}
+              {allLines.length ? (
+                <Button size="sm" variant="outline" onClick={() => { setCheckedIds([]); setShotOnly(false); }}>
+                  {en ? "Match from episode dialogue" : "从本集台词中关联"}
+                </Button>
+              ) : <p className="max-w-md text-sm leading-6">{text.noLinesDetail}</p>}
             </div>
           ) : (
             <>
               {checkedIds.length ? (
                 <div className="flex shrink-0 flex-col gap-3 border-y py-3 lg:flex-row lg:items-end lg:justify-between">
-                  <label className="grid min-w-0 gap-1 text-xs font-medium sm:w-72">
-                    {text.audioModel}
-                    <ModelSelect
-                      disabled={busy}
-                      models={audioModels}
-                      onChange={setAudioModelId}
-                      placeholder={text.audioModel}
-                      size="sm"
-                      value={audioModelId}
-                    />
-                  </label>
                   <div className="flex flex-wrap gap-2">
                     <Button
                       disabled={busy || !audioModelId}
@@ -765,6 +765,7 @@ export function AudioWorkspace({
                     {lines.map((line) => {
                       const task = latestVoiceTask(line.id, tasks);
                       const checked = checkedIds.includes(line.id);
+                      const voice = data?.presets.find(preset => preset.id === line.voicePresetId);
                       return (
                         <div
                           className={cn(
@@ -794,6 +795,7 @@ export function AudioWorkspace({
                               <span className="truncate text-sm font-medium">
                                 {line.speaker}
                               </span>
+                              {voice && <span className="min-w-0 truncate text-xs text-muted-foreground">{voice.name}</span>}
                               {task ? (
                                 <StatusIndicator
                                   compact
@@ -855,7 +857,7 @@ export function AudioWorkspace({
             <SoundPostPanel
               catalog={data.deliverables}
               episodeId={episode.id}
-              lines={lines}
+              lines={allLines}
               panels={panels}
               locale={locale}
               onCompleted={refreshAll}

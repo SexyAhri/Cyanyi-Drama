@@ -230,82 +230,50 @@ export function soundPolicyInstructions(
   locale: "zh" | "en" = "zh",
 ) {
   const en = locale === "en";
-  const labels = en
-    ? [
-        "approved dialogue",
-        "off-screen narration",
-        "inner monologue",
-        "environmental sound",
-        "action effects",
-      ]
-    : ["对白", "画外音／旁白", "心声／内心独白", "环境声", "动作音效"];
-  const enabled = [
-    policy.dialogue,
-    policy.voiceover,
-    policy.innerMonologue,
-    policy.ambience,
-    policy.effects,
-  ];
-  const parts =
-    policy.mode === "native"
-      ? [
-          en
-            ? "Generate a complete audiovisual clip with native audio."
-            : "生成完整声画视频，保留原生音轨。",
-          ...labels.map((label, index) =>
-            enabled[index]
-              ? en
-                ? `Include ${label} when present in the scene.`
-                : `包含本镜已有的${label}。`
-              : en
-                ? `Do not generate ${label}.`
-                : `不生成${label}。`,
-          ),
-          en
-            ? "Keep voices clear and consistent. Do not invent or rewrite speech. Only visible dialogue speakers lip-sync; narration and inner monologue never make visible characters speak."
-            : "人声清晰，角色音色一致，不得新增或改写台词；仅画面中说对白的角色做口型，画外音和心声不让画面角色开口。",
-          policy.ambience && policy.effects
-            ? en
-              ? "Synchronize environmental sound and action effects to the scene."
-              : "环境声、音效与场景和动作同步，声音连续。"
-            : "",
-          policy.music === "designed"
-            ? en
-              ? "Generate music only from an existing music design; otherwise no music."
-              : "配乐仅按已有设计生成，没有配乐设计则不生成配乐。"
-            : en
-              ? "Do not generate music; music may be added in post."
-              : "不生成配乐。",
-          ...[
-            policy.voiceDirection &&
-            (policy.dialogue || policy.voiceover || policy.innerMonologue)
-              ? policy.voiceDirection
-              : "",
-            policy.ambience ? policy.ambienceDirection : "",
-            policy.effects ? policy.effectsDirection : "",
-            policy.music === "designed" ? policy.musicDirection : "",
-          ].filter(Boolean),
-        ]
-      : [
-          policy.mode === "post"
-            ? en
-              ? "Generate silent footage. Speech and sound are added separately in post. Preserve timing and visible dialogue mouth performance; narration and inner monologue never require lip-sync."
-              : "生成静音画面，声音由独立配音和后期合成；保留对白表演时序，画外音和心声不做口型。"
-            : en
-              ? "Generate silent footage without speech, ambience, effects or music."
-              : "生成静音画面，不生成对白、画外音、心声、环境声、音效或配乐。",
-        ];
-  parts.push(
-    policy.subtitles === "model"
-      ? en
-        ? "Render only approved speech as subtitles when supported. This is a prompt requirement, not a guaranteed subtitle parameter."
-        : "仅为已有台词生成字幕；这是提示词要求，取决于模型能力。"
-      : en
-        ? "No generated subtitles or captions; subtitles are composed later when requested."
-        : policy.subtitles === "post"
-          ? "不生成字幕，字幕由项目后期合成。"
-          : "不生成字幕。",
-  );
-  parts.push(en ? "No titles or watermarks." : "不生成标题或水印。");
-  return parts.join("\n");
+  const parts: string[] = [];
+  if (policy.mode === "native") {
+    const speech = policy.dialogue || policy.voiceover || policy.innerMonologue;
+    const disabled = [
+      !policy.dialogue && (en ? "dialogue" : "对白"),
+      !policy.voiceover && (en ? "narration" : "旁白"),
+      !policy.innerMonologue && (en ? "inner monologue" : "心声"),
+      !policy.ambience && (en ? "ambience" : "环境声"),
+      !policy.effects && (en ? "action effects" : "动作音效"),
+    ].filter(Boolean);
+    parts.push(en ? "Native audio." : "生成完整声画视频。");
+    if (speech) {
+      parts.push(en
+        ? "Use clear, consistent voices. Perform only the given lines verbatim, once in order. Lip-sync visible dialogue only."
+        : "给定台词按序逐字说一遍，声线清晰稳定，仅对白者对口型。");
+    }
+    if (disabled.length) parts.push(en
+      ? `No ${disabled.join(", ")}.`
+      : `不生成${disabled.join("、")}。`);
+    const sync = [
+      policy.ambience && (en ? "ambience" : "环境声"),
+      policy.effects && (en ? "action effects" : "音效"),
+    ].filter(Boolean);
+    if (sync.length) parts.push(en
+      ? `Sync ${sync.join(" and ")} to the scene.`
+      : `${sync.join("、")}与画面同步。`);
+    parts.push(policy.music === "designed"
+      ? en ? "Use only specified music." : "仅使用指定配乐。"
+      : en ? "No music." : "不生成配乐。");
+  } else if (policy.mode === "post") {
+    parts.push(en
+      ? "Silent footage for dubbing. Preserve dialogue timing and lip-sync. No lip-sync for narration or thoughts."
+      : "静音，保留对白时序与口型供后期配音，旁白和心声不做口型。");
+  } else {
+    parts.push(en ? "Silent footage, no audio." : "全程静音，无人声、环境声、音效或配乐。");
+  }
+  parts.push(policy.subtitles === "model"
+    ? en ? "Subtitle only the approved lines. No titles or watermarks." : "仅为已有台词生成字幕，不加标题或水印。"
+    : en ? "No subtitles, titles or watermarks." : "不生成字幕、标题或水印。");
+  const directions = policy.mode === "native" ? [
+    (policy.dialogue || policy.voiceover || policy.innerMonologue) && policy.voiceDirection,
+    policy.ambience && policy.ambienceDirection,
+    policy.effects && policy.effectsDirection,
+    policy.music === "designed" && policy.musicDirection,
+  ] : [];
+  return [parts.join(en ? " " : ""), ...directions].filter(Boolean).join("\n");
 }

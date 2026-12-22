@@ -17,7 +17,7 @@ import {
   previewStoryboardPanelPrompt,
 } from "@/lib/media/project-asset-tasks";
 import { createVoiceLineAudioTask, prepareVoiceLineAudioTask, voiceRequestFingerprint } from "@/lib/media/voice-tasks";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { lockVideoAudioPerformance } from "@/lib/media/director-prompt-locks";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
@@ -188,7 +188,6 @@ export async function regenerateWithPublishedConfiguration(
   const voiceInput = prior.kind === "audio" && prior.targetType === "voice_line" && prior.projectId && prior.episodeId && prior.targetId ? { userId, projectId: prior.projectId, episodeId: prior.episodeId, lineId: prior.targetId, channelId: prior.channelId!, model: prior.model } : undefined;
   const preparedVoice = voiceInput ? await prepareVoiceLineAudioTask(voiceInput) : undefined;
   if (preparedVoice) snapshot = configurationSnapshotSchema.parse(preparedVoice.task.request.productionConfiguration);
-  const mediaDefaults = await loadUserRuntimeSettings(userId);
   const isPanelVideo =
     prior.kind === "video" &&
     prior.targetType === "storyboard_panel" &&
@@ -202,7 +201,9 @@ export async function regenerateWithPublishedConfiguration(
     panelId: prior.targetId!,
     channelId: prior.channelId!,
     model: prior.model,
-    mediaDefaults,
+    mediaDefaults: isPanelVideo
+      ? await loadProjectMediaDefaults(userId, prior.projectId!)
+      : undefined,
     mode:
       prior.request.videoMode === "first-last"
         ? ("first-last" as const)

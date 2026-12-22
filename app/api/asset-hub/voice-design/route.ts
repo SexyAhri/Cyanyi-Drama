@@ -11,6 +11,8 @@ import {
 } from "@/lib/media/task-contract";
 import { createDatabaseMediaTaskStore } from "@/lib/media/task-store";
 import { createBailianVoiceDesign } from "@/lib/providers/voice-design";
+import { classifyProviderFailure, providerFailureGuidance } from "@/lib/providers/failure-classification";
+import { requireProviderBaseUrl } from "@/lib/server/provider-policy";
 import { decryptSecret } from "@/lib/server/crypto";
 import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
@@ -50,8 +52,14 @@ export async function POST(request: Request) {
       Response.json({ message: "音色设计模型未配置或未选中" }, { status: 400 }),
       sessionId,
     );
-  const apiKeys = JSON.parse(decryptSecret(channel.encryptedApiKeys)) as string[];
-  const apiKey = apiKeys.find((item) => item.trim())?.trim();
+  let apiKey: string | undefined;
+  try {
+    requireProviderBaseUrl(channel.baseUrl);
+    const apiKeys = JSON.parse(decryptSecret(channel.encryptedApiKeys)) as string[];
+    apiKey = apiKeys.find((item) => item.trim())?.trim();
+  } catch {
+    return attachSessionCookie(Response.json({ message: "音色设计渠道配置不可用，请联系管理员" }, { status: 400 }), sessionId);
+  }
   if (!apiKey)
     return attachSessionCookie(
       Response.json({ message: "渠道缺少 API Key" }, { status: 400 }),
@@ -121,11 +129,15 @@ export async function POST(request: Request) {
       sessionId,
     );
   } catch (error) {
+    const category = classifyProviderFailure(error instanceof Error ? error.message : "");
+    const message = error instanceof BillingError
+      ? error.status === 402 ? "余额不足，请充值后重试" : "音色设计计费失败，请检查价格配置"
+      : category ? providerFailureGuidance(category, "zh-CN") : "音色设计未完成，请检查输入和渠道配置。";
     const failed = transitionMediaTask(running, {
       type: "fail",
       error: {
-        code: error instanceof BillingError ? error.message : "VOICE_DESIGN_FAILED",
-        message: error instanceof Error ? error.message : String(error),
+        code: error instanceof BillingError ? "VOICE_DESIGN_BILLING_FAILED" : "VOICE_DESIGN_FAILED",
+        message,
         retryable: false,
       },
     });
@@ -133,7 +145,7 @@ export async function POST(request: Request) {
     await settleMediaTaskCharge(user.id, task.id, false).catch(() => null);
     const status = error instanceof BillingError ? error.status : 400;
     return attachSessionCookie(
-      Response.json({ message: error instanceof Error ? error.message : String(error) }, { status }),
+      Response.json({ message }, { status }),
       sessionId,
     );
   }

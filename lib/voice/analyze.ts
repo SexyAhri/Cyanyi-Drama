@@ -15,6 +15,7 @@ import {
   voiceAnalysisSchema,
 } from "@/lib/prompts/schemas";
 import { normalizeScreenplayDialogue } from "@/lib/novel/screenplay-dialogue";
+import { directorVoiceSegments } from "@/lib/novel/storyboard-dialogue-timing";
 import { structuredRequestOptions } from "@/lib/settings/runtime-contract";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 
@@ -60,6 +61,7 @@ export async function analyzeEpisodeVoices(input: VoiceAnalyzeInput) {
               lipSyncText: true,
               voiceoverText: true,
               sourceEvidenceJson: true,
+              worldContextJson: true,
             },
           },
         },
@@ -98,6 +100,7 @@ export async function analyzeEpisodeVoices(input: VoiceAnalyzeInput) {
     lipSyncText: panel.lipSyncText,
     voiceoverText: panel.voiceoverText,
     sourceEvidence: stringArray(parseStoredJson(panel.sourceEvidenceJson, [])),
+    worldContext: parseStoredJson(panel.worldContextJson, {}),
   }));
   const characterContext = characters.map((character) => ({
     name: character.name,
@@ -251,6 +254,7 @@ export function buildScreenplayVoiceAnalysis(input: {
     speakingCharacter?: string | null;
     lipSyncText?: string | null;
     voiceoverText?: string | null;
+    worldContext?: unknown;
     sourceEvidence?: string[];
   }>;
 }) {
@@ -263,7 +267,10 @@ export function buildScreenplayVoiceAnalysis(input: {
   const lines = parsedClips.flatMap(({ clip, screenplay }) => {
     const parsed = screenplay!;
     const clipPanels = input.panels.filter((panel) => panel.clipId === clip.id);
-    return normalizeScreenplayDialogue(parsed).scenes.flatMap((scene) =>
+    const performed = directorVoiceSegments(clip.id, parsed, clipPanels);
+    if (performed) return performed.map(({ panel, speaker, content, delivery, emotionPrompt, emotionStrength }) =>
+      ({ speaker, content, delivery, emotionPrompt, emotionStrength, matchedPanelIndex: panel.panelIndex }));
+    return dedupePerformedVoiceLines(normalizeScreenplayDialogue(parsed).scenes.flatMap((scene) =>
       scene.content.flatMap((content) => {
         if (content.type === "action") return [];
         const spokenContent =
@@ -305,9 +312,9 @@ export function buildScreenplayVoiceAnalysis(input: {
           matchedPanelIndex: segment.panelIndex,
         }));
       }),
-    );
+    ));
   });
-  return voiceAnalysisSchema.parse({ lines: dedupePerformedVoiceLines(lines) });
+  return voiceAnalysisSchema.parse({ lines });
 }
 
 function dedupePerformedVoiceLines<
