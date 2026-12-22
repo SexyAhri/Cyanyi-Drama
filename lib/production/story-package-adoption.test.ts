@@ -77,6 +77,24 @@ describe("adopting a story package", () => {
     expect(tx.storyboard.create).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps prior visual revisions when filling a missing profile field", async () => {
+    const { tx, row } = setup();
+    const previous = {
+      version: 1, source: "manual", updatedAt: "2026-06-01T00:00:00.000Z",
+      spec: { ...row.payload.storyPackage.characters[0].visualProfile, colorPalette: "手工配色", consistencyRules: [] },
+    };
+    const visualProfileJson = JSON.stringify({ ...previous, history: [{ ...previous, updatedAt: "2026-05-01T00:00:00.000Z" }] });
+    tx.novelCharacter.upsert.mockResolvedValueOnce({ id: "character-1", visualProfileJson });
+    await adoptStoryPackage(input);
+    const { where, data } = tx.novelCharacter.update.mock.calls[0][0];
+    expect(where).toEqual({ id: "character-1", visualProfileJson });
+    const saved = JSON.parse(data.visualProfileJson);
+    expect(saved.spec.colorPalette).toBe("手工配色");
+    expect(saved.spec.consistencyRules.length).toBeGreaterThan(0);
+    expect(saved.history).toHaveLength(2);
+    expect(saved.history[0]).toMatchObject(previous);
+  });
+
   it("preserves the approved package after a shot failure and supports the existing sync retry", async () => {
     const { tx, row, episode, source, committed } = setup();
     tx.storyboardPanel.create.mockRejectedValueOnce(new Error("shot unavailable"));

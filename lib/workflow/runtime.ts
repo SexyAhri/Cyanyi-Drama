@@ -825,6 +825,9 @@ async function runStep(
       targetId,
       targetType,
       completeMissing: input.completeMissing === true,
+      candidate: input.candidate === true,
+      instruction: getString(input.instruction),
+      expectedUpdatedAt: input.expectedUpdatedAt === null ? null : getString(input.expectedUpdatedAt),
       locale: getString(input.locale) === "en" ? "en" : "zh",
     });
     await runtime.persistArtifact("asset.visual-profile", targetId, result);

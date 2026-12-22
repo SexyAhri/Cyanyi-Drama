@@ -1,4 +1,5 @@
 import {
+  getVisualDesignVersions,
   saveProjectAssetVisualProfile,
   type VisualDesignTargetType,
 } from "@/lib/assets/visual-design";
@@ -8,6 +9,26 @@ import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
 import { getWorkflowRun } from "@/lib/workflow/store";
 
 type Context = { params: Promise<{ projectId: string }> };
+
+export async function GET(request: Request, context: Context) {
+  const { user, sessionId } = await ensureAnonymousUser();
+  const { projectId } = await context.params;
+  const params = new URL(request.url).searchParams;
+  const targetType = visualTargetType(params.get("targetType"));
+  const targetId = stringValue(params.get("targetId"));
+  if (!targetType || !targetId)
+    return attachSessionCookie(Response.json({ message: "请指定资产" }, { status: 400 }), sessionId);
+  try {
+    const versions = await getVisualDesignVersions({ userId: user.id, projectId, targetType, targetId });
+    return attachSessionCookie(Response.json(versions, { headers: { "Cache-Control": "private, no-store" } }), sessionId);
+  } catch (error) {
+    return assetErrorResponse(error, sessionId);
+  }
+}
+
+function validRevision(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
+}
 
 export async function POST(request: Request, context: Context) {
   const { user, sessionId } = await ensureAnonymousUser();
@@ -25,7 +46,13 @@ export async function POST(request: Request, context: Context) {
       ),
       sessionId,
     );
+  const instruction = stringValue(body.instruction);
+  if (!validRevision(body.expectedUpdatedAt) || (instruction && instruction.length > 1200))
+    return attachSessionCookie(Response.json({ message: "版本无效或调整要求超过 1200 字" }, { status: 400 }), sessionId);
   const input = {
+    candidate: true,
+    expectedUpdatedAt: body.expectedUpdatedAt,
+    instruction,
     userId: user.id,
     projectId,
     channelId,
@@ -38,6 +65,11 @@ export async function POST(request: Request, context: Context) {
   if (!result)
     return attachSessionCookie(
       Response.json({ message: "项目不存在" }, { status: 404 }),
+      sessionId,
+    );
+  if (result.conflicting)
+    return attachSessionCookie(
+      Response.json({ message: "该资产已有其他设计任务，请完成后再试。" }, { status: 409 }),
       sessionId,
     );
   if (request.headers.get("accept")?.includes("application/x-ndjson"))
@@ -72,8 +104,12 @@ export async function PUT(request: Request, context: Context) {
       ),
       sessionId,
     );
+  if (!validRevision(body.expectedUpdatedAt))
+    return attachSessionCookie(Response.json({ message: "版本无效" }, { status: 400 }), sessionId);
   try {
     const profile = await saveProjectAssetVisualProfile({
+      expectedUpdatedAt: body.expectedUpdatedAt,
+      candidateWorkflowId: stringValue(body.candidateWorkflowId),
       userId: user.id,
       projectId,
       targetType,

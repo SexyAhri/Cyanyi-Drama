@@ -53,6 +53,24 @@ describe("asset visual design workflow", () => {
     });
   });
 
+  it("freezes the candidate request and detects incompatible ongoing work", async () => {
+    const input = {
+      userId: "user-1", projectId: "project-1", targetType: "prop" as const, targetId: "prop-1",
+      channelId: "channel-1", model: "model-1", locale: "zh" as const, candidate: true,
+      expectedUpdatedAt: null, instruction: "  改成暖色  ",
+    };
+    await createAssetVisualDesignWorkflow(input);
+    const definition = createOrReuseWorkflowRun.mock.calls[0][0];
+    expect(definition.input).toMatchObject({ candidate: true, expectedUpdatedAt: null, instruction: "改成暖色" });
+    expect(definition.steps[0].input).toEqual(definition.input);
+    createOrReuseWorkflowRun.mockResolvedValue({ reused: true, workflow: { id: "busy", input: definition.input } });
+    expect((await createAssetVisualDesignWorkflow(input))?.conflicting).toBe(false);
+    expect((await createAssetVisualDesignWorkflow({ ...input, instruction: "冷色" }))?.conflicting).toBe(true);
+    expect((await createAssetVisualDesignWorkflow({ ...input, instruction: "" }))?.conflicting).toBe(true);
+    expect((await createAssetVisualDesignWorkflow({ ...input, completeMissing: true }))?.conflicting).toBe(true);
+    expect(enqueueWorkflowJob).toHaveBeenCalledTimes(1);
+  });
+
   it("does not enqueue an already active workflow again", async () => {
     createOrReuseWorkflowRun.mockResolvedValue({
       reused: true,

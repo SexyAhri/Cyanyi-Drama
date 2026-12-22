@@ -7,6 +7,7 @@ import {
   type AssetVisualProfile,
   type AssetVisualProfileSpec,
 } from "@/lib/assets/visual-profile";
+import { serializeVisualRevision } from "@/lib/assets/visual-design-history";
 import { StoryPackageSchema } from "./story-package-contract";
 import { markDependentDeliverablesStale } from "./deliverables";
 import { renderPackageScene, syncAdoptedPackageProduction } from "./story-package-production";
@@ -243,7 +244,7 @@ async function commitStoryPackage(input: AdoptionInput) {
             );
             if (completedVisual)
               await tx.novelCharacter.update({
-                where: { id: asset.id },
+                where: { id: asset.id, visualProfileJson: asset.visualProfileJson },
                 data: { visualProfileJson: completedVisual },
               });
             characterIds.push(asset.id);
@@ -276,7 +277,7 @@ async function commitStoryPackage(input: AdoptionInput) {
             );
             if (completedVisual)
               await tx.novelLocation.update({
-                where: { id: asset.id },
+                where: { id: asset.id, visualProfileJson: asset.visualProfileJson },
                 data: { visualProfileJson: completedVisual },
               });
             locationIds.push(asset.id);
@@ -311,7 +312,7 @@ async function commitStoryPackage(input: AdoptionInput) {
             );
             if (completedVisual)
               await tx.novelProp.update({
-                where: { id: asset.id },
+                where: { id: asset.id, visualProfileJson: asset.visualProfileJson },
                 data: { visualProfileJson: completedVisual },
               });
             propIds.push(asset.id);
@@ -368,7 +369,8 @@ function mergeMissingVisualProfile(
   now: Date,
 ) {
   if (!proposed) return null;
-  const current = parseAssetVisualProfile(parseJson(currentJson));
+  const raw = parseJson(currentJson);
+  const current = parseAssetVisualProfile(raw);
   if (current && AssetVisualProfileSpecSchema.safeParse(current.spec).success)
     return null;
   const old = current?.spec;
@@ -392,7 +394,7 @@ function mergeMissingVisualProfile(
       ? old.inferenceNotes
       : proposed.inferenceNotes,
   };
-  return JSON.stringify({
+  return serializeVisualRevision(raw, {
     version: 1,
     source: current?.source ?? "model",
     ...(current?.model ? { model: current.model } : {}),

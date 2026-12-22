@@ -13,6 +13,9 @@ export async function createAssetVisualDesignWorkflow(input: {
   model: string;
   locale: "en" | "zh";
   completeMissing?: boolean;
+  candidate?: boolean;
+  expectedUpdatedAt?: string | null;
+  instruction?: string;
 }) {
   const workflowInput = {
     channelId: input.channelId,
@@ -21,6 +24,9 @@ export async function createAssetVisualDesignWorkflow(input: {
     targetId: input.targetId,
     locale: input.locale,
     ...(input.completeMissing ? { completeMissing: true } : {}),
+    ...(input.candidate ? { candidate: true } : {}),
+    ...(input.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: input.expectedUpdatedAt } : {}),
+    ...(input.instruction?.trim() ? { instruction: input.instruction.trim() } : {}),
   };
   const runtimeSettings = await loadUserRuntimeSettings(input.userId);
   const result = await createOrReuseWorkflowRun({
@@ -50,5 +56,15 @@ export async function createAssetVisualDesignWorkflow(input: {
       projectId: input.projectId,
       maxAttempts: 1,
     });
-  return result;
+  if (!result) return null;
+  // Active workflows are deduplicated by asset. A fill, redesign and a new
+  // direction must never be mistaken for one another when reopening a draft.
+  const active = result.workflow.input;
+  const conflicting = result.reused && (
+    Object.entries(workflowInput).some(([key, value]) => active?.[key] !== value) ||
+    ["completeMissing", "candidate", "expectedUpdatedAt", "instruction"].some(
+      key => !(key in workflowInput) && active?.[key] !== undefined,
+    )
+  );
+  return { ...result, conflicting };
 }

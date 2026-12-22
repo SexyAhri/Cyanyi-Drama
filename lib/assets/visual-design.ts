@@ -22,6 +22,7 @@ import {
   loadProjectAssetStoryWorldContext,
   storyWorldContextForPrompt,
 } from "./story-world";
+import { historyLimit, profileSummary, savedVersions, serializeVisualRevision } from "./visual-design-history";
 import { normalizeAssetVisualProfileSpec } from "./visual-design-parser";
 
 export {
@@ -40,13 +41,17 @@ export async function generateProjectAssetVisualProfile(input: {
   model: string;
   locale?: PromptLocale;
   completeMissing?: boolean;
+  candidate?: boolean;
+  instruction?: string;
+  expectedUpdatedAt?: string | null;
 }) {
   const context = await loadVisualDesignContext(input);
+  checkRevision(context.previous, input.expectedUpdatedAt);
   const complete = AssetVisualProfileSpecSchema.safeParse(context.previousVisualDesign);
-  if (input.completeMissing && complete.success) {
+  if (input.completeMissing && complete.success && context.previous) {
     return {
       target: { id: input.targetId, type: input.targetType, name: context.name },
-      profile: { version: 1, source: "model", updatedAt: new Date().toISOString(), spec: complete.data, projectArtStyle: context.artStyle } as AssetVisualProfile,
+      profile: context.previous,
     };
   }
   const storyWorld = await loadProjectAssetStoryWorldContext({
@@ -56,7 +61,7 @@ export async function generateProjectAssetVisualProfile(input: {
     assetFacts: context.facts,
   });
   const provider = await resolveDesignProvider(input);
-  const prompt = renderPrompt({
+  const basePrompt = renderPrompt({
     id: PROMPT_IDS.ASSET_VISUAL_DESIGN,
     locale: input.locale,
     variables: {
@@ -92,6 +97,18 @@ export async function generateProjectAssetVisualProfile(input: {
       ),
     },
   });
+  const instruction = input.instruction?.trim();
+  const direction = instruction && [
+    input.locale === "en"
+      ? "Apply these visual changes while preserving unrelated choices, story facts, era and output format."
+      : "在保留其他已有设计、原文事实、时代约束和输出格式的前提下，按以下要求调整视觉设定。",
+    instruction,
+  ].join("\n");
+  const prompt = direction ? {
+    ...basePrompt,
+    text: [basePrompt.text, direction].join("\n\n"),
+    platformContract: [basePrompt.platformContract, direction].filter(Boolean).join("\n\n"),
+  } : basePrompt;
   let result = await requestOpenAiStructured({
     ...provider,
     prompt,
@@ -145,8 +162,13 @@ export async function generateProjectAssetVisualProfile(input: {
       return [key, typeof existing === "string" ? existing.trim() || value : Array.isArray(existing) && existing.length ? existing : value];
     })) as AssetVisualProfileSpec;
   }
+  // Older clients and assistant actions can still initialize a blank asset.
+  // A redesign of an existing profile is always staged for review.
+  const candidate = !input.completeMissing && (input.candidate || Boolean(context.previous));
   const profile = await persistVisualProfile({
     ...input,
+    context,
+    candidate,
     source: "model",
     spec,
     projectArtStyle: context.artStyle,
@@ -173,6 +195,7 @@ export async function generateProjectAssetVisualProfile(input: {
       name: context.name,
     },
     profile,
+    ...(candidate ? { candidate: true, baseUpdatedAt: context.previous?.updatedAt ?? null } : {}),
   };
 }
 
@@ -182,30 +205,99 @@ export async function saveProjectAssetVisualProfile(input: {
   targetType: VisualDesignTargetType;
   targetId: string;
   spec: unknown;
+  expectedUpdatedAt?: string | null;
+  candidateWorkflowId?: string;
 }) {
   const context = await loadVisualDesignContext(input);
+  checkRevision(context.previous, input.expectedUpdatedAt);
+  const spec = normalizeAssetVisualProfileSpec(input.spec);
+  if (!Object.values(spec).some((value) => value.length))
+    throw new ProjectAssetError("请先填写视觉设定", 400);
+  let candidate: AssetVisualProfile | undefined;
+  if (input.candidateWorkflowId) {
+    const run = await prisma.workflowRun.findFirst({
+      where: { ...candidateScope(input), id: input.candidateWorkflowId },
+      select: { output: true },
+    });
+    candidate = currentCandidate(run?.output, context.previous);
+    if (!candidate) throw revisionConflict();
+    if (JSON.stringify(normalizeAssetVisualProfileSpec(candidate.spec)) !== JSON.stringify(spec))
+      candidate = undefined;
+  }
   const storyWorld = await loadProjectAssetStoryWorldContext({
     userId: input.userId,
     projectId: input.projectId,
     assetName: context.name,
     assetFacts: context.facts,
   });
-  const spec = normalizeAssetVisualProfileSpec(input.spec);
+  if (candidate && (
+    (candidate.projectArtStyle ?? "") !== (context.artStyle ?? "") ||
+    candidate.storyWorld?.setting !== storyWorld.lock.setting ||
+    candidate.storyWorld?.customDirective !== storyWorld.lock.customDirective
+  )) throw new ProjectAssetError("项目画风或故事时代已发生变化，请按照最新设置重新设计。", 409);
   return persistVisualProfile({
     ...input,
-    source: "manual",
+    context,
+    source: candidate ? "model" : "manual",
+    model: candidate?.model,
+    promptTrace: candidate?.promptTrace,
     spec,
     projectArtStyle: context.artStyle,
     storyWorld: storyWorld.lock,
   });
 }
 
-async function loadVisualDesignContext(input: {
+type VisualTarget = {
   userId: string;
   projectId: string;
   targetType: VisualDesignTargetType;
   targetId: string;
-}) {
+};
+
+function candidateScope({ userId, projectId, targetType, targetId }: VisualTarget) {
+  return { userId, projectId, targetType, targetId, workflowType: "asset-visual-design", status: "succeeded" };
+}
+
+function currentCandidate(output: unknown, previous?: AssetVisualProfile) {
+  if (!output || typeof output !== "object" || !("candidate" in output) || output.candidate !== true ||
+      !("baseUpdatedAt" in output) || output.baseUpdatedAt !== (previous?.updatedAt ?? null) ||
+      !("profile" in output)) return;
+  const profile = parseAssetVisualProfile(output.profile);
+  if (profile?.source === "model") return profile;
+}
+
+function revisionConflict() {
+  return new ProjectAssetError("设定或候选稿已变化，请重新打开后对照最新版本。", 409);
+}
+
+function checkRevision(previous: AssetVisualProfile | undefined, expected?: string | null) {
+  if (expected !== undefined && expected !== (previous?.updatedAt ?? null)) throw revisionConflict();
+}
+
+export async function getVisualDesignVersions(input: VisualTarget) {
+  const context = await loadVisualDesignContext(input);
+  const runs = await prisma.workflowRun.findMany({
+    where: candidateScope(input),
+    select: { id: true, output: true },
+    orderBy: { createdAt: "desc" },
+    take: historyLimit,
+  });
+  return {
+    updatedAt: context.previous?.updatedAt ?? null,
+    history: savedVersions(parseValue(context.visualProfileJson)),
+    candidates: runs.flatMap((run) => {
+      const profile = currentCandidate(run.output, context.previous);
+      return profile ? [{ workflowId: run.id, profile: profileSummary(profile) }] : [];
+    }),
+  };
+}
+
+function visualState(value: string | null) {
+  const previous = parseAssetVisualProfile(parseValue(value));
+  return { visualProfileJson: value ?? null, previous, previousVisualDesign: previous?.spec ?? null };
+}
+
+async function loadVisualDesignContext(input: VisualTarget) {
   const project = await prisma.project.findFirst({
     where: { id: input.projectId, userId: input.userId },
     select: { config: { select: { artStyle: true } } },
@@ -231,8 +323,7 @@ async function loadVisualDesignContext(input: {
         aliases: parseValue(entity.aliases),
         profile: parseValue(entity.profileJson),
       },
-      previousVisualDesign:
-        parseAssetVisualProfile(parseValue(entity.visualProfileJson))?.spec ?? null,
+      ...visualState(entity.visualProfileJson),
     };
   }
   if (input.targetType === "location") {
@@ -245,8 +336,7 @@ async function loadVisualDesignContext(input: {
       name: entity.name,
       artStyle: project.config?.artStyle,
       facts: { summary: entity.summary },
-      previousVisualDesign:
-        parseAssetVisualProfile(parseValue(entity.visualProfileJson))?.spec ?? null,
+      ...visualState(entity.visualProfileJson),
     };
   }
   const entity = await prisma.novelProp.findFirst({
@@ -266,12 +356,13 @@ async function loadVisualDesignContext(input: {
       summary: entity.summary,
       metadata: parseValue(entity.metadataJson),
     },
-    previousVisualDesign:
-      parseAssetVisualProfile(parseValue(entity.visualProfileJson))?.spec ?? null,
+    ...visualState(entity.visualProfileJson),
   };
 }
 
 async function persistVisualProfile(input: {
+  context: Awaited<ReturnType<typeof loadVisualDesignContext>>;
+  candidate?: boolean;
   userId: string;
   projectId: string;
   targetType: VisualDesignTargetType;
@@ -283,11 +374,13 @@ async function persistVisualProfile(input: {
   model?: string;
   promptTrace?: Record<string, unknown>;
 }) {
+  const { name, visualProfileJson, previous } = input.context;
+  const timestamp = Math.max(Date.now(), (Date.parse(previous?.updatedAt ?? "") || 0) + 1);
   const profile: AssetVisualProfile = {
     version: 1,
     source: input.source,
     ...(input.model ? { model: input.model } : {}),
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(timestamp).toISOString(),
     spec: input.spec,
     ...(input.projectArtStyle
       ? { projectArtStyle: input.projectArtStyle }
@@ -295,36 +388,26 @@ async function persistVisualProfile(input: {
     ...(input.storyWorld ? { storyWorld: input.storyWorld } : {}),
     ...(input.promptTrace ? { promptTrace: input.promptTrace } : {}),
   };
-  const data = { visualProfileJson: JSON.stringify(profile) };
-  let assetName: string | undefined;
-  if (input.targetType === "character") {
-    const asset = await prisma.novelCharacter.findFirst({ where: { id: input.targetId, projectId: input.projectId }, select: { name: true } });
-    assetName = asset?.name;
-    await prisma.novelCharacter.updateMany({
-      where: { id: input.targetId, projectId: input.projectId },
-      data,
-    });
-  } else if (input.targetType === "location") {
-    const asset = await prisma.novelLocation.findFirst({ where: { id: input.targetId, projectId: input.projectId }, select: { name: true } });
-    assetName = asset?.name;
-    await prisma.novelLocation.updateMany({
-      where: { id: input.targetId, projectId: input.projectId },
-      data,
-    });
-  } else {
-    const asset = await prisma.novelProp.findFirst({ where: { id: input.targetId, projectId: input.projectId }, select: { name: true } });
-    assetName = asset?.name;
-    await prisma.novelProp.updateMany({
-      where: { id: input.targetId, projectId: input.projectId },
-      data,
-    });
-  }
-  if (assetName)
-    await markAssetDependentPanelsStale(prisma, {
+  if (input.candidate) return profile;
+  const data = { visualProfileJson: serializeVisualRevision(parseValue(visualProfileJson), profile) };
+  const where = { id: input.targetId, projectId: input.projectId, name, visualProfileJson };
+  await prisma.$transaction(async (tx) => {
+    const result = input.targetType === "character"
+      ? await tx.novelCharacter.updateMany({ where, data })
+      : input.targetType === "location"
+        ? await tx.novelLocation.updateMany({ where, data })
+        : await tx.novelProp.updateMany({ where, data });
+    if (result.count !== 1) throw revisionConflict();
+    await markAssetDependentPanelsStale(tx, {
       userId: input.userId,
       projectId: input.projectId,
-      assets: [{ kind: input.targetType, name: assetName, fields: ["visual_profile"] }],
+      assets: [{ kind: input.targetType, assetId: input.targetId, name, fields: ["visual_profile"] }],
     });
+  }, { timeout: 30_000 }).catch((error: unknown) => {
+    if (error instanceof Error && error.message === "分镜已在其他页面更新，请重新载入后再保存。")
+      throw new ProjectAssetError(error.message, 409);
+    throw error;
+  });
   return profile;
 }
 

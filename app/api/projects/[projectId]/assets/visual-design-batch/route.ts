@@ -41,7 +41,9 @@ export async function POST(request: Request, context: Context) {
       channelId,
       model,
       locale,
-      ...item,
+      targetType: item.targetType,
+      targetId: item.targetId.trim(),
+      candidate: body.completeMissing !== true,
       completeMissing: body.completeMissing === true,
     });
     if (!result)
@@ -49,6 +51,7 @@ export async function POST(request: Request, context: Context) {
         Response.json({ message: "项目不存在" }, { status: 404 }),
         sessionId,
       );
+    if (result.conflicting) continue;
     results.push({
       item,
       reused: result.reused,

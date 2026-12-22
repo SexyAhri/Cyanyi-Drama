@@ -4,6 +4,11 @@ const requestOpenAiStructured = vi.hoisted(() => vi.fn());
 const projectFindFirst = vi.hoisted(() => vi.fn());
 const characterFindFirst = vi.hoisted(() => vi.fn());
 const characterUpdateMany = vi.hoisted(() => vi.fn());
+const workflowFindFirst = vi.hoisted(() => vi.fn());
+const workflowFindMany = vi.hoisted(() => vi.fn());
+const locationUpdateMany = vi.hoisted(() => vi.fn());
+const propUpdateMany = vi.hoisted(() => vi.fn());
+const markAssetDependentPanelsStale = vi.hoisted(() => vi.fn());
 const channelFindFirst = vi.hoisted(() => vi.fn());
 const providerModelFindFirst = vi.hoisted(() => vi.fn());
 const episodeFindMany = vi.hoisted(() => vi.fn());
@@ -13,7 +18,7 @@ vi.mock("@/lib/server/crypto", () => ({
   decryptSecret: () => '["test-key"]',
 }));
 vi.mock("@/lib/media/asset-dependencies", () => ({
-  markAssetDependentPanelsStale: vi.fn().mockResolvedValue({ panelIds: [], episodeIds: [] }),
+  markAssetDependentPanelsStale,
 }));
 vi.mock("@/lib/settings/runtime-store", () => ({
   loadUserRuntimeSettings: vi.fn().mockResolvedValue({
@@ -27,14 +32,20 @@ vi.mock("@/lib/settings/runtime-store", () => ({
 }));
 vi.mock("@/lib/server/prisma", () => ({
   prisma: {
+    $transaction: (run: (tx: unknown) => Promise<void>) => run({
+      novelCharacter: { updateMany: characterUpdateMany },
+      novelLocation: { updateMany: locationUpdateMany },
+      novelProp: { updateMany: propUpdateMany },
+    }),
+    workflowRun: { findFirst: workflowFindFirst, findMany: workflowFindMany },
     $queryRaw: vi.fn().mockResolvedValue([]),
     project: { findFirst: projectFindFirst },
     novelCharacter: {
       findFirst: characterFindFirst,
       updateMany: characterUpdateMany,
     },
-    novelLocation: { findFirst: vi.fn(), updateMany: vi.fn() },
-    novelProp: { findFirst: vi.fn(), updateMany: vi.fn() },
+    novelLocation: { findFirst: vi.fn().mockResolvedValue({ name: "Inn", visualProfileJson: null }) },
+    novelProp: { findFirst: vi.fn().mockResolvedValue({ name: "Sword", visualProfileJson: null }) },
     channel: { findFirst: channelFindFirst },
     providerModel: { findFirst: providerModelFindFirst },
     episode: { findMany: episodeFindMany },
@@ -43,6 +54,7 @@ vi.mock("@/lib/server/prisma", () => ({
 
 import {
   generateProjectAssetVisualProfile,
+  getVisualDesignVersions,
   parseAssetVisualDesignText,
   saveProjectAssetVisualProfile,
 } from "./visual-design";
@@ -62,6 +74,11 @@ const spec = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  characterUpdateMany.mockResolvedValue({ count: 1 });
+  locationUpdateMany.mockResolvedValue({ count: 1 });
+  propUpdateMany.mockResolvedValue({ count: 1 });
+  workflowFindFirst.mockResolvedValue(null);
+  workflowFindMany.mockResolvedValue([]);
   projectFindFirst.mockResolvedValue({
     name: "玄天战尊",
     description: null,
@@ -103,6 +120,138 @@ beforeEach(() => {
     data: spec,
     outputText: JSON.stringify(spec),
     trace: { promptId: "asset_visual_design", version: 1 },
+  });
+});
+
+const target = { userId: "user-1", projectId: "project-1", targetType: "character" as const, targetId: "character-1" };
+const generate = { ...target, channelId: "channel-1", model: "analysis-model" };
+const oldProfile = {
+  version: 1, source: "manual", updatedAt: "2026-09-01T00:00:00.000Z",
+  spec: { ...spec, colorPalette: "Indigo and white" },
+  promptTrace: { rawOutput: "do not copy" },
+};
+
+describe("visual design revisions", () => {
+  it("stages a candidate with the requested direction and only writes on explicit adoption", async () => {
+    const candidate = await generateProjectAssetVisualProfile({
+      ...generate, candidate: true, expectedUpdatedAt: null, instruction: "保留玉簪，改用银色",
+    });
+    expect(candidate).toMatchObject({ candidate: true, baseUpdatedAt: null, profile: { spec } });
+    const prompt = requestOpenAiStructured.mock.calls[0][0].prompt;
+    expect(prompt.text).toContain("保留玉簪，改用银色");
+    expect(prompt.platformContract).toContain("保留玉簪，改用银色");
+    expect(characterUpdateMany).not.toHaveBeenCalled();
+    expect(markAssetDependentPanelsStale).not.toHaveBeenCalled();
+
+    workflowFindFirst.mockResolvedValue({ output: candidate });
+    const saved = await saveProjectAssetVisualProfile({
+      ...target, spec, expectedUpdatedAt: null, candidateWorkflowId: "workflow-1",
+    });
+    expect(workflowFindFirst).toHaveBeenCalledWith({
+      where: { ...target, id: "workflow-1", workflowType: "asset-visual-design", status: "succeeded" },
+      select: { output: true },
+    });
+    expect(saved).toMatchObject({ source: "model", model: generate.model, promptTrace: { rawOutput: JSON.stringify(spec) } });
+    expect(characterUpdateMany).toHaveBeenCalledWith({
+      where: { id: target.targetId, projectId: target.projectId, name: "Lin", visualProfileJson: null },
+      data: { visualProfileJson: expect.any(String) },
+    });
+    expect(markAssetDependentPanelsStale).toHaveBeenCalledWith(expect.anything(), {
+      userId: target.userId, projectId: target.projectId,
+      assets: [{ kind: "character", assetId: target.targetId, name: "Lin", fields: ["visual_profile"] }],
+    });
+  });
+
+  it("keeps edited candidates manual and stores only bounded, non-recursive summaries", async () => {
+    const previousJson = JSON.stringify({ ...oldProfile, history: Array(16).fill(oldProfile) });
+    characterFindFirst.mockResolvedValue({ name: "Lin", visualProfileJson: previousJson });
+    const output = await generateProjectAssetVisualProfile(generate);
+    expect(output).toMatchObject({ candidate: true, baseUpdatedAt: oldProfile.updatedAt });
+    expect(characterUpdateMany).not.toHaveBeenCalled();
+    workflowFindFirst.mockResolvedValue({ output });
+    const modified = { ...spec, colorPalette: "Blue and gold" };
+    await saveProjectAssetVisualProfile({
+      ...target, spec: modified, expectedUpdatedAt: oldProfile.updatedAt, candidateWorkflowId: "workflow-1",
+    });
+    const { data, where } = characterUpdateMany.mock.calls[0][0];
+    expect(where.visualProfileJson).toBe(previousJson);
+    const saved = JSON.parse(data.visualProfileJson);
+    expect(saved).toMatchObject({ source: "manual", spec: modified });
+    expect(saved).not.toHaveProperty("model");
+    expect(saved.history).toHaveLength(12);
+    expect(saved.history[0]).toMatchObject({ updatedAt: oldProfile.updatedAt, spec: oldProfile.spec });
+    expect(JSON.stringify(saved.history)).not.toContain("promptTrace");
+    expect(JSON.stringify(saved.history)).not.toContain("history");
+  });
+
+  it("returns candidates only against the current saved version and can restore historical fields", async () => {
+    characterFindFirst.mockResolvedValue({ name: "Lin", visualProfileJson: JSON.stringify({
+      ...oldProfile, history: [{ ...oldProfile, spec }],
+    }) });
+    const output = await generateProjectAssetVisualProfile({ ...generate, candidate: true });
+    workflowFindMany.mockResolvedValue([
+      { id: "match", output },
+      { id: "stale", output: { ...output, baseUpdatedAt: null } },
+      { id: "legacy", output: { profile: output.profile } },
+    ]);
+    const versions = await getVisualDesignVersions(target);
+    expect(versions.candidates.map(item => item.workflowId)).toEqual(["match"]);
+    expect(versions.candidates[0].profile).not.toHaveProperty("promptTrace");
+    expect(versions.history[0].spec).toEqual(spec);
+    await saveProjectAssetVisualProfile({ ...target, expectedUpdatedAt: versions.updatedAt, spec: versions.history[0].spec });
+    const restored = JSON.parse(characterUpdateMany.mock.calls[0][0].data.visualProfileJson);
+    expect(restored).toMatchObject({ source: "manual", spec });
+    expect(restored.history[0].spec).toEqual(oldProfile.spec);
+  });
+
+  it("rejects a changed baseline before model use and rejects obsolete or missing candidates", async () => {
+    characterFindFirst.mockResolvedValue({ name: "Lin", visualProfileJson: JSON.stringify(oldProfile) });
+    await expect(generateProjectAssetVisualProfile({ ...generate, expectedUpdatedAt: null })).rejects.toMatchObject({ status: 409 });
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, expectedUpdatedAt: null })).rejects.toMatchObject({ status: 409 });
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, candidateWorkflowId: "not-owned" })).rejects.toMatchObject({ status: 409 });
+    workflowFindFirst.mockResolvedValue({ output: { candidate: true, baseUpdatedAt: null, profile: { ...oldProfile, source: "model" } } });
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, candidateWorkflowId: "stale" })).rejects.toMatchObject({ status: 409 });
+    expect(requestOpenAiStructured).not.toHaveBeenCalled();
+    expect(characterUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not mark panels when a concurrent edit wins the write", async () => {
+    characterUpdateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, expectedUpdatedAt: null })).rejects.toMatchObject({ status: 409 });
+    expect(markAssetDependentPanelsStale).not.toHaveBeenCalled();
+  });
+
+  it("reports simultaneous edits to linked panels as a recoverable conflict", async () => {
+    markAssetDependentPanelsStale.mockRejectedValueOnce(new Error("分镜已在其他页面更新，请重新载入后再保存。"));
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, expectedUpdatedAt: null })).rejects.toMatchObject({
+      status: 409, message: "分镜已在其他页面更新，请重新载入后再保存。",
+    });
+  });
+
+  it("blocks a candidate after the project style changes", async () => {
+    const output = await generateProjectAssetVisualProfile({ ...generate, candidate: true });
+    workflowFindFirst.mockResolvedValue({ output });
+    projectFindFirst.mockResolvedValueOnce({ config: { artStyle: "realistic" } });
+    await expect(saveProjectAssetVisualProfile({ ...target, spec, expectedUpdatedAt: null, candidateWorkflowId: "old" }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(characterUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("fills empty fields without rewriting manually edited fields", async () => {
+    const partial = { ...oldProfile, spec: { ...oldProfile.spec, visualIdentity: "", inferenceNotes: [] } };
+    characterFindFirst.mockResolvedValue({ name: "Lin", visualProfileJson: JSON.stringify(partial) });
+    const result = await generateProjectAssetVisualProfile({ ...generate, completeMissing: true });
+    expect(result.profile.spec).toEqual(oldProfile.spec);
+    expect(characterUpdateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["location", "prop"] as const)("stages and saves a %s against its own asset", async targetType => {
+    const update = targetType === "prop" ? propUpdateMany : locationUpdateMany;
+    const candidate = await generateProjectAssetVisualProfile({ ...generate, targetType, candidate: true });
+    expect(update).not.toHaveBeenCalled();
+    await saveProjectAssetVisualProfile({ ...target, targetType, expectedUpdatedAt: null, spec: candidate.profile.spec });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(characterUpdateMany).not.toHaveBeenCalled();
   });
 });
 
