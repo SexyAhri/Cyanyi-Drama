@@ -8,6 +8,8 @@ import {
   CircleAlert,
   FilePenLine,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   Save,
   X,
 } from "lucide-react";
@@ -199,6 +201,7 @@ export function WritingWorkspace({
     ? progressChoice.open
     : !isDirty && !savedText.trim() && !focusedClipId);
   const [compare, setCompare] = useState(false);
+  const [writingFocus, setWritingFocus] = useState(false);
   async function startOriginal(input: AdaptationRequest) {
     setIsActing(true);
     try {
@@ -375,9 +378,32 @@ export function WritingWorkspace({
 
   const activePane = panes.find(pane => pane.kind === tab);
   const editor = useRef<ScriptEditorHandle>(null);
+  const canFocus = !!activePane && !activePane.adaptationDraft && !showGenerated &&
+    !!(activePane.source || activePane.blankSource);
+  const focused = canFocus && writingFocus;
+  useEffect(() => {
+    if (!focused) return;
+    function exitFocus(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const target = event.target;
+      if (target !== document.body && !(target instanceof Element && target.closest("[data-writing-focus]"))) return;
+      setWritingFocus(false);
+      editor.current?.focus();
+    }
+    document.addEventListener("keydown", exitFocus);
+    return () => document.removeEventListener("keydown", exitFocus);
+  }, [focused]);
+  const focusLabel = focused
+    ? en ? "Exit focus mode" : "退出专注"
+    : en ? "Focus mode" : "专注写作";
+  function toggleFocus() {
+    setWritingFocus(!focused);
+    editor.current?.focus();
+  }
   const markup = useScriptMarkup(activePane?.displayedText ?? "");
   const excerpt = useScriptExcerpt(
-    markup.text, activePane?.source?.id ?? tab, locale, onDiscussText,
+    markup.text, activePane?.source?.id ?? tab, locale,
+    onDiscussText && (text => { setWritingFocus(false); onDiscussText(text); }),
   );
   const protectedSource = Boolean(
     sourceCatalog?.hasProduction || hasShots || clips.length,
@@ -619,7 +645,10 @@ export function WritingWorkspace({
   }
 
   return (
-    <div className={cn("mx-auto flex h-full min-h-[28rem] w-full flex-col px-3 py-3 sm:px-7 sm:py-5", !comparing && "max-w-6xl")}>
+    <div
+      data-writing-focus={focused || undefined}
+      className={cn("mx-auto flex h-full min-h-[28rem] w-full flex-col px-3 py-3 sm:px-7 sm:py-5", !comparing && "max-w-6xl")}
+    >
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="truncate text-base font-semibold text-foreground">
@@ -637,7 +666,7 @@ export function WritingWorkspace({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!showGenerated && !activePane?.adaptationDraft && excerpt.action}
-          {scriptSetup}
+          {!focused && scriptSetup}
           {showGenerated ? (
             !!generatedText && !workflowActive && !isDirty &&
             <Button size="sm" variant="outline" onClick={useGeneratedDraft}>
@@ -689,7 +718,7 @@ export function WritingWorkspace({
                       : copy.save}
                 </Button>
               ) : null}
-              <AdaptationDialog
+              {!focused && <AdaptationDialog
                 originalContinuation={canContinueOriginal}
                 hasProductionScript={
                   Boolean(savedText.trim()) &&
@@ -711,7 +740,7 @@ export function WritingWorkspace({
                     ? (input) => void startOriginal(input)
                     : startAdaptation
                 }
-              />
+              />}
             </>
           ) : null}
         </div>
@@ -746,26 +775,43 @@ export function WritingWorkspace({
                   {en ? "Adaptation" : "改编稿"}
                 </TabsTrigger>
               )}
-              {Boolean(clips.length || tab === "screenplay") && (
+              {!focused && Boolean(clips.length || tab === "screenplay") && (
                 <TabsTrigger value="screenplay">
                   <ListOrdered className="size-4" />
                   {en ? "Scenes" : "场次"}{isLoadingClips && !clips.length ? null : ` · ${clips.length}`}
                 </TabsTrigger>
               )}
-              {partialRun && (
+              {!focused && partialRun && (
                 <TabsTrigger value="generated">
                   {en ? "Saved result" : "已生成"}{generated ? " · " + generated.items.length : ""}
                 </TabsTrigger>
               )}
             </TabsList>
-            {!showGenerated && activePane && !activePane.adaptationDraft && markup.scenes.length > 0 && (
-              <ScriptOutline
-                scenes={markup.scenes}
-                editor={editor}
-                disabled={workflowActive || isSaving}
-                locale={locale}
-              />
-            )}
+            <div className="flex shrink-0 items-center gap-1">
+              {canFocus && markup.scenes.length > 0 && (
+                <ScriptOutline
+                  scenes={markup.scenes}
+                  editor={editor}
+                  disabled={workflowActive || isSaving}
+                  locale={locale}
+                />
+              )}
+              {canFocus && (
+                <Button
+                  type="button"
+                  variant={focused ? "secondary" : "ghost"}
+                  size="sm"
+                  className="px-2 text-xs"
+                  title={focused ? focusLabel + " (Esc)" : focusLabel}
+                  aria-label={focusLabel}
+                  aria-pressed={focused}
+                  onClick={toggleFocus}
+                >
+                  {focused ? <Minimize2 /> : <Maximize2 />}
+                  <span className={focused ? "" : "hidden sm:inline"}>{focusLabel}</span>
+                </Button>
+              )}
+            </div>
           </div>
           {partialRun && (
             <TabsContent className="flex min-h-0 flex-col overflow-auto data-hidden:hidden" value="generated">
@@ -825,7 +871,7 @@ export function WritingWorkspace({
         </Tabs>
 
         {failedRun && <WritingFailure run={failedRun} locale={locale} onActivity={onActivity} />}
-        <div className="flex shrink-0 flex-wrap items-center gap-2 pt-2">
+        <div className={cn("shrink-0 flex-wrap items-center gap-2 pt-2", focused ? "hidden" : "flex")}>
           <WritingFlowPanel
             hasShots={hasShots}
             hasText={Boolean(savedText.trim())}
@@ -1023,7 +1069,7 @@ function SourceVersionPane({
       )}
 
       {kind === "adapted" && (source.title || source.summary) ? (
-        <div className="py-3 text-sm">
+        <div className="py-3 text-sm in-data-writing-focus:hidden">
           {source.title ? (
             <p className="font-medium leading-6">{source.title}</p>
           ) : null}

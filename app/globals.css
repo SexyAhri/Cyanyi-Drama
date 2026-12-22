@@ -325,6 +325,18 @@
   .studio-script > [aria-hidden] { visibility: hidden; }
 }
 
+.studio-shell:has([data-writing-focus]) {
+  > div > main {
+    display: flex;
+  }
+
+  > header,
+  > div:has(> nav),
+  .studio-dock {
+    display: none;
+  }
+}
+
 @keyframes studio-enter {
   from { opacity: 0.42; translate: 0 5px; }
   to { opacity: 1; translate: 0 0; }
