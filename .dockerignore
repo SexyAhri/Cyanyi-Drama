@@ -5,7 +5,13 @@ node_modules
 .media
 .backups
 artifacts
+docs
+scripts/prompt-benchmark.ts
 coverage
 .env*
+*.pem
+*.key
+*.p12
+*.pfx
 *.log
 *.tsbuildinfo

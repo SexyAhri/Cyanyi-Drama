@@ -26,12 +26,16 @@
 /.media/
 /.backups/
 /artifacts/
+/docs/audits/
 /docs/benchmarks/
 /scripts/prompt-benchmark.ts
 
 # misc
 .DS_Store
 *.pem
+*.key
+*.p12
+*.pfx
 
 # debug
 *.log
