@@ -25,7 +25,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useScriptExcerpt } from "./use-script-excerpt";
-import { ScriptEditor } from "./script-editor";
+import { ScriptEditor, type ScriptEditorHandle } from "./script-editor";
+import { ScriptOutline } from "./script-outline";
 import { scriptMarkup, type ScriptMarkup } from "./script-markup";
 import type { EpisodeSourceVersionRecord } from "@/lib/projects/types";
 import { cn } from "@/lib/utils";
@@ -373,6 +374,7 @@ export function WritingWorkspace({
   });
 
   const activePane = panes.find(pane => pane.kind === tab);
+  const editor = useRef<ScriptEditorHandle>(null);
   const markup = useScriptMarkup(activePane?.displayedText ?? "");
   const excerpt = useScriptExcerpt(
     markup.text, activePane?.source?.id ?? tab, locale, onDiscussText,
@@ -726,35 +728,45 @@ export function WritingWorkspace({
           }}
           value={showGenerated ? "generated" : tab}
         >
-          <TabsList
-            className="max-w-full shrink-0 overflow-x-auto"
-            variant="line"
-          >
-            <TabsTrigger value="original">
-              <BookOpenText className="size-4" />
-              {en ? "Original" : "原稿"}
-            </TabsTrigger>
-            {(canContinueOriginal ||
-              adaptationDraft ||
-              sourceCatalog?.sources.some((item) => item.kind === "adapted") ||
-              tab === "adapted") && (
-              <TabsTrigger value="adapted">
-                <FilePenLine className="size-4" />
-                {en ? "Adaptation" : "改编稿"}
+          <div className="flex shrink-0 items-center justify-between gap-1">
+            <TabsList
+              className="min-w-0 justify-start overflow-x-auto"
+              variant="line"
+            >
+              <TabsTrigger value="original">
+                <BookOpenText className="size-4" />
+                {en ? "Original" : "原稿"}
               </TabsTrigger>
+              {(canContinueOriginal ||
+                adaptationDraft ||
+                sourceCatalog?.sources.some((item) => item.kind === "adapted") ||
+                tab === "adapted") && (
+                <TabsTrigger value="adapted">
+                  <FilePenLine className="size-4" />
+                  {en ? "Adaptation" : "改编稿"}
+                </TabsTrigger>
+              )}
+              {Boolean(clips.length || tab === "screenplay") && (
+                <TabsTrigger value="screenplay">
+                  <ListOrdered className="size-4" />
+                  {en ? "Scenes" : "场次"}{isLoadingClips && !clips.length ? null : ` · ${clips.length}`}
+                </TabsTrigger>
+              )}
+              {partialRun && (
+                <TabsTrigger value="generated">
+                  {en ? "Saved result" : "已生成"}{generated ? " · " + generated.items.length : ""}
+                </TabsTrigger>
+              )}
+            </TabsList>
+            {!showGenerated && activePane && !activePane.adaptationDraft && markup.scenes.length > 0 && (
+              <ScriptOutline
+                scenes={markup.scenes}
+                editor={editor}
+                disabled={workflowActive || isSaving}
+                locale={locale}
+              />
             )}
-            {Boolean(clips.length || tab === "screenplay") && (
-              <TabsTrigger value="screenplay">
-                <ListOrdered className="size-4" />
-                {en ? "Scenes" : "场次"}{isLoadingClips && !clips.length ? null : ` · ${clips.length}`}
-              </TabsTrigger>
-            )}
-            {partialRun && (
-              <TabsTrigger value="generated">
-                {en ? "Saved result" : "已生成"}{generated ? " · " + generated.items.length : ""}
-              </TabsTrigger>
-            )}
-          </TabsList>
+          </div>
           {partialRun && (
             <TabsContent className="flex min-h-0 flex-col overflow-auto data-hidden:hidden" value="generated">
               <StoryResults progress={progress} locale={locale} />
@@ -775,6 +787,7 @@ export function WritingWorkspace({
               <SourceVersionPane
                 {...pane}
                 markup={markup}
+                editor={pane.kind === tab ? editor : undefined}
                 onExcerpt={excerpt.capture}
                 isActivating={isActivatingSource}
                 isLoading={!sourceCatalog && isLoadingSources}
@@ -891,6 +904,7 @@ function useScriptMarkup(text: string) {
 
 function SourceVersionPane({
   markup,
+  editor,
   onExcerpt,
   blankSource,
   isActive,
@@ -910,6 +924,7 @@ function SourceVersionPane({
 }: {
   onExcerpt: ReturnType<typeof useScriptExcerpt>["capture"];
   markup: ScriptMarkup;
+  editor?: React.RefObject<ScriptEditorHandle | null>;
   blankSource: boolean;
   isActive: boolean;
   adaptationDraft: AdaptationDraft | null;
@@ -944,6 +959,7 @@ function SourceVersionPane({
   if (!source && blankSource)
     return (
       <ScriptEditor
+        ref={editor}
         markup={markup}
         className="h-full"
         placeholder={
@@ -1020,6 +1036,7 @@ function SourceVersionPane({
       ) : null}
 
       <ScriptEditor
+        ref={editor}
         markup={markup}
         aria-label={
           kind === "adapted" ? copy.adaptedSource : copy.originalSource

@@ -1,15 +1,21 @@
 "use client";
 
-import { Fragment, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { Fragment, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { ScriptMarkup } from "./script-markup";
 
 type Props = Omit<ComponentProps<"textarea">, "ref" | "value"> & {
   markup: ScriptMarkup;
+  ref?: Ref<ScriptEditorHandle>;
 };
 
-export function ScriptEditor({ markup, className, ...props }: Props) {
+export type ScriptEditorHandle = {
+  jumpToScene: (index: number) => HTMLTextAreaElement | undefined;
+  focus: () => void;
+};
+
+export function ScriptEditor({ markup, className, ref, ...props }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const [composing, setComposing] = useState(false);
@@ -23,6 +29,20 @@ export function ScriptEditor({ markup, className, ...props }: Props) {
     }
   }
   useLayoutEffect(syncScroll, [highlighted, text]);
+  useImperativeHandle(ref, () => ({
+    focus: () => input.current?.focus({ preventScroll: true }),
+    jumpToScene(index) {
+      const field = input.current;
+      const scene = markup.scenes[index];
+      const line = mirror.current?.querySelectorAll<HTMLElement>('[data-tone="heading"]')[index];
+      if (!field || !line || !scene) return;
+      field.setSelectionRange(scene.start, scene.start);
+      // Use wrapped line geometry, so the destination also works at phone widths.
+      field.scrollTop = Math.max(0, line.offsetTop - parseFloat(getComputedStyle(field).paddingTop) - 6);
+      syncScroll();
+      return field;
+    },
+  }), [markup.scenes]);
 
   // Only the textarea participates in editing, selection, undo and accessibility.
   const typography = "absolute inset-0 size-full overflow-y-auto p-5 text-base leading-8 whitespace-pre-wrap wrap-break-word sm:p-7";
