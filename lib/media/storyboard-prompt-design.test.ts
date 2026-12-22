@@ -47,6 +47,8 @@ import {
   captureStoryboardPromptContext,
 } from "./storyboard-prompt-design";
 import { withProductionConfiguration } from "@/lib/production-configuration/context";
+import { accessibleChannelWhere } from "@/lib/server/channel-access";
+import { planVideoSegments } from "./video-segment-plan";
 import { lockVideoAudioPerformance } from "./director-prompt-locks";
 import { mergeProductionConfigurations, type ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
 
@@ -223,6 +225,180 @@ describe("storyboard media prompt design", () => {
   });
 
   const videoInput = { userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-2", channelId: "channel-1", model: "analysis-model", kind: "video" as const };
+
+  const automatic = { style: "auto", operation: "redesign" } as const;
+  const target = { channelId: "target-video", model: "veo-3.1-generate-001", resolution: "1080p" };
+  const videoBinding = { modelType: "video", capabilitiesJson: "{}", channel: { protocol: "vertex-veo" } };
+  function noFrame() {
+    storyboardPanelFindFirst.mockResolvedValue({ ...panel, imageAssetId: null });
+  }
+  function reply(prompt: string) {
+    const text = JSON.stringify({ prompt, designNotes: [], continuitySafeguards: [] });
+    requestOpenAiText.mockResolvedValueOnce({ text, outputText: text, trace: {} });
+  }
+
+  it("uses timed beats for an unframed multi-action shot, with the project, cast and camera contract", async () => {
+    noFrame();
+    const prompt = "国漫，院落。\n0–3秒　中景，韩子枫递出铁盒。\n3–6秒　缓慢推近，韩宇接住并抬眼。";
+    reply(prompt);
+    const output = await designStoryboardMediaPrompt({ ...videoInput, videoOptions: automatic });
+    expect(output.design.prompt).toBe(prompt);
+    const request = requestOpenAiText.mock.calls[0][0];
+    expect(request.prompt.text).toContain("文生视频");
+    expect(request.prompt.text).toContain("精确时间轴");
+    expect(request.prompt.text).toContain("保持父子视线轴线");
+    expect(request.prompt.text).toContain("视觉身份：少年武者");
+    expect(request.prompt.text).toContain("多人同框");
+    expect(request.prompt.text).toContain("先从正侧面交代表情");
+    expect(request.prompt.text).toContain("分别写屏内与现场的动作");
+    expect(request.prompt.text).toContain('对白顺序 [{"speaker":"韩子枫"}]');
+    expect(request.prompt.text).not.toContain("不按秒分段");
+    expect(request.prompt.platformContract).toContain("覆盖至 6 秒");
+  });
+
+  it("puts compressed timeline actions on separate lines without changing their timing", async () => {
+    noFrame();
+    reply("渡口。0–3秒，韩子枫递出铁盒。3–6秒　韩宇接住。");
+    const { design } = await designStoryboardMediaPrompt({ ...videoInput, videoOptions: automatic });
+    expect(design.prompt).toBe("渡口。\n0–3秒　韩子枫递出铁盒。\n3–6秒　韩宇接住。");
+    reply("Pier. [0-2.5s]: Han passes the box. [2.5-6s]: Yu takes it.");
+    const en = await designStoryboardMediaPrompt({ ...videoInput, locale: "en", videoOptions: automatic });
+    expect(en.design.prompt).toBe("Pier.\n0–2.5s Han passes the box.\n2.5–6s Yu takes it.");
+  });
+
+  it.each(["post", "silent"] as const)("uses the selected sound policy for speaking cues in %s mode", async mode => {
+    const snapshot: ProductionConfigurationSnapshot = {
+      ...mergeProductionConfigurations([{ sound: { mode, speechLines: [
+        { delivery: "dialogue", speaker: "韩宇", content: "我记下了。", startSeconds: 3, endSeconds: 5 },
+        { delivery: "inner_monologue", speaker: "韩子枫", content: "孩子长大了。" },
+      ] } }]), format: "production-configuration-v1", sources: [],
+    };
+    await withProductionConfiguration("user-1", snapshot, () =>
+      designStoryboardMediaPrompt({ ...videoInput, videoOptions: automatic }));
+    const contract = requestOpenAiStructured.mock.calls[0][0].prompt.platformContract;
+    expect(contract).toContain(mode === "post"
+      ? '对白顺序 [{"speaker":"韩宇","startSeconds":3,"endSeconds":5}]'
+      : "本镜不安排开口对白");
+    expect(contract).not.toContain('"speaker":"韩子枫"');
+  });
+
+  it("uses only text for a video route that cannot receive the adopted image", async () => {
+    providerModelFindFirst.mockResolvedValueOnce({
+      channel: { protocol: "openai-compatible" }, modelType: "video",
+      capabilitiesJson: JSON.stringify({ maxReferenceImages: 0, maxDurationSeconds: 10 }),
+    });
+    const input = { ...videoInput, videoOptions: { ...automatic, target: { model: "text-video", channelId: "video" } } };
+    const capturedContext = await captureStoryboardPromptContext(input);
+    reply("0–3秒　韩子枫递出铁盒。\n3–6秒　韩宇接住并抬眼。");
+    const output = await designStoryboardMediaPrompt({ ...input, capturedContext });
+    expect(requestOpenAiText.mock.calls[0][0].prompt.text).toContain("文生视频");
+    expect(output.design.spatialAudit).toBeUndefined();
+    await expect(designStoryboardMediaPrompt({ ...input, capturedContext, mode: "first-last" })).rejects.toThrow("无法使用首尾帧");
+    expect(requestOpenAiStructured).not.toHaveBeenCalled();
+  });
+
+  it("keeps a single movement for an adopted pair of frames and for a short shot", async () => {
+    await designStoryboardMediaPrompt({ ...videoInput, mode: "first-last", videoOptions: automatic });
+    const request = requestOpenAiStructured.mock.calls[0][0];
+    expect(request.prompt.platformContract).toContain("连续叙事");
+    expect(request.imageUrls).toHaveLength(2);
+    storyboardPanelFindFirst.mockResolvedValue({ ...panel, imageAssetId: null, durationSeconds: 4 });
+    reply("Han Yu takes the box and looks up.");
+    await designStoryboardMediaPrompt({ ...videoInput, videoOptions: automatic, locale: "en" });
+    expect(requestOpenAiText.mock.calls[0][0].prompt.text).toContain("Narrative. Describe one continuous shot");
+  });
+
+  it("freezes authorized video constraints at the chosen resolution without exposing channel credentials", async () => {
+    noFrame();
+    const input = { ...videoInput, videoOptions: { ...automatic, target } };
+    providerModelFindFirst.mockResolvedValueOnce(videoBinding);
+    const capturedContext = await captureStoryboardPromptContext(input);
+    expect(providerModelFindFirst.mock.calls[0][0].where).toMatchObject({
+      selected: true, modelId: target.model, channel: { is: accessibleChannelWhere("user-1", target.channelId) },
+      OR: [{ catalogModelId: null }, { catalogModel: { enabled: true } }],
+    });
+    expect(capturedContext.videoTarget?.durations).toEqual([8]);
+    expect(JSON.stringify(capturedContext.videoTarget)).not.toContain(target.channelId);
+    reply("0–4秒　韩子枫递出铁盒。\n4–8秒　韩宇接住并抬眼。");
+    await designStoryboardMediaPrompt({ ...input, capturedContext });
+    expect(providerModelFindFirst).toHaveBeenCalledTimes(2); // One video lookup and one design model lookup.
+    const request = requestOpenAiText.mock.calls[0][0];
+    expect(request.model).toBe(videoInput.model);
+    expect(request.prompt.text).toContain("目标时长 8 秒");
+    expect(request.prompt.text).not.toContain(target.channelId);
+    expect(request.prompt.text).not.toContain("test-key");
+  });
+
+  it("supports multi-capability targets and aligns timed actions to the actual request split", async () => {
+    storyboardPanelFindFirst.mockResolvedValue({ ...panel, durationSeconds: 9, imageAssetId: null });
+    providerModelFindFirst.mockResolvedValueOnce({
+      channel: { protocol: "openai-compatible" }, modelType: "image",
+      capabilitiesJson: JSON.stringify({ modalities: ["image", "video"], maxDurationSeconds: 5 }),
+    });
+    const input = { ...videoInput, videoOptions: { ...automatic, target: { ...target, model: "mixed" } } };
+    const capturedContext = await captureStoryboardPromptContext(input);
+    expect(capturedContext.videoTarget?.durations).toEqual([5, 4]);
+    reply("0–3秒　韩子枫递盒。\n3–9秒　韩宇接住铁盒。");
+    await expect(designStoryboardMediaPrompt({ ...input, capturedContext })).rejects.toThrow("对齐视频分段");
+    reply("0–5秒　韩子枫递盒。\n5–9秒　韩宇接住铁盒。");
+    const { design } = await designStoryboardMediaPrompt({ ...input, capturedContext });
+    const clips = planVideoSegments({ prompt: design.prompt, durationSeconds: 9, maxDurationSeconds: 5 });
+    expect(clips.map(clip => clip.action)).toEqual(["韩子枫递盒。", "韩宇接住铁盒。"]);
+  });
+
+  it("rejects inaccessible, wrong-modality and invalid duration targets before calling a text model", async () => {
+    const input = { ...videoInput, videoOptions: { ...automatic, target: { ...target, durationSeconds: 6 } } };
+    providerModelFindFirst.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ modelType: "llm", capabilitiesJson: "{}", channel: { protocol: "openai-compatible" } })
+      .mockResolvedValueOnce(videoBinding);
+    await expect(designStoryboardMediaPrompt(input)).rejects.toThrow("不可用");
+    await expect(designStoryboardMediaPrompt(input)).rejects.toThrow("没有视频能力");
+    await expect(designStoryboardMediaPrompt(input)).rejects.toThrow("不支持所选时长");
+    expect(requestOpenAiStructured).not.toHaveBeenCalled();
+    expect(requestOpenAiText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "韩宇抬眼。", "1–6秒　韩宇抬眼。", "0–2秒　韩宇抬眼。\n3–6秒　父亲递盒。",
+    "0–4秒　韩宇抬眼。\n3–6秒　父亲递盒。", "0–5秒　父亲递盒。", "0–3秒\n3–6秒　韩宇接住。",
+  ])("rejects missing, empty, overlapping or incomplete time slots in %s", async bad => {
+    noFrame();
+    reply(bad);
+    await expect(designStoryboardMediaPrompt({ ...videoInput, videoOptions: { ...automatic, style: "timeline" } }))
+      .rejects.toThrow("时间轴");
+  });
+
+  it("rejects time labels in narrative mode and enforces actual shortening", async () => {
+    noFrame();
+    const input = { ...videoInput, currentPrompt: "父亲慢慢地将铁盒递给韩宇。", videoOptions: { ...automatic, style: "narrative" as const } };
+    reply("0–6秒　父亲递出铁盒。");
+    await expect(designStoryboardMediaPrompt(input)).rejects.toThrow("时间码");
+    const shorten = { ...input, videoOptions: { ...automatic, operation: "shorten" as const } };
+    reply(input.currentPrompt);
+    await expect(designStoryboardMediaPrompt(shorten)).rejects.toThrow("缩短");
+    reply("父亲递盒给韩宇。");
+    expect((await designStoryboardMediaPrompt(shorten)).design.prompt).toBe("父亲递盒给韩宇。");
+  });
+
+  it("edits only the selected occurrence while preserving surrounding time labels, emoji and whitespace", async () => {
+    noFrame();
+    const currentPrompt = "  📷 院中\n0–3秒  交接铁盒。\n3–6秒  交接铁盒。  ";
+    const start = currentPrompt.lastIndexOf("交接铁盒");
+    const videoOptions = {
+      ...automatic, operation: "refine" as const, selection: { start, end: start + 4 }, instruction: "补充动作主体",
+    };
+    reply("韩宇双手接过铁盒");
+    const output = await designStoryboardMediaPrompt({ ...videoInput, currentPrompt, videoOptions });
+    expect(output.design.prompt).toBe("  📷 院中\n0–3秒  交接铁盒。\n3–6秒  韩宇双手接过铁盒。  ");
+    expect(requestOpenAiText.mock.calls[0][0].prompt.platformContract).toContain("补充动作主体");
+    reply("2–6秒　韩宇双手接过铁盒");
+    await expect(designStoryboardMediaPrompt({ ...videoInput, currentPrompt, videoOptions })).rejects.toThrow("时间标记");
+    const seconds = currentPrompt.indexOf("3–6秒");
+    reply("4");
+    await expect(designStoryboardMediaPrompt({
+      ...videoInput, currentPrompt, videoOptions: { ...videoOptions, selection: { start: seconds, end: seconds + 1 } },
+    })).rejects.toThrow("时间标记");
+  });
 
   it("freezes ordered voice lines and rejects reversed or missing dialogue before saving a design", async () => {
     const voiceLines = [{ id: "line-1", lineIndex: 0, speaker: "韩宇", content: "这是母亲的？", delivery: "dialogue" }, { id: "line-2", lineIndex: 1, speaker: "韩子枫", content: "替她收好。", delivery: "dialogue" }];

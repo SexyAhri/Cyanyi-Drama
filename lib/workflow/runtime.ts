@@ -15,6 +15,7 @@ import { analyzeManuscript } from "@/lib/episodes/manuscript-analysis";
 import { generateOriginalEpisode } from "@/lib/production/original-episode-generation";
 import { generateAndSaveStoryPackage, type StoryPackageProjectSnapshot } from "@/lib/production/story-package-generation";
 import { storySetupSchema } from "@/lib/studio/production-input";
+import { parseVideoPromptOptions, VideoPromptConstraintError } from "@/lib/media/video-prompt-options";
 import { designStoryboardMediaPrompt, type StoryboardPromptContext } from "@/lib/media/storyboard-prompt-design";
 import { reviewStoryboardVideo } from "@/lib/media/storyboard-video-review";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
@@ -646,8 +647,9 @@ async function processClaimedWorkflowJob(
       error instanceof Error ? error.message : String(error);
     const retryExhausted = attemptNumber >= step.maxAttempts;
     const failure = {
-      code: classifyWorkflowFailureCode(failureMessage),
-      message: taskFailureMessage(error),
+      code: error instanceof VideoPromptConstraintError
+        ? "VIDEO_PROMPT_CONSTRAINT" : classifyWorkflowFailureCode(failureMessage),
+      message: error instanceof VideoPromptConstraintError ? error.message : taskFailureMessage(error),
       attempt: attemptNumber,
       maxAttempts: step.maxAttempts,
       retryable: step.retryable && !retryExhausted,
@@ -933,6 +935,7 @@ async function runStep(
       capturedContext: input.capturedContext as StoryboardPromptContext | undefined,
       mode: mode === "first-last" ? "first-last" : "reference",
       currentPrompt: getString(input.currentPrompt),
+      videoOptions: parseVideoPromptOptions(input),
       locale: getString(input.locale) === "en" ? "en" : "zh",
     });
     await runtime.persistArtifact(

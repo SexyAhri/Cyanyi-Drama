@@ -21,8 +21,12 @@ import { prisma } from "@/lib/server/prisma";
 import { structuredRequestOptions } from "@/lib/settings/runtime-contract";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { withProductionRules } from "@/lib/prompts/production-rules";
-import { visualVideoPrompt } from "./director-prompt-locks";
+import { resolveVideoAudio, visualVideoPrompt } from "./director-prompt-locks";
 import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-contract";
+import { captureVideoTarget, prepareVideoDirection } from "./video-prompt-direction";
+import { StoryboardPromptDesignError, type VideoPromptOptions } from "./video-prompt-options";
+
+export { StoryboardPromptDesignError };
 
 export type StoryboardMediaPromptKind = "image" | "video";
 export type StoryboardVideoMode = "reference" | "first-last";
@@ -32,15 +36,6 @@ export type StoryboardMediaPromptDesign = {
   continuitySafeguards: string[];
   spatialAudit?: SpatialAudit;
 };
-
-export class StoryboardPromptDesignError extends Error {
-  constructor(
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message);
-  }
-}
 
 export type StoryboardPromptInput = {
   userId: string;
@@ -52,6 +47,7 @@ export type StoryboardPromptInput = {
   kind: StoryboardMediaPromptKind;
   mode?: StoryboardVideoMode;
   currentPrompt?: string;
+  videoOptions?: VideoPromptOptions;
   locale?: PromptLocale;
   capturedContext?: StoryboardPromptContext;
 };
@@ -59,6 +55,7 @@ export type StoryboardPromptInput = {
 // Called by the workflow store at submission, never accepted from public request bodies.
 export async function captureStoryboardPromptContext(input: {
   userId: string; projectId: string; episodeId: string; panelId: string;
+  videoOptions?: VideoPromptOptions;
 }) {
   const panel = await prisma.storyboardPanel.findFirst({
     where: {
@@ -141,13 +138,19 @@ export async function captureStoryboardPromptContext(input: {
     props,
     locationName: panel.locationName,
   });
-  return { userId: input.userId, projectId: input.projectId, episodeId: input.episodeId, panel, adjacent, project, assetProfiles };
+  const target = input.videoOptions?.target;
+  return {
+    userId: input.userId, projectId: input.projectId, episodeId: input.episodeId,
+    panel, adjacent, project, assetProfiles,
+    ...(target && { videoTarget: await captureVideoTarget(input.userId, target, panel.durationSeconds) }),
+  };
 }
 
 export type StoryboardPromptContext = Awaited<ReturnType<typeof captureStoryboardPromptContext>>;
 
 export async function resolveStoryboardPromptContext(input: {
   userId: string; projectId: string; episodeId: string; panelId: string;
+  videoOptions?: VideoPromptOptions;
   capturedContext?: StoryboardPromptContext;
 }) {
   const context = input.capturedContext;
@@ -165,16 +168,20 @@ export async function resolveStoryboardPromptContext(input: {
 }
 
 export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) {
-  const { panel, adjacent, project, assetProfiles } = await resolveStoryboardPromptContext(input);
+  const { panel, adjacent, project, assetProfiles, videoTarget } = await resolveStoryboardPromptContext(input);
   const provider = await resolvePromptDesignProvider(input);
   const configuration = currentProductionConfiguration()?.snapshot ?? await resolveProductionConfiguration(input.userId, input);
-  const referenceAssetIds = input.kind === "video" ? promptReferenceAssetIds(panel, adjacent, input.mode) : [];
+  const referenceAssetIds = input.kind === "video" && (input.mode === "first-last" || videoTarget?.maxReferenceImages !== 0)
+    ? promptReferenceAssetIds(panel, adjacent, input.mode) : [];
   const references = await listOwnedProjectMediaAssets(input.userId, input.projectId, referenceAssetIds, ["image"]);
   const imageUrls = referenceAssetIds.map((id) => references.find((asset) => asset.id === id)!.url);
   const locale = input.locale === "en" ? "en" : "zh";
   const mode = input.kind === "video" ? input.mode ?? "reference" : "keyframe";
-  const dialogueLedger = panel.voiceLines ?? [];
-  const enabledSpeech = configuration.sound.mode === "native" ? (configuration.sound.speechLines ?? dialogueLedger).filter(line =>
+  const dialogueLedger = resolveVideoAudio("", {
+    ...(panel.voiceLines?.length ? { voiceLines: panel.voiceLines } : panel),
+    soundPolicy: configuration.sound,
+  }).lines;
+  const enabledSpeech = configuration.sound.mode === "native" ? dialogueLedger.filter(line =>
     line.delivery === "dialogue" ? configuration.sound.dialogue : line.delivery === "inner_monologue" ? configuration.sound.innerMonologue : configuration.sound.voiceover) : [];
   const currentPrompt =
     input.currentPrompt?.trim() ||
@@ -185,12 +192,22 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
         : panel.videoPrompt) ||
     panel.description ||
     "";
+  const direction = input.kind === "video" && input.videoOptions ? prepareVideoDirection({
+    options: input.videoOptions, prompt: input.currentPrompt ?? "", target: videoTarget,
+    frameCount: imageUrls.length, durationSeconds: panel.durationSeconds, beats: parseJson(panel.motionBeatsJson), locale,
+    speakers: configuration.sound.mode === "post" || (configuration.sound.mode === "native" && configuration.sound.dialogue)
+      ? dialogueLedger.filter(line => line.delivery === "dialogue").map(({ speaker, startSeconds, endSeconds }) =>
+        ({ speaker, startSeconds, endSeconds }))
+      : [],
+  }) : undefined;
   const basePrompt = renderPrompt({
     id: PROMPT_IDS.STORYBOARD_MEDIA_PROMPT_DESIGN,
     locale,
     variables: {
       media_kind: input.kind === "image" ? (locale === "en" ? "image" : "图片") : locale === "en" ? "video" : "视频",
-      generation_mode: localizedMode(mode, locale),
+      generation_mode: mode === "reference" && !referenceAssetIds.length
+        ? locale === "en" ? "text to video" : "文生视频"
+        : localizedMode(mode, locale),
       project_style: getProjectArtStylePrompt(project.config?.artStyle, locale),
       current_shot_json: JSON.stringify(serializePanel(panel), null, 2),
       adjacent_shots_json: JSON.stringify(adjacent.map(serializePanel), null, 2),
@@ -203,9 +220,14 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
     ? withProductionRules(basePrompt, "video-prompt-generation")
     : basePrompt;
   if (input.kind === "video") {
-    const soundContract = soundPolicyInstructions(configuration.sound, locale);
-    prompt.platformContract = [prompt.platformContract, soundContract].filter(Boolean).join("\n\n");
-    prompt.text += `\n\n${soundContract}`;
+    const constraints = [
+      soundPolicyInstructions(configuration.sound, locale),
+      direction?.instructions ?? (locale === "en"
+        ? "Write one continuous shot without timestamps."
+        : "只写一个连续镜头，不按秒分段。"),
+    ].join("\n\n");
+    prompt.platformContract = [prompt.platformContract, constraints].filter(Boolean).join("\n\n");
+    prompt.text += `\n\n${constraints}`;
   }
   const result = await withProductionConfiguration(input.userId, configuration, () => imageUrls.length
     ? requestOpenAiStructured({ ...provider, prompt, imageUrls, requireVisionModel: true, temperature: 0.35,
@@ -223,6 +245,7 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
     // the same approved speech and sound policy from the shot at submission time.
     design.prompt = visualVideoPrompt(design.prompt);
     if (!design.prompt) throw new StoryboardPromptDesignError(locale === "en" ? "Missing shot description" : "未生成镜头画面描述", 422);
+    if (direction) design.prompt = direction.apply(design.prompt);
     const includesScript = enabledSpeech.some(({ speaker, content }) =>
       [`${speaker}：${content}`, `${speaker}: ${content}`, `${speaker}:${content}`,
         `“${content}”`, `"${content}"`, `「${content}」`].some(phrase => design.prompt.includes(phrase)));

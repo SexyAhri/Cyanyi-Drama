@@ -81,9 +81,9 @@ export const PROMPT_CANARY_MANIFEST = {
   "asset_visual_design:en":
     "e0c6f466de5e5e1b2271cc9e4faa6e5b66d6a47095046927d615adef1d851ebc",
   "storyboard_media_prompt_design:zh":
-    "272e873db9b6d819c5ef668ea86943e341907f770e94d2e7f909b4d712c1125e",
+    "388b4128c0caba1396fda89185853a9fd3e30cd7961b4e2cb627cb8831aa57ed",
   "storyboard_media_prompt_design:en":
-    "392cc7ce709c7906c629bc2afd3c303f902ad1e7fd4b1fd01aaf0b0fc0c44752",
+    "76e0c41ebc05279abf7c3db424d5d5c9f64fc9de7420ddeda1907b69299d9694",
   "storyboard_video_review:zh": "07a65ca233495383b2dbd214f3f81cc6dbdccc264ddccc458ae4ce3aac04b6ee",
   "storyboard_video_review:en": "a787ae380bc2cba7c53b6933c27dcbfcaa768d404de0a6b91ef8b33930ed8eea",
   "character_reference_description:zh":

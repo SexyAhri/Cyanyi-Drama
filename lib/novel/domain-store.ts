@@ -316,8 +316,8 @@ export async function saveStoryboard(
         input.preserveImagePrompts &&
         existingPanel?.videoPromptDesignJson &&
         existingPanel.videoPrompt?.trim()
-          ? existingPanel.videoPrompt.trim()
-          : panel.videoPrompt?.trim() || null;
+          ? existingPanel.videoPrompt
+          : editableVideoPrompt(panel.videoPrompt);
       const imageInputsChanged = Boolean(
         existingPanel && !sameText(imagePrompt, existingPanel.imagePrompt),
       );
@@ -393,7 +393,7 @@ export async function saveStoryboard(
         firstLastFramePrompt:
           panel.firstLastFramePrompt === undefined
             ? (existingPanel?.firstLastFramePrompt ?? null)
-            : panel.firstLastFramePrompt?.trim() || null,
+            : editableVideoPrompt(panel.firstLastFramePrompt),
         linkedToNextPanel: panel.linkedToNextPanel ?? false,
         sourceEvidenceJson: stringifyArray(panel.sourceEvidence),
         ...(imageInputsChanged ? { imageAssetId: null } : {}),
@@ -644,6 +644,11 @@ function promptDesignJson(
     continuitySafeguards: cleanPromptDesignList(value.continuitySafeguards),
     ...(value.spatialAudit ? { spatialAudit: spatialAuditSchema.parse(value.spatialAudit) } : {}),
   });
+}
+
+// A local AI edit must not change whitespace outside the selected text.
+function editableVideoPrompt(value: string | null | undefined) {
+  return value?.trim() ? value : null;
 }
 
 function sameText(

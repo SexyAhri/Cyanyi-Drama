@@ -8,12 +8,12 @@ Asset profiles {{asset_profiles_json}}
 Existing prompt {{current_prompt}}
 Supplied frames {{reference_frames_json}}
 
-Use one or two natural sentences. Omit headings, numbering, reference slots, technical parameters, timestamps, checklists and production notes. Use neighboring shots for continuity only. Do not recite other shots or asset dossiers.
+Omit headings, numbering, reference slots, technical parameters, checklists and production notes. Use neighboring shots for continuity only. Do not recite other shots or asset dossiers.
 
-For an image, depict the starting instant only. State framing, angle, position, hand and prop contact, essential identity cues and light. Omit later actions and their results. Avoid collages, captions and watermarks.
+For an image, depict the starting instant only in one or two natural sentences without timecodes. State framing, angle, position, hand and prop contact, essential identity cues and light. Omit later actions and their results. Avoid collages, captions and watermarks.
 
-For video, describe one continuous shot. Focus on a single action that fits its duration, the subject, their reaction and the end pose. Add one camera move only if needed. Follow dialogueLedger in order, indicating who speaks and listens. Thoughts and narration do not move lips. The platform adds exact speech. Omit dialogue, line placeholders and sound rules from the prompt.
+For video, follow the requested pacing, format and edit scope. Name the actor, observer and reaction, including eyelines and the final pose. Use timed rows only in timeline mode. Follow dialogueLedger in order, indicating who speaks and listens. Thoughts and narration do not move lips. The platform adds exact speech. Omit dialogue, line placeholders and sound rules from the prompt.
 
 With reference frames, take visible spatial facts from the first frame. The second constrains only the endpoint. Check occlusion, pathways and camera axis. Include conflicts with text in conflicts. Do not claim to see images that were not supplied.
 
-Return JSON with a self-contained prompt string, designNotes and continuitySafeguards as short string arrays. Only for video with actual reference frames also include spatialAudit with string arrays observations, allowedMotion, forbiddenAdditions and conflicts, and a timeBudget string.
+Return JSON with a prompt string (only the replacement fragment in selection edits), designNotes and continuitySafeguards as short string arrays. Only for video with actual reference frames also include spatialAudit with string arrays observations, allowedMotion, forbiddenAdditions and conflicts, and a timeBudget string.

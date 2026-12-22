@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { parseVideoPromptOptions, videoPromptOptionsSchema } from "@/lib/media/video-prompt-options";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
 import { z } from "zod";
 import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
@@ -16,7 +18,8 @@ const requestSchema = z.object({
   kind: z.enum(["image", "video"]), mode: z.enum(["reference", "first-last"]).optional(),
   action: z.enum(["design", "review-video"]).default("design"),
   async: z.boolean().optional(),
-  currentPrompt: z.string().trim().max(12000).optional(), locale: z.enum(["zh", "en"]).default("zh"),
+  videoOptions: videoPromptOptionsSchema.optional(),
+  currentPrompt: z.string().max(12000).optional(), locale: z.enum(["zh", "en"]).default("zh"),
 }).strict();
 
 export async function POST(request: Request, context: Context) {
@@ -35,9 +38,10 @@ export async function POST(request: Request, context: Context) {
   };
   const reviewing = input.action === "review-video";
   if (reviewing && input.kind !== "video") return attachSessionCookie(Response.json({ message: "仅视频支持抽帧诊断" }, { status: 400 }), sessionId);
-  const runtimeSettings = await loadUserRuntimeSettings(user.id);
   let workflowId: string | undefined;
   try {
+    parseVideoPromptOptions(input);
+    const runtimeSettings = await loadUserRuntimeSettings(user.id);
     const result = await createOrReuseWorkflowRun({
       id: `workflow_${crypto.randomUUID()}`,
       userId: user.id,
@@ -69,6 +73,16 @@ export async function POST(request: Request, context: Context) {
         sessionId,
       );
     workflowId = result.workflow.id;
+    if (result.reused && !reviewing) {
+      const pending = result.workflow.input ?? {};
+      const sameRequest = (["kind", "mode", "channelId", "model", "currentPrompt", "locale", "videoOptions"] as const)
+        .every(key => isDeepStrictEqual(pending[key], input[key]));
+      if (!sameRequest) return attachSessionCookie(Response.json({
+        workflowId, message: input.locale === "en"
+          ? "A different design is still running for this shot. Check the task center before retrying."
+          : "这个镜头还有另一份提示词正在设计，请在任务中心查看，完成后再试。",
+      }, { status: 409 }), sessionId);
+    }
     if (!result.reused)
       await enqueueWorkflowJob({
         runId: result.workflow.id,

@@ -14,6 +14,46 @@ describe("prompt design and visual diagnosis API", () => {
     for (const field of ["capturedContext", "imageUrls", "videoAssetId"]) expect((await call({ ...body, [field]: "foreign" })).status).toBe(400);
     expect(mocks.create).not.toHaveBeenCalled();
   });
+  const video = { ...body, action: "design", currentPrompt: "  雨🌧中停步  ", async: true };
+  const videoOptions = { style: "auto", operation: "refine", selection: { start: 3, end: 6 },
+    instruction: "动作更慢", target: { channelId: "camera", model: "film", resolution: "720p", durationSeconds: 7 } };
+  it("sends the exact draft, selection and target constraints to the step", async () => {
+    expect((await call({ ...video, videoOptions })).status).toBe(202);
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ currentPrompt: video.currentPrompt, videoOptions }),
+      steps: [expect.objectContaining({ input: expect.objectContaining({ currentPrompt: video.currentPrompt, videoOptions }) })],
+    }));
+  });
+  it.each([
+    { style: "automatic" },
+    { operation: "shorten" },
+    { selection: undefined },
+    { selection: { start: 0, end: 2 } },
+    { selection: { start: 4, end: 6 } },
+    { selection: { start: 3, end: 4 } },
+    { selection: { start: 3, end: 18 } },
+    { instruction: "长".repeat(601) },
+    { target: { ...videoOptions.target, durationSeconds: 0 } },
+    { target: { ...videoOptions.target, capabilities: {} } },
+    { target: { ...videoOptions.target, baseUrl: "https://example.invalid" } },
+  ])("rejects an invalid edit before enqueuing a model call", async invalid => {
+    expect((await call({ ...video, videoOptions: { ...videoOptions, ...invalid } })).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+  it("forbids applying edit options to keyframes and diagnosis", async () => {
+    expect((await call({ ...video, kind: "image", videoOptions })).status).toBe(400);
+    expect((await call({ ...video, action: "review-video", videoOptions })).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it("reuses an identical task without replacing another draft with a stale result", async () => {
+    const request = { ...video, mode: "reference", locale: "zh", videoOptions };
+    mocks.create.mockResolvedValue({ workflow: { id: "pending", input: request }, reused: true });
+    expect((await call(request)).status).toBe(202);
+    expect((await call({ ...request, currentPrompt: "另一个镜头草稿文本" })).status).toBe(409);
+    expect((await call({ ...request, videoOptions: { ...videoOptions, style: "timeline" } })).status).toBe(409);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
   it("creates an owner-scoped, explicit diagnosis without automatic paid retries", async () => {
     expect((await call(body)).status).toBe(200);
     expect(mocks.create.mock.calls[0][0]).toMatchObject({ userId: "owner", projectId: "project", episodeId: "episode", targetId: "panel", workflowType: "storyboard-video-review", steps: [{ type: "review_storyboard_video", retryable: false, maxAttempts: 1 }] });

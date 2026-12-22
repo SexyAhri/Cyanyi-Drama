@@ -119,6 +119,22 @@ describe("workflow execution after configuration management removal", () => {
     expect(mocks.resolveConfiguration).toHaveBeenCalledWith("user-1", { projectId: "project-1", episodeId: "episode-1", panelId: "panel" });
     expect(mocks.create.mock.calls[0][0].data.steps.create[0].input.capturedContext).toEqual({ panel: { id: "panel", imageAssetId: "owned-image" } });
   });
+  it("freezes video design specs server-side and validates generic steps", async () => {
+    const videoOptions = { style: "timeline", operation: "refine", selection: { start: 0, end: 2 },
+      target: { channelId: "c", model: "v", durationSeconds: 8 } };
+    const definition = { id: "test", userId: "user-1", projectId: "project-1", episodeId: "episode-1",
+      workflowType: "storyboard-prompt-design", input: { panelId: "shot", kind: "video", currentPrompt: "转身", videoOptions },
+      steps: [{ key: "design", type: "design_storyboard_media_prompt" }] };
+    const capturedContext = { panel: { id: "shot" }, videoTarget: { model: "v", durations: [8] } };
+    mocks.captureContext.mockResolvedValue(capturedContext);
+    await createOrReuseWorkflowRun(definition);
+    expect(mocks.captureContext).toHaveBeenCalledWith(expect.objectContaining({ videoOptions }));
+    expect(mocks.create.mock.calls[0][0].data.steps.create[0].input.capturedContext).toEqual(capturedContext);
+    await expect(createOrReuseWorkflowRun({
+      ...definition, input: { ...definition.input, currentPrompt: "转" },
+    })).rejects.toMatchObject({ status: 400 });
+    expect(mocks.create).toHaveBeenCalledOnce();
+  });
   it("rejects a step that would use the sound policy for another shot", async () => {
     await expect(createOrReuseWorkflowRun({
       id: "run-mismatch", userId: "user-1", projectId: "project-1", episodeId: "episode-1",

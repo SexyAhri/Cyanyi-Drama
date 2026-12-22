@@ -510,7 +510,7 @@ export const PROMPT_CATALOG: Record<PromptId, PromptCatalogEntry> = {
   },
   [PROMPT_IDS.STORYBOARD_MEDIA_PROMPT_DESIGN]: {
     pathStem: "domain/storyboard_media_prompt_design",
-    version: 6,
+    version: 7,
     variables: [
       "media_kind",
       "generation_mode",

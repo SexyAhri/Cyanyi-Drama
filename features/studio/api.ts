@@ -1078,6 +1078,7 @@ export async function designStudioPanelPrompt(
     kind: "image" | "video";
     mode?: "reference" | "first-last";
     currentPrompt?: string;
+    videoOptions?: import("@/lib/media/video-prompt-options").VideoPromptOptions;
     locale: "en" | "zh";
   },
   signal?: AbortSignal,

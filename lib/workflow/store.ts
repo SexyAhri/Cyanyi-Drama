@@ -146,9 +146,14 @@ export async function createOrReuseWorkflowRun(
     const merged = { ...workflowInput, ...stepInput };
     if (!definition.episodeId || typeof merged.panelId !== "string") throw new Error("WORKFLOW_PANEL_REQUIRED");
     if (scope.panelId && merged.panelId !== scope.panelId) throw new Error("WORKFLOW_PANEL_SCOPE_MISMATCH");
+    const { parseVideoPromptOptions } = await import("@/lib/media/video-prompt-options");
+    const videoOptions = parseVideoPromptOptions(merged);
+    if (videoOptions && step.type !== "design_storyboard_media_prompt")
+      throw new Error("WORKFLOW_VIDEO_DESIGN_OPTIONS_NOT_APPLICABLE");
     const { captureStoryboardPromptContext } = await import("@/lib/media/storyboard-prompt-design");
     const capturedContext = await captureStoryboardPromptContext({
       userId: definition.userId, projectId: definition.projectId, episodeId: definition.episodeId, panelId: merged.panelId,
+      ...(videoOptions ? { videoOptions } : {}),
     });
     return { ...step, input: { ...stepInput, capturedContext } };
   }));
