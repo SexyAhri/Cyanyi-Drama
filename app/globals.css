@@ -318,7 +318,8 @@
 
 .studio-script [data-tone="cast"] { color: var(--primary); }
 .studio-script [data-tone="action"] { color: var(--muted-foreground); }
-.studio-script [data-tone="speaker"] { color: var(--script-speaker); }
+.studio-script [data-tone="speaker"],
+.studio-script [data-tone="motion"] { color: var(--script-speaker); }
 .studio-script [data-tone="direction"] { color: var(--script-direction); }
 
 :root:not(.dark, .blue) .studio-script > textarea:has(+ [aria-hidden])::selection {
