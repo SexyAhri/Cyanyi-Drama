@@ -1,8 +1,10 @@
 import { z } from "zod";
+import { parseApprovedScreenplay } from "./approved-screenplay-parser";
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
 import { initialVideoPrompt, restoreActionSubject } from "@/lib/production/initial-video-prompt";
 import { visualVideoPrompt } from "@/lib/media/director-prompt-locks";
 import { speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
+import { dedupeFraming, separateDirection } from "@/lib/production/story-direction";
 import { MAX_STORYBOARD_SHOT_SECONDS } from "./storyboard-dialogue-timing";
 import { PanelProductionDesignSchema, validatePanelProductionDesign } from "@/lib/production/panel-production-design";
 
@@ -17,8 +19,11 @@ export function buildDirectorScenes(
     const screenplay = screenplayConversionSchema.parse(
       JSON.parse(clip.screenplay),
     );
+    const source = parseApprovedScreenplay(screenplay.originalText);
     return screenplay.scenes.map((scene, localIndex) => {
       const id = `${clip.id}:${localIndex}`;
+      const plannedSeconds = source.length === screenplay.scenes.length
+        ? source[localIndex].durationSeconds : null;
       const units = scene.content.map((item, contentIndex) => ({
         id: `${id}:${contentIndex}`,
         contentIndex,
@@ -37,6 +42,7 @@ export function buildDirectorScenes(
         id,
         clipId: clip.id,
         sceneNumber: sceneNumber++,
+        ...(plannedSeconds && plannedSeconds > 0 ? { plannedSeconds } : {}),
         heading: scene.heading,
         description: scene.description,
         characters: [
@@ -153,16 +159,28 @@ export const directorShotsGenerationSchema = directorSchemaForRange(defaultShotR
 export function materializeDirectorShots(
   shots: z.infer<typeof directorShotsGenerationSchema>["shots"],
 ): DirectorShot[] {
-  return shots.map(shot => ({
-    ...shot,
-    start_state: shot.productionDesign.startState.body,
-    motion_beats: shot.productionDesign.motionBeats.map(beat => ({
-      start_second: beat.startSecond,
-      end_second: beat.endSecond,
-      action: beat.action,
-      camera: beat.camera,
-    })),
-  }));
+  return shots.map(shot => {
+    const design = shot.productionDesign;
+    const motionBeats = design.motionBeats.map(beat => {
+      const cue = separateDirection(beat.action, beat.camera);
+      return cue.action ? { ...beat, ...cue } : beat;
+    });
+    const body = separateDirection(design.startState.body).action || design.startState.body;
+    return {
+      ...shot,
+      action_description: dedupeFraming(shot.action_description),
+      image_prompt: dedupeFraming(shot.image_prompt),
+      video_prompt: dedupeFraming(shot.video_prompt),
+      start_state: body,
+      productionDesign: { ...design, startState: { ...design.startState, body }, motionBeats },
+      motion_beats: motionBeats.map(beat => ({
+        start_second: beat.startSecond,
+        end_second: beat.endSecond,
+        action: beat.action,
+        camera: beat.camera,
+      })),
+    };
+  });
 }
 
 export function directorSpeechTiming(scene: DirectorScene, range = defaultShotRange) {
@@ -206,10 +224,14 @@ export function validateDirectorShots(
     if (shot.productionDesign) {
       errors.push(...validatePanelProductionDesign(shot.productionDesign, shot.duration_seconds, shot.characters, { allowPartialActing: true })
         .map(message => `${label}: ${message}`));
+      // Persisted JSON objects may return in a different key order.
+      const designed = shot.productionDesign.motionBeats;
       if (shot.productionDesign.startState.body !== shot.start_state ||
-          JSON.stringify(shot.productionDesign.motionBeats) !== JSON.stringify(shot.motion_beats.map(beat => ({
-            startSecond: beat.start_second, endSecond: beat.end_second, action: beat.action, camera: beat.camera,
-          })))) errors.push(`${label}: productionDesign must agree with start_state and motion_beats`);
+          designed.length !== shot.motion_beats.length || designed.some((beat, i) => {
+            const saved = shot.motion_beats[i];
+            return beat.startSecond !== saved.start_second || beat.endSecond !== saved.end_second ||
+              beat.action !== saved.action || beat.camera !== saved.camera;
+          })) errors.push(`${label}: productionDesign must agree with start_state and motion_beats`);
     }
     const sources = shot.source_unit_ids.map((id) =>
       scene.units.find((unit) => unit.id === id),
@@ -248,7 +270,9 @@ export function validateDirectorShots(
           locale === "zh" ? "如需保持外观，请补选道具参考图" : "Select a prop reference to keep its appearance consistent.");
     }
     let beatEnd = 0;
-    for (const beat of shot.motion_beats) {
+    for (const [i, beat] of shot.motion_beats.entries()) {
+      if (!separateDirection(beat.action).action)
+        errors.push(`${label}.productionDesign.motionBeats.${i}: camera or lighting alone cannot occupy ${beat.start_second}–${beat.end_second}s. Attach it to a visible action, reaction or environmental change and retime the beats.`);
       if (
         beat.start_second < beatEnd ||
         beat.end_second <= beat.start_second ||
@@ -257,6 +281,8 @@ export function validateDirectorShots(
         errors.push(`${label}: invalid motion beat interval`);
       beatEnd = beat.end_second;
     }
+    if (!separateDirection(shot.start_state).action || !separateDirection(shot.end_state).action)
+      errors.push(`${label}: start and end states need visible poses or environmental details, not just framing.`);
     const fragments = spokenFragments(shot);
     let spokenSeconds = 0;
     for (const fragment of fragments) {
@@ -400,7 +426,7 @@ export function directorScenePanels(
           : null,
         characters: shot.characters.map((name) =>
           shot.productionDesign?.acting?.find(actor => actor.name === name) ??
-          { name, emotion: "", expression: "", action: shot.action_description }),
+          { name, emotion: "", expression: "", action: "" }),
       },
       photographyRules: JSON.stringify({
         camera: shot.camera_move,

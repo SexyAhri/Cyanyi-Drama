@@ -43,6 +43,7 @@ import {
   buildSceneStoryboardPanels,
   extractProductionDirectives,
 } from "./script-to-storyboard-runtime";
+import { buildDirectorScenes } from "./storyboard-scene-contract";
 
 const productionScript = `标题：寒门少年
 成片规格：约120秒｜中国水墨动画风格，16:9画幅
@@ -148,6 +149,31 @@ describe("scene storyboard runtime", () => {
     });
   });
 
+  it("passes the approved scene time through to the director, independent of line count", () => {
+    expect(buildDirectorScenes([clip], [])[0].plannedSeconds).toBe(15);
+    const twoScenes = JSON.stringify({ ...screenplay, scenes: [...screenplay.scenes, ...screenplay.scenes] });
+    expect(buildDirectorScenes([{ ...clip, screenplay: twoScenes }], []).map(s => s.plannedSeconds))
+      .toEqual([undefined, undefined]);
+  });
+
+  it("keeps standalone camera directions off the clock on a local replan", () => {
+    const local = { ...clip, screenplay: JSON.stringify({ ...screenplay,
+      scenes: [{ ...screenplay.scenes[0], content: [
+        { type: "action", text: "近景，低机位。" },
+        { type: "action", text: "韩宇抬头，侧逆光。" },
+        { type: "dialogue", character: "韩宇", parenthetical: null, lines: "起！" },
+      ] }],
+    }) };
+    const [panel] = buildSceneStoryboardPanels([local], {
+      artStyle: "水墨", productionSpec: "", visualRules: "", propNames: [], locale: "zh",
+    });
+    expect(panel.motionBeats).toHaveLength(1);
+    expect(panel.motionBeats[0].action).toBe("韩宇抬头。");
+    expect(panel.motionBeats[0].camera).toContain("低机位");
+    expect(panel.motionBeats[0].camera).toContain("侧逆光");
+    expect(panel.lipSyncText).toBe("起！");
+  });
+
   it("groups connected action beats while keeping audio separate from editable prompts", () => {
     const panels = buildSceneStoryboardPanels([clip], {
       artStyle: "中国水墨动画风格",
@@ -230,7 +256,7 @@ describe("scene storyboard runtime", () => {
     expect(panels).toHaveLength(1);
     expect(panels[0]).toMatchObject({
       description: "韩宇抬头。",
-      videoPrompt: expect.not.stringMatching(/\d+–\d+秒/u),
+      videoPrompt: expect.stringMatching(/0–5秒　.*韩宇抬头。/u),
       durationSeconds: 5,
       linkedToNextPanel: false,
     });
@@ -399,5 +425,9 @@ describe("scene storyboard runtime", () => {
     expect(result.panelCount).toBe(2);
     expect(result.sourceHash).not.toBe(previous.sourceHash);
     expect(saveStoryboard.mock.calls[1][3].preserveImagePrompts).toBe(false);
+    const [first, second] = saveStoryboard.mock.calls[1][3].panels;
+    expect([first.srtStart, first.srtEnd, second.srtStart, second.srtEnd]).toEqual([
+      0, first.durationSeconds, first.durationSeconds, first.durationSeconds + second.durationSeconds,
+    ]);
   });
 });

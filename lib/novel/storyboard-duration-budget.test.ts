@@ -10,6 +10,12 @@ const scene = (id: string, text = ""): DirectorScene => ({
 });
 
 describe("storyboard episode duration budget", () => {
+  it("preserves approved timing for a predominantly silent scene when the lines fit", () => {
+    const action = { ...scene("a"), plannedSeconds: 65 };
+    const talk = { ...scene("b", "雨停了。"), plannedSeconds: 25 };
+    const budget = allocateStoryboardDuration([action, talk], 90)!;
+    expect(budget.scenes.map(item => item.maximumSeconds)).toEqual([65, 25]);
+  });
   it("allocates exactly the target including rounding and silent scenes", () => {
     const budget = allocateStoryboardDuration([scene("a", "你好"), scene("b"), scene("c", "再见")], 120)!;
     expect(budget.scenes.reduce((sum, item) => sum + item.maximumSeconds, 0)).toBe(120);

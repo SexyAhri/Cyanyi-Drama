@@ -2,9 +2,10 @@ import { reconcileEpisodeVoiceLines } from "@/lib/voice/reconcile";
 import { createHash } from "node:crypto";
 
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
-import { initialVideoPrompt } from "@/lib/production/initial-video-prompt";
+import { initialVideoPrompt, videoPromptHeading } from "@/lib/production/initial-video-prompt";
 import { projectShotRange } from "@/lib/production/project-shot-range";
-import { groupShotUnits, speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
+import { separateDirection } from "@/lib/production/story-direction";
+import { groupShotUnits, speechSeconds, splitTurn, timeMotionBeats, type ShotRange } from "@/lib/production/story-shot-plan";
 import {
   listProductionClips,
   listProductionProps,
@@ -59,6 +60,7 @@ export type ScriptToStoryboardRuntimeHooks = {
 
 type SceneStoryboardContext = {
   artStyle: string;
+  artStyleLabel?: string;
   shotRange?: ShotRange;
   productionSpec: string;
   visualRules: string;
@@ -66,7 +68,7 @@ type SceneStoryboardContext = {
   locale: "en" | "zh";
 };
 
-const STORYBOARD_PLANNER_VERSION = "scene-director-v8";
+const STORYBOARD_PLANNER_VERSION = "scene-director-v10";
 const TARGET_BEAT_SECONDS = 5;
 
 export async function buildEpisodeStoryboard(
@@ -99,6 +101,7 @@ export async function buildEpisodeStoryboard(
   const directives = extractProductionDirectives(episode.novelText ?? "");
   const context: SceneStoryboardContext = {
     shotRange: await projectShotRange(prisma, userId, episode.project.config?.videoModel),
+    artStyleLabel: videoPromptHeading(episode.project.config?.artStyle, undefined, locale),
     artStyle: getProjectArtStylePrompt(
       episode.project.config?.artStyle,
       locale,
@@ -152,6 +155,7 @@ export async function buildEpisodeStoryboard(
           model: input.model,
           scenes,
           style: context.artStyle,
+          styleLabel: context.artStyleLabel,
           shotRange: context.shotRange,
           productionSpec: context.productionSpec,
           targetDurationSeconds: episode.project.config?.episodeTargetDurationSeconds,
@@ -254,6 +258,7 @@ export async function buildEpisodeStoryboard(
     throw new Error("生成期间剧本、画风或视频设置已修改，已完成草稿保留，请重新生成分镜");
   if (currentStoryboard?.version !== existingStoryboard?.version)
     throw new Error("生成期间分镜已修改，已完成草稿保留，请重新加载后处理");
+  let elapsed = 0;
   const storyboard = await saveStoryboard(
     userId,
     input.projectId,
@@ -266,7 +271,11 @@ export async function buildEpisodeStoryboard(
       sourceHash,
       preserveImagePrompts:
         !director && existingStoryboard?.sourceHash === sourceHash,
-      panels,
+      panels: panels.map(panel => {
+        const srtStart = elapsed;
+        elapsed += panel.durationSeconds;
+        return { ...panel, srtStart, srtEnd: elapsed };
+      }),
     },
   );
   if (!storyboard) throw new Error("STORYBOARD_PERSIST_FAILED");
@@ -527,12 +536,7 @@ export function buildSceneStoryboardPanels(
         const speakingCharacter = speakers.length === 1 ? speakers[0] : null;
         const voiceoverText = dialogueLedger.filter(turn => turn.delivery !== "dialogue")
           .map(turn => turn.content).join("\n");
-        const motionBeats = units.map(({ action, camera }, index) => ({
-          action,
-          camera,
-          startSecond: Math.round(index * durationSeconds / units.length),
-          endSecond: Math.round((index + 1) * durationSeconds / units.length),
-        }));
+        const motionBeats = timeMotionBeats(units, durationSeconds);
         const beatAction = units.map(unit => unit.action).join(context.locale === "en" ? " " : "");
         const beatCamera = unique(units.map(unit => unit.camera)).join(context.locale === "en" ? ". " : "。");
         const endState = buildEndState(units.at(-1)!.action, context.locale);
@@ -550,7 +554,7 @@ export function buildSceneStoryboardPanels(
         const videoPrompt = initialVideoPrompt({
           locale: context.locale,
           durationSeconds,
-          heading: [context.artStyle, scene.heading.location, scene.heading.time],
+          heading: [context.artStyleLabel ?? context.artStyle, scene.heading.location, scene.heading.time],
           beats: motionBeats,
           effects: assignedVfx.map(cue => cue.description),
         });
@@ -640,15 +644,21 @@ function buildLocalShotGroups(input: {
   range: ShotRange;
 }) {
   const { scene, sceneId, seconds, camera, characters, props, locale, range } = input;
-  const actions = scene.content.filter(item => item.type === "action");
-  const units: Array<{ action: string; turn?: LocalTurn }> = [];
+  const directions = scene.content.map(item => item.type === "action" ? separateDirection(item.text) : null);
+  const actionCount = directions.filter(cue => cue?.action).length;
+  const units: Array<{ action: string; turn?: LocalTurn; lens?: string }> = [];
+  let pending = "";
   const en = locale === "en";
   for (const [contentIndex, item] of scene.content.entries()) {
     if (item.type === "action") {
+      const cue = directions[contentIndex]!;
+      pending = separateDirection("", [pending, cue.camera].filter(Boolean).join(", ")).camera;
+      if (!cue.action) continue;
       const beats = buildSemanticBeats(
-        item.text, seconds / actions.length, locale, characters, props, range.maxDurationSeconds,
+        cue.action, seconds / actionCount, locale, characters, props, range.maxDurationSeconds,
       );
-      units.push(...beats.map(action => ({ action })));
+      units.push(...beats.map(action => ({ action, lens: pending })));
+      pending = "";
       continue;
     }
     const turn: LocalTurn = {
@@ -661,24 +671,29 @@ function buildLocalShotGroups(input: {
     const fragments = splitTurn(turn, Math.max(1, range.maxDurationSeconds - 2));
     for (const fragment of fragments) {
       const last = units.at(-1);
-      if (last && !last.turn) {
+      if (last && !last.turn && !pending) {
         last.turn = fragment;
         continue;
       }
       const action = fragment.delivery === "dialogue"
         ? (en ? `${turn.speaker} speaks.` : `${turn.speaker}开口。`)
         : (en ? `Hold on ${scene.heading.location}.` : `画面停留在${scene.heading.location}。`);
-      units.push({ action, turn: fragment });
+      units.push({ action, turn: fragment, lens: pending });
+      pending = "";
     }
   }
-  if (!units.length) units.push({ action: en ? "Hold the frame." : "画面停留。" });
+  if (!units.length) throw new Error(en ? "Add visible action to the scene." : "请在本场补充可见动作或环境变化。");
+  if (pending) {
+    const last = units.at(-1)!;
+    last.lens = separateDirection("", [last.lens, pending].filter(Boolean).join(", ")).camera;
+  }
 
   // Each source line stays with its pictured action through grouping and voice reconciliation.
   const spoken = units.reduce((total, unit) => total + speechSeconds(unit.turn?.content ?? ""), 0);
   const desired = Math.max(Math.min(Math.round(seconds), units.length * TARGET_BEAT_SECONDS),
     spoken ? Math.ceil(spoken) + 2 : 1);
-  const timed = units.map(({ action, turn }, index) => {
-    const planned = cameraForBeat(camera, index, units.length, locale);
+  const timed = units.map(({ action, turn, lens }, index) => {
+    const planned = lens || cameraForBeat(camera, index, units.length, locale);
     return {
       action,
       turn,

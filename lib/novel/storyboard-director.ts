@@ -53,6 +53,7 @@ export async function directStoryboard(input: {
   model: string;
   scenes: DirectorScene[];
   style: string;
+  styleLabel?: string;
   locale: "zh" | "en";
   productionSpec: string;
   targetDurationSeconds?: number;
@@ -100,19 +101,22 @@ export async function directStoryboard(input: {
   const results = new Map<string, DirectorShot[]>();
   const hashes = new Map<string, string>();
   const sceneTraces = new Map<string, unknown[]>();
-  const preferredMinimum = Math.max(range.minDurationSeconds, 8);
-  const target = preferredMinimum < range.maxDurationSeconds
-    ? `${preferredMinimum}–${range.maxDurationSeconds}s`
-    : `${range.maxDurationSeconds}s`;
+  const preferredMinimum = Math.min(range.maxDurationSeconds, Math.max(range.minDurationSeconds, 8));
+  const preferredMaximum = Math.max(range.minDurationSeconds, Math.min(range.maxDurationSeconds, 12));
+  const target = preferredMinimum < preferredMaximum
+    ? `${preferredMinimum}–${preferredMaximum}s`
+    : `${preferredMaximum}s`;
   const durationRule = range.durationOptions?.length
-    ? `Use only these exact values for duration_seconds: ${range.durationOptions.join(", ")}. Choose the shortest option that fits the action and speech.`
-    : `Use whole seconds in [${range.minDurationSeconds}, ${range.maxDurationSeconds}]. Aim for ${target} when action supports it. A shorter complete action within the range is fine.`;
-  const contract = `Each shots item is ONE video request. ${durationRule} Group 2–4 connected camera beats of roughly 2–6s where possible. Cut at an action boundary or change of scene. The model limits take priority over pacing targets.
+    ? `Use only these exact values for duration_seconds: ${range.durationOptions.join(", ")}. Prefer a supported length near ${target} for connected beats, or a shorter option for a standalone insert.`
+    : `Use whole seconds in [${range.minDurationSeconds}, ${range.maxDurationSeconds}]. Aim for ${target} for ordinary dialogue. Allow longer continuous action or long speech and shorter complete gestures within the model limits.`;
+  const contract = `Each shots item is ONE video request. ${durationRule} Group 2–4 connected camera beats of roughly 2–6s where possible. Start a new segment only for a truly separate objective, revelation or reversal. Keep close-ups, replies and framing changes in the same video if they serve one action. Keep the cause, action and reaction together when possible. The model limits take priority over pacing targets.
+In one short sentence, each motionBeats.action must show a named subject and a visible action, reaction or environmental detail. Put angles, framing and light in camera or photography. Never use them as timed action. Respect hand, gaze and prop continuity. Budget the actual performance, without padding to reach a time limit.
+When duration_budget is present, aim for its maximumSeconds across this scene. Preserve planned silent actions and reactions. Check the sum of duration_seconds before returning. Give all speech enough time and choose the closest supported total without adding filler.
 scene.units is authoritative. Cover every unit in source_unit_ids in order. speech is an ordered array of {source_id,text} fragments, [] for silence. Multiple speakers, repeated lines, off-screen narration and inner monologue may coexist. Do not invent IDs, move a line to another speaker or paraphrase. Joined fragments per source must equal the original including punctuation and whitespace.
 Plan about 4.5 Chinese characters per second plus 2s per segment for acting when possible. Use speech_timing to split at replies and natural pauses. Visible speakers belong in characters. Off-screen voices have no lip movement.
 Use exact asset names. image_prompt describes one opening image. Write video_prompt as a continuous performance with clear subjects, camera movement, reactions and the final visible pose. Each motionBeats item must also work as one line of the final video prompt. In action, name who moves or reacts, what they touch, and the visible change. Identify hand and prop ownership. Separate events on a screen from those in the room. In camera, give concise framing and motion, keeping one take when appropriate. Never guess missing identities or introduce story facts. Keep dialogue only in speech, timing only in motionBeats. Omit reference slots, timecodes, instructions, and sound settings from both prompts.
 ${soundPolicyInstructions(currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY, input.locale)}
-Describe the opening pose in startState.body. Cover the segment from 0 to duration_seconds with connected, non-overlapping motionBeats. Give camera and acting details that affect the performance. Omit irrelevant fields, especially unsupported world rules, powers and effects. Time any effects to visible action and cite the source.
+Describe the opening pose in startState.body. Cover the segment from 0 to duration_seconds with connected, non-overlapping motionBeats. In shared shots, give each visible performer their own actions, emotions and expressions in productionDesign.acting when supported by the beats. Omit unsupported entries and never copy the whole shot description to every actor. Give relevant camera details. Omit unsupported world rules, powers and effects. Time any effects to visible action and cite the source.
 Write startState and motionBeats only in productionDesign. Return JSON matching ${JSON.stringify(z.toJSONSchema(schema))}`;
   const templates = [
     "storyboard-generation",
@@ -162,7 +166,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
         templates,
         configuration: currentProductionConfiguration()?.snapshot,
         contract,
-        version: 8,
+        version: 9,
       }),
     );
     return snapshot;
@@ -170,7 +174,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
   const progress = async (phase: string) => {
     await input.assertActive();
     await input.persistArtifact("storyboard.director.progress", "total", {
-      version: 8,
+      version: 9,
       phase,
       totalScenes: input.scenes.length,
       completedScenes: results.size,
@@ -190,7 +194,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
       sceneId: scene.id,
       sceneNumber: scene.sceneNumber,
       shots,
-      panels: directorScenePanels(scene, shots, input.locale, input.style),
+      panels: directorScenePanels(scene, shots, input.locale, input.styleLabel ?? input.style),
       traces: sceneTraces.get(scene.id) ?? [],
       review,
       reviewState: !review
@@ -292,8 +296,8 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
             model: input.model,
             inputHash: hashes.get(scene.id),
             input: snapshots[index],
-            cacheVersion: "storyboard-director-v8",
-            promptVersion: "storyboard-director-v8",
+            cacheVersion: "storyboard-director-v9",
+            promptVersion: "storyboard-director-v9",
             promptVersionHash: hash({ templates, contract }),
           },
           artifactRefs: [`storyboard.director.plan:${scene.id}`, `storyboard.director.scene:${scene.id}`],
@@ -419,7 +423,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
   const clipCounts = new Map<string, number>();
   const panels = input.scenes
     .flatMap((scene) =>
-      directorScenePanels(scene, results.get(scene.id)!, input.locale, input.style),
+      directorScenePanels(scene, results.get(scene.id)!, input.locale, input.styleLabel ?? input.style),
     )
     .map((panel, panelIndex) => {
       const clipPanelIndex = clipCounts.get(panel.clipId) ?? 0;
@@ -466,7 +470,7 @@ function directorPrompt(
     agentId: `production_${task}`,
     maxSemanticCorrections: 0,
     locale,
-    version: 8,
+    version: 9,
     templateHash: hash(source),
     systemHash: hash(systemText),
     versionHash: hash({ source, contract, locale, systemText }),

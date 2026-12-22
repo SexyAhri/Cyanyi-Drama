@@ -55,6 +55,31 @@ function shot(duration = 12) {
 beforeEach(() => vi.clearAllMocks());
 
 describe("director production contract regressions", () => {
+  it("checks stored beats by value even when the database reorders JSON keys", () => {
+    const [saved] = materializeDirectorShots([shot()]);
+    const design = saved.productionDesign!;
+    const { action, camera, endSecond, startSecond } = design.motionBeats[0];
+    design.motionBeats = [{ action, camera, endSecond, startSecond }];
+    expect(validateDirectorShots(scene, [saved])).toEqual([]);
+    design.motionBeats[0].action = "甲放下工具";
+    expect(validateDirectorShots(scene, [saved]).join(" ")).toContain("must agree");
+  });
+
+  it("moves lens notes onto a performance and rejects an independently timed camera-only beat", () => {
+    const draft = shot();
+    draft.video_prompt = "中近景，中近景，甲抬眼。";
+    draft.productionDesign.motionBeats = [
+      { startSecond: 0, endSecond: 4, action: "中近景，甲抬眼，侧逆光", camera: "中近景" },
+      { startSecond: 4, endSecond: 12, action: "近景，低机位从门口拍", camera: "近景" },
+    ];
+    const shots = materializeDirectorShots([draft]);
+    expect(shots[0].motion_beats[0]).toMatchObject({ action: "甲抬眼", camera: "中近景，侧逆光" });
+    expect(shots[0].video_prompt).toBe("中近景，甲抬眼。");
+    expect(validateDirectorShots(scene, shots)).toEqual([expect.stringContaining("camera or lighting alone")]);
+    draft.productionDesign.motionBeats[1].action = "门口的灯闪了两下";
+    expect(validateDirectorShots(scene, materializeDirectorShots([draft]))).toEqual([]);
+  });
+
   it("keeps fixed durations discrete in generated and restored shots and the review prompt", async () => {
     const shotRange = { minDurationSeconds: 6, maxDurationSeconds: 10, durationOptions: [6, 10] };
     const schema = directorSchemaForRange(shotRange);
@@ -132,10 +157,34 @@ describe("director production contract regressions", () => {
     const [panel] = directorScenePanels(scene, shots, "zh");
     expect(panel.worldContext).not.toHaveProperty("realm");
     expect(panel.actingNotes.characters[0].name).toBe("甲");
+    expect(panel.actingNotes.characters[0].action).toBe("");
+    expect(panel.description).toBe(input.action_description);
     expect(JSON.parse(panel.photographyRules)).toMatchObject({ lighting: "日光", camera: "固定机位" });
     shots[0].duration_seconds = 13;
     expect(validateDirectorShots(scene, shots)).toContain("shots.0: motionBeats must end at the declared duration");
   });
+  it("does not assign a shared shot description to actors without individual direction", () => {
+    const input = shot();
+    const cast = ["甲", "乙"];
+    const both = { ...scene, characters: cast };
+    const description = "甲开口说话，乙收起手里的伞。";
+    const shots = materializeDirectorShots([{
+      ...input, characters: cast, action_description: description,
+      productionDesign: {
+        ...input.productionDesign,
+        motionBeats: [{ startSecond: 0, endSecond: 12, action: description, camera: "双人中景" }],
+      },
+    }]);
+    expect(validateDirectorShots(both, shots)).toEqual([]);
+    const [panel] = directorScenePanels(both, shots, "zh");
+    expect(panel.description).toBe(description);
+    expect(panel.motionBeats[0].action).toBe(description);
+    expect(panel.actingNotes.characters).toEqual([
+      input.productionDesign.acting[0],
+      { name: "乙", emotion: "", action: "", expression: "" },
+    ]);
+  });
+
   it("keeps a two-person exchange and a repeated reply together with exact turn order", () => {
     const turns = [["甲", "走吗？"], ["乙", "再等一下。"], ["甲", "走吗？"]];
     const exchange = { ...scene, characters: ["甲", "乙"], units: turns.map(([speaker, text], i) =>
@@ -257,6 +306,8 @@ describe("director production contract regressions", () => {
     expect(request).toHaveBeenCalledTimes(2);
     const generation = request.mock.calls[0][0];
     expect(generation.prompt.text).toContain('"speech_timing"');
+    expect(generation.prompt.text).toContain("8–12s");
+    expect(generation.prompt.text).toContain("revelation or reversal");
     expect(generation.prompt.text).toContain('"minimum_seconds":9');
     expect(request.mock.calls[1][0].prompt.text).toContain("needs at least 9s, declared 5s");
     expect(result.panels[0]).toMatchObject({

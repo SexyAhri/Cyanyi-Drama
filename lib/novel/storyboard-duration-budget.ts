@@ -10,7 +10,11 @@ export function allocateStoryboardDuration(scenes: DirectorScene[], target?: num
   const budget = Math.floor(target);
   // The episode target is editable. Reserve enough time for every line even when it is exceeded.
   const remaining = Math.max(0, budget - minimum);
-  const weights = scenes.map(scene => Math.max(1, scene.units.length));
+  // A silent action sequence and a brief reply can each be a single source
+  // unit. Respect the approved scene timing when it maps to the entire script.
+  const planned = scenes.map((scene, i) => Math.max(0, (scene.plannedSeconds ?? 0) - minimums[i]));
+  const weights = scenes.every(scene => scene.plannedSeconds) && planned.some(value => value > 0)
+    ? planned : scenes.map(scene => Math.max(1, scene.units.length));
   const weight = weights.reduce((sum, value) => sum + value, 0);
   const extras = weights.map(value => remaining * value / weight);
   const allocated = minimums.map((value, index) => value + Math.floor(extras[index]));
