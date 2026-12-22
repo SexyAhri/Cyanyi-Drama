@@ -16,6 +16,7 @@ import { decryptSecret } from "@/lib/server/crypto";
 import { prisma } from "@/lib/server/prisma";
 import { assertStoredKeyDestination, ProviderEndpointError, requireProviderBaseUrl } from "@/lib/server/provider-policy";
 import { fetchWithProviderRetry } from "@/lib/providers/http";
+import { isOfficialVideoProtocol, officialEndpointValid, officialKeyValid, officialVideoService } from "@/lib/providers/media/official/catalog";
 import type { ChannelProtocol } from "@/lib/agent/provider-types";
 
 type ModelsRequestBody = {
@@ -91,6 +92,18 @@ export async function POST(request: Request) {
       { message: "Base URL and API Key are required." },
       { status: 400 },
     );
+  }
+
+  if (storedChannel && storedChannel.protocol !== protocol) {
+    return Response.json({ message: "切换渠道协议后请重新填写凭据" }, { status: 400 });
+  }
+  const service = officialVideoService(protocol);
+  if (service) {
+    if (!officialEndpointValid(protocol, baseUrl) || !officialKeyValid(protocol, apiKey))
+      return Response.json({ message: "请检查视频渠道地址和凭据格式" }, { status: 400 });
+    return Response.json({ source: "preset", models: service.models.map(({ id, name }) => ({
+      id, name, modelId: id, type: "video", protocol, capabilities: inferModelCapabilities(id, protocol),
+    })) });
   }
 
   if (protocol === "autodl-comfyui") {
@@ -281,6 +294,7 @@ function firstStoredApiKey(value?: string) {
 }
 
 function normalizeProtocol(value?: string): ChannelProtocol | undefined {
+  if (isOfficialVideoProtocol(value)) return value;
   if (
     value === "openai-compatible" ||
     value === "openai-responses" ||

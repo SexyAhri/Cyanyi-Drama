@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
 import { channelBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
+import { isOfficialVideoProtocol, officialEndpointValid, officialVideoCapabilities, officialVideoService, officialVideoServices } from "@/lib/providers/media/official/catalog";
 import { submitCredentials } from "@/lib/auth/credential-request";
 import { TableRow, TableCell } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -139,9 +140,12 @@ export const ChannelSettingsPanel = forwardRef<
   const [catalogError, setCatalogError] = useState("");
   const saved = draft && editorMode === "edit" ? channels.find(item => item.id === draft.id) : undefined;
   const endpoint = draft && channelBaseUrl(draft.baseUrl);
+  const official = officialVideoService(draft?.protocol);
   const invalidEndpoint = !!draft && !endpoint;
-  const needsNewKey = !!(draft && saved && !invalidEndpoint && providerDestinationChanged(saved.baseUrl, draft.baseUrl));
+  const needsNewKey = !!(draft && saved && !invalidEndpoint && (saved.protocol !== draft.protocol || providerDestinationChanged(saved.baseUrl, draft.baseUrl)));
   const endpointError = invalidEndpoint ? copy.settingsChannelUnsafeUrl
+    : official && endpoint && !officialEndpointValid(official.protocol, endpoint)
+      ? official.protocol === "vertex-veo" ? "请在地址中填入真实的 Google Cloud 项目 ID" : "请使用该服务的官方地址"
     : needsNewKey && !draft?.apiKey.trim() ? copy.settingsChannelRekey : "";
   useEffect(() => {
     if (!editorOpen) return;
@@ -298,6 +302,24 @@ export const ChannelSettingsPanel = forwardRef<
       modelCapabilities: cloneCapabilities(channel.modelCapabilities),
     });
     setEditorOpen(true);
+  }
+
+  function selectProtocol(protocol: ChannelProtocol) {
+    setDraft(current => {
+      if (!current || current.protocol === protocol) return current;
+      const service = officialVideoService(protocol);
+      const restoring = saved?.protocol === protocol;
+      const previousName = officialVideoService(current.protocol)?.name ?? copy.settingsNewChannel;
+      return {
+        ...current, protocol, apiKey: "", apiKeys: [],
+        name: current.name === previousName && !saved ? service?.name ?? copy.settingsNewChannel : current.name,
+        baseUrl: restoring ? saved.baseUrl : defaultBaseUrlForProtocol(protocol),
+        configuredApiKeyCount: restoring ? saved.configuredApiKeyCount : 0,
+        modelOptions: restoring ? saved.modelOptions : [],
+        modelIds: restoring ? saved.modelIds : [],
+        modelCapabilities: restoring ? saved.modelCapabilities : {},
+      };
+    });
   }
 
   function applyAgnesPreset() {
@@ -617,7 +639,7 @@ export const ChannelSettingsPanel = forwardRef<
                   ? copy.settingsEditChannel
                   : copy.settingsNewChannel}
               </DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="sr-only">
                 配置协议、接口地址、密钥和这个渠道可用的模型。
               </DialogDescription>
             </DialogHeader>
@@ -644,25 +666,11 @@ export const ChannelSettingsPanel = forwardRef<
                     <Label>{copy.settingsChannelProtocol}</Label>
                     <Select
                       onValueChange={(value) => {
-                        if (isChannelProtocol(value ?? "")) {
-                          setDraft((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  protocol: value as ChannelProtocol,
-                                  apiKey: "",
-                                  apiKeys: [],
-                                  baseUrl: defaultBaseUrlForProtocol(
-                                    value as ChannelProtocol,
-                                  ),
-                                }
-                              : current,
-                          );
-                        }
+                        if (value && isChannelProtocol(value)) selectProtocol(value);
                       }}
                       value={draft.protocol}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger aria-label={copy.settingsChannelProtocol} className="w-full">
                         <SelectValue>{getProtocolLabel(draft.protocol)}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
@@ -688,8 +696,14 @@ export const ChannelSettingsPanel = forwardRef<
                         <SelectItem value="elevenlabs">
                           ElevenLabs 官方
                         </SelectItem>
+                        {officialVideoServices.map(service => (
+                          <SelectItem key={service.protocol} value={service.protocol}>{getProtocolLabel(service.protocol)}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
+                    {saved && saved.protocol !== draft.protocol && saved.modelOptions.length > 0 && (
+                      <p className="text-xs text-amber-800 dark:text-amber-300">保存后将替换原渠道的模型绑定。要保留原渠道，请另建渠道。</p>
+                    )}
                     {draft.protocol === "openai-responses" && <p className="text-xs text-muted-foreground">使用 /responses 端点，支持文本与工具调用；媒体生成请使用对应媒体协议。</p>}
                   </div>
                 </div>
@@ -699,7 +713,9 @@ export const ChannelSettingsPanel = forwardRef<
                     <Label htmlFor="channel-endpoint">
                       {copy.settingsChannelEndpoint}
                     </Label>
-                    {editorMode === "create" ? (
+                    {official ? (
+                      <a className="text-xs underline underline-offset-4" href={official.docs} target="_blank" rel="noopener noreferrer">接口文档</a>
+                    ) : editorMode === "create" ? (
                       <Button
                         onClick={applyAgnesPreset}
                         size="sm"
@@ -724,7 +740,7 @@ export const ChannelSettingsPanel = forwardRef<
                       )
                     }
                     placeholder={
-                      draft.baseUrl === AGNES_AI_BASE_URL
+                      official ? official.baseUrl : draft.baseUrl === AGNES_AI_BASE_URL
                         ? AGNES_AI_BASE_URL
                         : draft.protocol === "autodl-comfyui"
                         ? AUTODL_COMFYUI_BASE_URL
@@ -736,6 +752,16 @@ export const ChannelSettingsPanel = forwardRef<
                     }
                     value={draft.baseUrl}
                   />
+                  {official?.origins?.length ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {[official.baseUrl, ...official.origins].map(url => (
+                        <Button size="sm" variant={endpoint === url ? "secondary" : "outline"} disabled={endpoint === url} key={url}
+                          onClick={() => setDraft({ ...draft, baseUrl: url, apiKey: "", apiKeys: [] })}>
+                          {new URL(url).hostname}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
                   {endpointError ? (
                     <p className="text-xs text-destructive" id="channel-endpoint-error" role="alert">
                       {endpointError}
@@ -750,7 +776,7 @@ export const ChannelSettingsPanel = forwardRef<
                 <div className="grid gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <Label className="whitespace-nowrap" htmlFor="channel-api-key">API Key</Label>
+                      <Label className="whitespace-nowrap" htmlFor="channel-api-key">{draft.protocol === "vertex-veo" ? "OAuth 访问令牌" : draft.protocol === "jimeng-video" ? "访问密钥对" : "API Key"}</Label>
                       {draft.configuredApiKeyCount > 0 && !needsNewKey && !invalidEndpoint ? (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {copy.settingsChannelKeyCount(draft.configuredApiKeyCount)}
@@ -788,6 +814,7 @@ export const ChannelSettingsPanel = forwardRef<
                       </Select>
                     </div>
                   </div>
+                  {official?.keyHint && <p className="text-xs text-muted-foreground">{official.keyHint}</p>}
                   {draft.apiKeyMode === "batch" ? (
                     <Textarea
                       aria-label={copy.settingsChannelApiKeys}
@@ -834,7 +861,7 @@ export const ChannelSettingsPanel = forwardRef<
                         {copy.settingsChannelModelCount(draft.modelIds.length)}
                       </p>
                     </div>
-                    <ModelPicker
+                    {official ? null : <ModelPicker
                       channelId={draft.id}
                       copy={copy}
                       models={dedupeModels([
@@ -875,10 +902,39 @@ export const ChannelSettingsPanel = forwardRef<
                             : current,
                         )
                       }
-                    />
+                    />}
                   </div>
+                  {official && (
+                    <div className="grid min-w-0 gap-1 rounded-lg border p-1 sm:grid-cols-2">
+                      {official.models.map(definition => {
+                        const existing = draft.modelOptions.find(item => item.modelId === definition.id);
+                        const model: ModelOption = existing ?? {
+                          id: composeChannelModelId(draft.id, definition.id), modelId: definition.id, name: definition.name,
+                          type: "video", protocol: draft.protocol, capabilities: officialVideoCapabilities(draft.protocol, definition.id),
+                        };
+                        const checked = draft.modelIds.includes(model.id);
+                        return <label key={definition.id} className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-md p-2 hover:bg-muted has-[:checked]:bg-muted/70">
+                          <Checkbox className="mt-0.5" checked={checked}
+                            onCheckedChange={next => {
+                              const modelIds = next ? [...draft.modelIds, model.id] : draft.modelIds.filter(id => id !== model.id);
+                              setDraft({ ...draft, modelIds,
+                                modelOptions: existing ? draft.modelOptions : [...draft.modelOptions, model],
+                                modelCapabilities: normalizeCapabilities(draft.modelCapabilities, modelIds),
+                              });
+                            }} />
+                          <span className="grid min-w-0 gap-0.5">
+                            <span className="truncate text-sm font-medium" title={definition.id}>{definition.name}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {definition.minImages === 2 ? "需首尾帧" : definition.minImages ? "需首帧" : definition.maxImages ? "文生 / 图生" : "文生"}
+                              {" · "}{definition.resolutions.join(" / ")}
+                            </span>
+                          </span>
+                        </label>;
+                      })}
+                    </div>
+                  )}
                   {draft.modelIds.length > 0 ? (
-                    <div className="grid gap-0.5 rounded-xl border p-2">
+                    <div className="grid min-w-0 gap-0.5 rounded-xl border p-2">
                       {catalogError ? <p role="alert" className="p-2 text-sm text-destructive">{catalogError}</p> : null}
                       {draft.modelIds.map((modelId) => (
                         <div key={modelId} className="grid gap-2 border-b pb-3 last:border-0">
@@ -917,13 +973,13 @@ export const ChannelSettingsPanel = forwardRef<
                           <Select disabled={saving || !!catalogError} value={modelMap.get(modelId)?.catalogModelId ?? "legacy"} onValueChange={value => {
                             if (!value) return;
                             setDraft(current => current ? { ...current, modelOptions: current.modelOptions.map(model => model.id === modelId ? { ...model, catalogModelId: value === "legacy" ? null : value, bindingVersion: model.bindingVersion ?? 0 } : model) } : current);
-                          }}><SelectTrigger id={`binding-${modelId}`} className="w-full"><SelectValue>{catalogModels.find(model => model.id === modelMap.get(modelId)?.catalogModelId)?.name ?? (modelMap.get(modelId)?.catalogModelId ? "已绑定统一模型" : "保留原供应商价格")}</SelectValue></SelectTrigger><SelectContent><SelectItem value="legacy">保留原供应商价格</SelectItem>{catalogModels.filter(model => model.enabled).map(model => <SelectItem key={model.id} value={model.id}>{model.name}</SelectItem>)}</SelectContent></Select>
+                          }}><SelectTrigger id={`binding-${modelId}`} className="w-full"><SelectValue>{catalogModels.find(model => model.id === modelMap.get(modelId)?.catalogModelId)?.name ?? (modelMap.get(modelId)?.catalogModelId ? "已绑定统一模型" : "保留原供应商价格")}</SelectValue></SelectTrigger><SelectContent><SelectItem value="legacy">保留原供应商价格</SelectItem>{catalogModels.filter(model => model.enabled && (!official || model.capabilities.includes("video"))).map(model => <SelectItem key={model.id} value={model.id}>{model.name}</SelectItem>)}</SelectContent></Select>
                           <p className="text-xs text-muted-foreground">绑定后使用该统一模型的价格；上游请求仍使用当前渠道模型名。</p>
                         </div>
                         </div>
                       ))}
                     </div>
-                  ) : (
+                  ) : official ? null : (
                     <div className="grid min-h-28 place-content-center rounded-xl border p-4 text-center">
                       <p className="text-sm text-muted-foreground">
                         {copy.settingsChannelNoModels}
@@ -1278,6 +1334,7 @@ function getPrimaryApiKey(channel: Pick<ChannelConfig, "apiKey" | "apiKeys">) {
 }
 
 function normalizeProtocol(protocol: unknown): ChannelProtocol {
+  if (isOfficialVideoProtocol(protocol)) return protocol;
   if (protocol === "openai-responses") return "openai-responses";
   if (protocol === "anthropic" || protocol === "Anthropic") {
     return "anthropic";
@@ -1305,6 +1362,7 @@ function normalizeProtocol(protocol: unknown): ChannelProtocol {
 }
 
 function isChannelProtocol(value: string): value is ChannelProtocol {
+  if (isOfficialVideoProtocol(value)) return true;
   return (
     value === "openai-compatible" ||
     value === "openai-responses" ||
@@ -1318,6 +1376,8 @@ function isChannelProtocol(value: string): value is ChannelProtocol {
 }
 
 function getProtocolLabel(protocol: ChannelProtocol) {
+  const service = officialVideoService(protocol);
+  if (service) return service.name + " · 视频";
   switch (normalizeProtocol(protocol)) {
     case "openai-responses": return "OpenAI Responses";
     case "anthropic":
@@ -1340,6 +1400,8 @@ function getProtocolLabel(protocol: ChannelProtocol) {
 function defaultBaseUrlForProtocol(
   protocol: ChannelProtocol,
 ) {
+  const service = officialVideoService(protocol);
+  if (service) return service.baseUrl;
   switch (protocol) {
     case "anthropic":
       return "https://api.anthropic.com/v1";

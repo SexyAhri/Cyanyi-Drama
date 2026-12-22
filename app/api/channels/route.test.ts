@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   txProviderModelDeleteMany: vi.fn(),
   txProviderModelUpsert: vi.fn(),
   txProviderModelFindMany: vi.fn(),
+  txProviderModelFindUnique: vi.fn(),
 }));
 
 vi.mock("@/lib/server/auth", () => {
@@ -40,7 +41,10 @@ import { AdminRequiredError } from "@/lib/server/auth";
 import { GET, PUT } from "./route";
 
 describe("channel administration", () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -50,6 +54,7 @@ describe("channel administration", () => {
     });
     mocks.requireAdmin.mockResolvedValue({ id: "admin-1", role: "ADMIN" });
     mocks.txProviderModelFindMany.mockResolvedValue([]);
+    mocks.txProviderModelFindUnique.mockResolvedValue(null);
     mocks.transaction.mockImplementation((callback) =>
       callback({
         channel: {
@@ -61,6 +66,7 @@ describe("channel administration", () => {
           deleteMany: mocks.txProviderModelDeleteMany,
           upsert: mocks.txProviderModelUpsert,
           findMany: mocks.txProviderModelFindMany,
+          findUnique: mocks.txProviderModelFindUnique,
         },
       }),
     );
@@ -175,6 +181,29 @@ describe("channel administration", () => {
     expect(mocks.txChannelUpdate).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["wan-video", "wan2.7-t2v", "wan2.7-i2v"],
+    ["openai-compatible", "existing-video", "other-video"],
+  ])("hides unselected %s entries from viewers while keeping them editable by administrators", async (protocol, enabled, disabled) => {
+    mocks.channelFindMany.mockResolvedValue([{
+      id: "channel-1", providerKey: protocol, protocol, name: "Channel", encryptedApiKeys: "ciphertext",
+      models: [enabled, disabled].map(modelId => ({
+        id: "entry-" + modelId, name: modelId, modelId, modelType: "video",
+        selected: modelId === enabled, capabilitiesJson: JSON.stringify({ modalities: ["video"] }),
+      })),
+    }]);
+    const admin = await (await GET()).json();
+    expect(admin.channels[0].models).toMatchObject([
+      { modelId: enabled, selected: true }, { modelId: disabled, selected: false },
+    ]);
+    for (const user of [{ id: "viewer", role: "USER" }, { id: "guest", role: "USER", anonymous: true }]) {
+      mocks.ensureAnonymousUser.mockResolvedValueOnce({ user, sessionId: null });
+      const viewer = await (await GET()).json();
+      expect(viewer.channels[0].models).toMatchObject([{ modelId: enabled, selected: true }]);
+      expect(JSON.stringify(viewer)).not.toContain(disabled);
+    }
+  });
+
   it("does not move stored credentials to a new base URL", async () => {
     mocks.txChannelFindFirst.mockResolvedValue({ id: "channel-1", baseUrl: "https://one.test/v1", encryptedApiKeys: "ciphertext" });
     const save = (apiKeys?: string[]) => PUT(new Request("http://localhost/api/channels", {
@@ -282,6 +311,84 @@ describe("channel administration", () => {
       protocol: "elevenlabs",
       providerKey: "elevenlabs",
       apiKeyCount: 1,
+    });
+  });
+
+  describe("official video channels", () => {
+    const baseUrl = "https://dashscope.aliyuncs.com/api/v1";
+    const model = { id: "entry", modelId: "wan2.7-t2v", name: "Text to video" };
+    const upstream = vi.fn<typeof fetch>();
+
+    beforeEach(() => {
+      vi.stubEnv("PROVIDER_ALLOWED_ORIGINS", "");
+      vi.stubGlobal("fetch", upstream);
+      mocks.txChannelFindFirst.mockResolvedValue(null);
+    });
+
+    function save(overrides: Record<string, unknown>) {
+      return PUT(new Request("http://localhost/api/channels", {
+        method: "PUT", body: JSON.stringify({
+          id: "channel-video", name: "Video", protocol: "wan-video", baseUrl,
+          apiKeys: ["fixture-private"], models: [model], modelIds: [model.id], ...overrides,
+        }),
+      }));
+    }
+
+    it.each([
+      ["lookalike host", { baseUrl: "https://dashscope.aliyuncs.com.invalid/api/v1" }],
+      ["unapproved path", { baseUrl: baseUrl + "/custom" }],
+      ["another vendor", { baseUrl: "https://tokenhub.tencentmaas.com/v1" }],
+      ["wrong type of credential", { protocol: "jimeng-video", baseUrl: "https://visual.volcengineapi.com", models: [], modelIds: [] }],
+      ["malformed second credential", { apiKeys: ["fixture-private", "private second"] }],
+      ["another vendor's model", { models: [{ ...model, modelId: "hy-video-v1.5" }] }],
+      ["missing selected entry", { modelIds: ["entry", "unlisted"] }],
+    ] as const)("rejects %s before persisting anything", async (_, overrides) => {
+      const response = await save(overrides);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toMatch(/fixture-private|private second/);
+      expect(mocks.transaction).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    });
+
+    it("uses only official capabilities and stores only the submitted channel entries", async () => {
+      mocks.txChannelCreate.mockResolvedValue({ id: "channel-video", providerKey: "wan-video" });
+      const forged = {
+        ...model, type: "image", capabilities: {
+          modalities: ["image", "text"], supportsToolCalling: true, supportsReferenceImages: true, maxDurationSeconds: 999,
+          mediaTemplate: { create: { headers: { Authorization: "Bearer forged-private" } } },
+        },
+      };
+      const response = await save({ providerKey: "custom", models: [forged] });
+      expect(response.status).toBe(200);
+      expect(mocks.txChannelCreate.mock.calls[0][0].data).toMatchObject({
+        providerKey: "wan-video", protocol: "wan-video", encryptedApiKeys: 'encrypted:["fixture-private"]',
+      });
+      expect(mocks.txProviderModelUpsert).toHaveBeenCalledOnce();
+      const { create, update } = mocks.txProviderModelUpsert.mock.calls[0][0];
+      expect(create).toMatchObject({ modelId: "wan2.7-t2v", channelId: "channel-video", modelType: "video", selected: true });
+      expect(update.capabilitiesJson).toBe(create.capabilitiesJson);
+      expect(JSON.parse(create.capabilitiesJson)).toMatchObject({
+        modalities: ["video"], maxDurationSeconds: 15, supportsToolCalling: false, supportsReferenceImages: false,
+      });
+      expect(create.capabilitiesJson).not.toMatch(/mediaTemplate|forged-private/);
+      const payload = await response.json();
+      expect(payload.channel).toMatchObject({ apiKeys: [], apiKeyCount: 1 });
+      expect(JSON.stringify(payload)).not.toMatch(/fixture-private|encryptedApiKeys|forged-private/);
+      expect(upstream).not.toHaveBeenCalled();
+    });
+
+    it("requires fresh credentials and an explicit model list when switching protocols at the same address", async () => {
+      mocks.txChannelFindFirst.mockResolvedValue({
+        id: "channel-video", baseUrl, protocol: "openai-compatible", encryptedApiKeys: "ciphertext",
+      });
+      for (const overrides of [{ apiKeys: [] }, { models: undefined, modelIds: [] }]) {
+        const response = await save(overrides);
+        expect(response.status).toBe(400);
+        expect(await response.text()).not.toMatch(/secret-1|ciphertext|fixture-private/);
+      }
+      expect(mocks.txChannelUpdate).not.toHaveBeenCalled();
+      expect(mocks.txProviderModelUpsert).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
     });
   });
 

@@ -1,3 +1,4 @@
+import { isOfficialVideoProtocol, officialEndpointValid, officialKeyValid, officialVideoModel } from "@/lib/providers/media/official/catalog";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
@@ -67,7 +68,7 @@ export async function GET() {
         baseUrl: isAdmin ? endpointForEditor(channel.baseUrl) : "",
         apiKeys: [],
         ...(isAdmin ? { apiKeyCount: encryptedKeyCount(channel.encryptedApiKeys) } : {}),
-        models: channel.models.map((model) => ({
+        models: channel.models.filter((model) => isAdmin || model.selected).map((model) => ({
           ...normalizeStoredModel(model, channel.protocol, isAdmin),
           selected: model.selected,
           channelId: channel.id,
@@ -124,6 +125,11 @@ export async function PUT(request: Request) {
   const models = body.models ?? [];
   try {
     baseUrl = requireProviderBaseUrl(baseUrl);
+    if (isOfficialVideoProtocol(protocol)) {
+      if (!officialEndpointValid(protocol, baseUrl)) throw new ProviderEndpointError("请填写所选视频服务的官方地址");
+      if (!apiKeys.every(key => officialKeyValid(protocol, key))) throw new ProviderEndpointError("凭据格式不符合所选视频服务要求");
+      if ([...selectedIds].some(selected => !models.some(model => model.id === selected))) throw new CatalogError("勾选的模型不存在");
+    }
     if (apiKeys.some(key => baseUrl.includes(key) || baseUrl.includes(encodeURIComponent(key))))
       throw new ProviderEndpointError("渠道地址中不能包含密钥");
     for (const model of models)
@@ -153,7 +159,11 @@ export async function PUT(request: Request) {
       const existing = await tx.channel.findFirst({
         where: manageableChannelWhere(user.id, id),
       });
-      const effectiveProviderKey = body.providerKey?.trim() || existing?.providerKey || providerKey;
+      const protocolChanged = !!existing?.protocol && existing.protocol !== protocol;
+      if (protocolChanged && !apiKeys.length) throw new ProviderEndpointError("切换渠道协议后请重新填写凭据");
+      if (protocolChanged && !body.models) throw new CatalogError("切换渠道协议后请重新选择模型");
+      const effectiveProviderKey = isOfficialVideoProtocol(protocol) ? protocol
+        : body.providerKey?.trim() || (!protocolChanged && existing?.providerKey) || providerKey;
       if (!existing && apiKeys.length === 0) {
         throw new Error("CHANNEL_API_KEYS_REQUIRED");
       }
@@ -325,6 +335,10 @@ function normalizeModelMetadata(
 ) {
   const protocol = normalizeProtocol(protocolValue);
   const inferred = inferModelCapabilities(modelId, protocol);
+  if (isOfficialVideoProtocol(protocol)) {
+    if (!officialVideoModel(protocol, modelId)) throw new CatalogError("该视频协议不支持此模型");
+    return { type: "video" as const, capabilities: inferred };
+  }
   const declared = isModelCapabilities(declaredCapabilities)
     ? declaredCapabilities
     : undefined;
@@ -432,6 +446,7 @@ function isModelCapabilities(value: unknown): value is ModelCapabilities {
 }
 
 function normalizeProtocol(value: string): ChannelProtocol {
+  if (isOfficialVideoProtocol(value)) return value;
   if (
     value === "openai-responses" ||
     value === "anthropic" ||
@@ -447,6 +462,7 @@ function normalizeProtocol(value: string): ChannelProtocol {
 }
 
 function providerKeyForProtocol(protocol?: string) {
+  if (isOfficialVideoProtocol(protocol)) return protocol;
   if (protocol === "volcengine-ark") return "volcengine-ark";
   if (protocol === "autodl-comfyui") return "autodl";
   if (protocol === "bailian-dashscope") return "alibaba-bailian";
@@ -455,6 +471,7 @@ function providerKeyForProtocol(protocol?: string) {
 }
 
 function isChannelProtocol(value?: string): value is ChannelProtocol {
+  if (isOfficialVideoProtocol(value)) return true;
   return (
     value === "openai-compatible" ||
     value === "openai-responses" ||
