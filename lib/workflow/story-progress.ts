@@ -13,6 +13,11 @@ type Row = Record<string, unknown>;
 type SavedPhase = { refId: string | null; payload: unknown };
 const continuationTypes = ["original.episode", "original.episode.draft"];
 
+export function completedStoryPackageId(payload: unknown) {
+  const id = row(row(payload).deliverable).id;
+  return typeof id === "string" && id.trim() ? id : undefined;
+}
+
 export async function readStoryProgress(
   userId: string,
   projectId: string,
@@ -81,8 +86,8 @@ export async function readStoryProgress(
     ...run.artifacts.filter(item => item.artifactType === "story-package.phase"),
   ];
   const completed = run.artifacts.find(item => item.artifactType === "story-package.completed");
-  const id = row(row(completed?.payload).deliverable).id;
-  if (run.status === "succeeded" && typeof id === "string" && id.trim()) {
+  const id = completedStoryPackageId(completed?.payload);
+  if (run.status === "succeeded" && id) {
     const deliverable = await prisma.productionDeliverable.findFirst({
       where: { id, userId, projectId, deliverableType: "story_bible" },
       select: { payload: true },

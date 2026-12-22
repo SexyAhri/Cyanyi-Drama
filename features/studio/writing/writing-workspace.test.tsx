@@ -85,7 +85,7 @@ describe("writing workspace", () => {
       }],
     } as unknown as ProductionDeliverableCatalog;
     const html = renderToStaticMarkup(
-      <EpisodeSidebar createEpisode={vi.fn()} locale="zh-CN" onCreated={vi.fn()} onRefresh={vi.fn()}
+      <EpisodeSidebar createEpisode={vi.fn()} locale="zh-CN" onCreated={vi.fn()} onRefresh={vi.fn()} onReviewStory={vi.fn()}
         onSelect={vi.fn()} selectedEpisodeId={episode.id} snapshot={snapshot} models={[]} deliverables={deliverables} />,
     );
     expect(html).toContain(">首集策划稿<");

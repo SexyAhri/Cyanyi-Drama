@@ -24,6 +24,7 @@ export function StoryPackageReviewDialog({
   projectId,
   deliverableId,
   onAdopted,
+  alreadyAdopted = false,
   deliverableTitle,
   locale,
   initialTab = "overview",
@@ -36,6 +37,7 @@ export function StoryPackageReviewDialog({
   projectId?: string;
   deliverableId?: string;
   onAdopted?: () => Promise<unknown> | void;
+  alreadyAdopted?: boolean;
   deliverableTitle: string;
   locale: StudioLocale;
   initialTab?:
@@ -53,7 +55,8 @@ export function StoryPackageReviewDialog({
   version: number;
 }) {
   const [adopting, setAdopting] = useState(false);
-  const [adopted, setAdopted] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const adopted = alreadyAdopted || saved;
   const en = locale === "en";
   const t = (zh: string, english: string) => (en ? english : zh);
   const constraintIssues = validateStoryProductionConstraints(storyPackage, storyPackage.productionConstraints ?? {});
@@ -71,7 +74,7 @@ export function StoryPackageReviewDialog({
       );
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "采用失败");
-      setAdopted(true);
+      setSaved(true);
       if (result.production === "pending") {
         toast.warning(t(
           result.warning || "首集正文和资产已保存，分镜暂未同步。重新打开第一集即可再次同步。",
@@ -102,10 +105,10 @@ export function StoryPackageReviewDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(90dvh,900px)] max-h-[calc(100dvh-2rem)] min-h-0 flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-6xl">
         <DialogHeader className="shrink-0 border-b px-5 py-4">
-          <div className="flex min-w-0 items-start justify-between gap-3 pr-8">
-            <div className="min-w-0">
+          <div className="flex min-w-0 flex-col items-start justify-between gap-1.5 pr-8 sm:flex-row sm:gap-3">
+            <div className="min-w-0 max-w-full">
               <DialogTitle className="truncate">{deliverableTitle}</DialogTitle>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-xs text-muted-foreground max-sm:line-clamp-1">
                 {storyPackage.format.episodeCount} {t("集 ·", "episodes ·")}{" "}
                 {storyPackage.format.structure} ·{" "}
                 {storyPackage.format.aspectRatio}
@@ -113,7 +116,7 @@ export function StoryPackageReviewDialog({
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
               <Badge variant="secondary">
-                {status === "draft"
+                {adopted ? t("已采用", "Adopted") : status === "draft"
                   ? t("草稿 · 待审核", "Draft · needs review")
                   : status}
               </Badge>
@@ -122,11 +125,11 @@ export function StoryPackageReviewDialog({
           </div>
         </DialogHeader>
         <Tabs
-          className="flex min-h-0 flex-1 flex-col"
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
           defaultValue={initialTab}
         >
           <TabsList
-            className="mx-4 mt-3 h-auto shrink-0 justify-start gap-1 overflow-x-auto bg-transparent p-0"
+            className="mx-4 mt-3 h-auto w-auto shrink-0 justify-start gap-1 overflow-x-auto bg-transparent p-0 [&_[role=tab]]:flex-none"
             variant="line"
           >
             <TabsTrigger value="overview">

@@ -54,6 +54,7 @@ export type StudioMediaTask = MediaTask & {
 };
 
 export type WorkflowRunSummary = {
+  storyPackageId?: string;
   storySetup?: StorySetup;
   storyPhaseCount?: number;
   id: string;

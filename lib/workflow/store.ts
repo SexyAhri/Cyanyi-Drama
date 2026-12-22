@@ -22,6 +22,7 @@ import {
 } from "./retry-scope";
 import { getWorkflowTemplate } from "./registry";
 import { findFirstEpisodeDraftRuns } from "./first-episode-draft";
+import { completedStoryPackageId } from "./story-progress";
 import { captureBillingSnapshotSet } from "@/lib/model-catalog/resolver";
 
 const include = {
@@ -34,6 +35,10 @@ const include = {
 const storyPhaseTypes = ["story-package.phase", "story-package.episode.draft", "original.episode", "original.episode.draft"];
 const summarySelect = {
   id: true,
+  artifacts: {
+    where: { artifactType: "story-package.completed", step: { stepType: "generate_story_package" } },
+    select: { refId: true, payload: true },
+  },
   _count: { select: { artifacts: { where: { artifactType: { in: storyPhaseTypes } } } } },
   traceId: true,
   spanId: true,
@@ -326,6 +331,9 @@ export async function listWorkflowRunSummaries(
     : null;
   return rows.map((row) => ({
     ...toRunSummary(row),
+    storyPackageId: row === latestStory && row.status === "succeeded"
+      ? completedStoryPackageId(row.artifacts.find(item => item.refId === row.id)?.payload)
+      : undefined,
     storyPhaseCount: ["story-package-generation", "original-episode-generation"].includes(row.workflowType)
       ? row._count.artifacts : undefined,
     hasFirstEpisodeDraft: draftRuns.has(row.id) || undefined,

@@ -23,18 +23,16 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { EpisodeRecord } from "@/lib/projects/types";
 import { cn } from "@/lib/utils";
-import type { StoryPackage } from "@/lib/production/story-package-contract";
 
 import { getStudioStageStates } from "../stage-state";
 import { getStageStatusCopy, getStudioCopy } from "../i18n";
 import type {
   ProductionDeliverableCatalog,
-  ProductionDeliverableRecord,
   StudioLocale,
   StudioModelOption,
   WorkspaceSnapshot,
 } from "../types";
-import { StoryPackageReviewDialog } from "../inspector/story-package-review-dialog";
+import { latestStoryPackage, type StoryPackageTab } from "../inspector/story-package-review";
 import { ManuscriptDossierDialog } from "../inspector/manuscript-dossier-dialog";
 import type { ManuscriptDossier } from "@/lib/episodes/manuscript-analysis";
 import { SplitNovelDialog } from "../writing/split-novel-dialog";
@@ -51,6 +49,8 @@ export function EpisodeSidebar({
   snapshot,
   models,
   deliverables,
+  onReviewStory,
+  reviewTab,
 }: {
   createEpisode: (input: {
     name: string;
@@ -64,6 +64,8 @@ export function EpisodeSidebar({
   snapshot: WorkspaceSnapshot;
   models: StudioModelOption[];
   deliverables: ProductionDeliverableCatalog | null;
+  onReviewStory: (tab: StoryPackageTab) => void;
+  reviewTab?: StoryPackageTab;
 }) {
   const copy = getStudioCopy(locale);
   const episodes = snapshot.project.episodes;
@@ -77,35 +79,16 @@ export function EpisodeSidebar({
   const page = Math.min(pageCount - 1, navigation.selectedEpisodeId === selectedEpisodeId
     ? navigation.page : Math.max(0, Math.floor(selectedIndex / pageSize)));
   const visibleEpisodes = filteredEpisodes.slice(page * pageSize, (page + 1) * pageSize);
-  const [storyPackageTab, setStoryPackageTab] = useState<
-    "overview" | "outline" | "characters" | "locations" | "props" | "episode"
-  >("overview");
-  const [storyPackageOpen, setStoryPackageOpen] = useState(false);
+  const [dossierTab, setDossierTab] = useState<StoryPackageTab>();
   const [preferDossier, setPreferDossier] = useState(true);
   const dossierDeliverable = deliverables?.deliverables.filter(item =>
     item.payload.packageFormat === "cyanyi-manuscript-dossier-v1" && !["superseded", "stale"].includes(item.status))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const dossier = dossierDeliverable?.payload as unknown as ManuscriptDossier | undefined;
-  const storyPackageDeliverable = deliverables?.deliverables
-    .filter(isStoryPackageDeliverable)
-    .sort(
-      (left, right) =>
-        right.version - left.version ||
-        right.updatedAt.localeCompare(left.updatedAt),
-    )[0];
-  const storyPackage = storyPackageDeliverable
-    ? readStoryPackage(storyPackageDeliverable)
-    : null;
+  const storyPackage = latestStoryPackage(deliverables);
   const showDossier = Boolean(dossier && (preferDossier || !storyPackage));
   const hasMaterials = Boolean(storyPackage || dossier);
-  const openStoryPackage = (
-    tab: typeof storyPackageTab,
-  ) => {
-    if (!hasMaterials) return;
-    if (tab === "episode") setPreferDossier(false);
-    setStoryPackageTab(tab);
-    setStoryPackageOpen(true);
-  };
+  const activeTab = showDossier ? dossierTab : reviewTab;
   const packageSections = [
     {
       icon: BookOpenText,
@@ -170,18 +153,18 @@ export function EpisodeSidebar({
             {packageSections.map(({ icon: Icon, label, tab }) => (
               <button
                 aria-current={
-                  storyPackageOpen && storyPackageTab === tab
+                  activeTab === tab
                     ? "page"
                     : undefined
                 }
                 className={cn(
                   "flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60 disabled:cursor-not-allowed disabled:opacity-50",
-                  storyPackageOpen && storyPackageTab === tab &&
+                  activeTab === tab &&
                     "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
                 disabled={!hasMaterials}
                 key={tab}
-                onClick={() => openStoryPackage(tab)}
+                onClick={() => showDossier ? setDossierTab(tab) : onReviewStory(tab)}
                 title={
                   hasMaterials
                     ? label
@@ -311,43 +294,11 @@ export function EpisodeSidebar({
           ) : null}
         </section>
       </ScrollArea>
-      {showDossier && dossier && dossierDeliverable ? <ManuscriptDossierDialog
-        key={`${dossierDeliverable.id}:${storyPackageTab}`} projectId={snapshot.project.id}
-        deliverable={dossierDeliverable} dossier={dossier} initialTab={storyPackageTab}
-        open={storyPackageOpen} onOpenChange={setStoryPackageOpen} onRefresh={onRefresh} locale={locale}
-      /> : storyPackage && storyPackageDeliverable ? (
-        <StoryPackageReviewDialog
-          key={storyPackageTab}
-          projectId={snapshot.project.id}
-          deliverableId={storyPackageDeliverable.id}
-          onAdopted={onRefresh}
-          deliverableTitle={storyPackageDeliverable.title}
-          initialTab={storyPackageTab}
-          locale={locale}
-          onOpenChange={setStoryPackageOpen}
-          open={storyPackageOpen}
-          storyPackage={storyPackage}
-          status={storyPackageDeliverable.status}
-          version={storyPackageDeliverable.version}
-        />
-      ) : null}
+      {showDossier && dossier && dossierDeliverable && dossierTab && <ManuscriptDossierDialog
+        key={`${dossierDeliverable.id}:${dossierTab}`} projectId={snapshot.project.id}
+        deliverable={dossierDeliverable} dossier={dossier} initialTab={dossierTab}
+        open onOpenChange={open => { if (!open) setDossierTab(undefined); }} onRefresh={onRefresh} locale={locale}
+      />}
     </div>
   );
-}
-
-function isStoryPackageDeliverable(
-  deliverable: ProductionDeliverableRecord,
-) {
-  return (
-    deliverable.payload.packageFormat === "cyanyi-story-package-v1" &&
-    Boolean(readStoryPackage(deliverable))
-  );
-}
-
-function readStoryPackage(
-  deliverable: ProductionDeliverableRecord,
-): StoryPackage | null {
-  const value = deliverable.payload.storyPackage;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as StoryPackage;
 }

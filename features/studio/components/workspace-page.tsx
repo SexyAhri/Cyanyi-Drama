@@ -46,6 +46,8 @@ import type {
   StudioStageId,
 } from "../types";
 import { StudioInspector, type InspectorTab } from "../inspector/studio-inspector";
+import { StoryPackageReviewDialog } from "../inspector/story-package-review-dialog";
+import { latestStoryPackage, pendingStoryReview, type StoryPackageTab } from "../inspector/story-package-review";
 import { ScriptSetupDialog } from "../inspector/script-setup-dialog";
 import { useDirectorSetup } from "../inspector/use-director-setup";
 import type { StorySetup } from "@/lib/studio/production-input";
@@ -140,6 +142,25 @@ function WorkspaceProject({
     useWorkspace(projectId);
   const navigation = useWorkspaceNavigation(user.id, projectId, snapshot);
   const { searchParams, read, replace, push } = navigation;
+
+  const story = latestStoryPackage(deliverables);
+  const pendingReviewId = pendingStoryReview(snapshot?.workflows ?? [], story);
+  const [review, setReview] = useState<{ id: string; tab: StoryPackageTab }>();
+  const reviewKey = `studio:story-review:${user.id}:${projectId}`;
+  useEffect(() => {
+    if (!pendingReviewId) return;
+    try {
+      if (localStorage.getItem(reviewKey) === pendingReviewId) return;
+    } catch { /* The review still works without persistent browser storage. */ }
+    setReview(current => current?.id === pendingReviewId ? current : { id: pendingReviewId, tab: "episode" });
+  }, [pendingReviewId, reviewKey]);
+
+  function closeStoryReview() {
+    if (review) {
+      try { localStorage.setItem(reviewKey, review.id); } catch { /* Storage is optional. */ }
+    }
+    setReview(undefined);
+  }
 
   const dossierRevision =
     snapshot?.workflows
@@ -558,6 +579,12 @@ function WorkspaceProject({
       selectedEpisodeId={selectedEpisode?.id}
       snapshot={snapshot}
       deliverables={deliverables}
+      reviewTab={review?.id === story?.id ? review?.tab : undefined}
+      onReviewStory={tab => {
+        if (!story) return;
+        setEpisodesOpen(false);
+        setReview({ id: story.id, tab });
+      }}
     />
   );
 
@@ -967,6 +994,21 @@ function WorkspaceProject({
           </aside>
         </div>
 
+        {story && review?.id === story.id && <StoryPackageReviewDialog
+          key={story.id}
+          projectId={projectId}
+          deliverableId={story.id}
+          deliverableTitle={story.title}
+          storyPackage={story.payload.storyPackage}
+          initialTab={review.tab}
+          locale={locale}
+          status={story.status}
+          alreadyAdopted={Boolean(story.payload.adoption)}
+          version={story.version}
+          onAdopted={refreshStudioData}
+          open
+          onOpenChange={open => { if (!open) closeStoryReview(); }}
+        />}
         <Sheet onOpenChange={setEpisodesOpen} open={episodesOpen}>
           <SheetContent className="w-[min(88vw,22rem)] gap-0 p-0" side="left">
             <SheetHeader className="sr-only">
