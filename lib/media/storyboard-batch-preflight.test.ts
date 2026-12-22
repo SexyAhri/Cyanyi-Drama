@@ -52,6 +52,14 @@ describe("storyboard batch billing preflight", () => {
     expect(estimate?.toString()).toBe("1.5");
   });
 
+  it("rounds each task to six decimal places before summing multiplied rates", () => {
+    const estimate = estimateMediaBatchCharge(
+      [{ unit: "image", unitPrice: "0.0123456" }],
+      [{ count: 1 }, { count: 1 }],
+    );
+    expect(estimate?.toString()).toBe("0.024692");
+  });
+
   it("returns unknown when there is no configured price or no billable request", () => {
     expect(estimateMediaBatchCharge([], [{ prompt: "x" }])).toBeNull();
     expect(estimateMediaBatchCharge([{ unit: "request", unitPrice: 1 }], [])).toBeNull();

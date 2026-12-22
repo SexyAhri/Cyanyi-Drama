@@ -1,7 +1,8 @@
 import { Prisma } from "@prisma/client";
 
 import { previewStoryboardPanelPrompt, type StoryboardPromptPreview, ProjectAssetTaskError } from "@/lib/media/project-asset-tasks";
-import { quantityForBillingUnit } from "@/lib/billing/service";
+import { mediaBillingUsage } from "@/lib/billing/service";
+import { priceUsage } from "@/lib/billing/pricing";
 import { getMediaBudgetSummary } from "@/lib/billing/media-budget";
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
@@ -211,10 +212,6 @@ export function estimateMediaBatchCharge(
   requests: Array<Record<string, unknown>>,
 ) {
   if (!prices.length || !requests.length) return null;
-  return requests.reduce((total, request) => total.add(prices.reduce(
-    (requestTotal, price) => requestTotal.add(
-      new Prisma.Decimal(price.unitPrice).mul(quantityForBillingUnit(price.unit, request)),
-    ),
-    new Prisma.Decimal(0),
-  )), new Prisma.Decimal(0));
+  // Each task settles independently, including rounding to six decimal places.
+  return requests.reduce((total, request) => total.add(priceUsage(prices, mediaBillingUsage(request)).amount), new Prisma.Decimal(0));
 }
