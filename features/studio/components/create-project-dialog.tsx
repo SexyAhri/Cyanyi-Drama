@@ -119,6 +119,7 @@ export function CreateProjectDialog({
               {copy.projectName}
               <Input
                 autoFocus
+                className="bg-background caret-primary dark:bg-background"
                 maxLength={100}
                 onChange={(event) => setName(event.target.value)}
                 placeholder={copy.projectNamePlaceholder}
@@ -128,31 +129,31 @@ export function CreateProjectDialog({
             <label className="grid gap-1.5 text-sm font-medium">
               {copy.projectDescription}
               <Textarea
-                className="min-h-24 resize-none"
+                className="studio-manuscript min-h-24 resize-none"
                 maxLength={500}
                 onChange={(event) => setDescription(event.target.value)}
                 placeholder={copy.projectDescriptionPlaceholder}
                 value={description}
               />
             </label>
-            <details className="border-t pt-3" open={Boolean(initialIntent?.artStyle)}>
-              <summary className="group flex cursor-pointer list-none flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="mr-auto text-sm font-medium text-foreground">{en ? "Production settings" : "制作规格"}</span>
+            <details className="group border-t pt-3" open={Boolean(initialIntent?.artStyle)}>
+              <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm text-xs text-muted-foreground outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover">
+                <span className="mr-auto text-sm font-medium text-foreground group-open:text-primary">{en ? "Production settings" : "制作规格"}</span>
                 <span>{style} · {settings.videoRatio} · {settings.videoResolution} · {seconds || "–"}s</span>
-                <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
+                <ChevronDown className="size-4 transition-transform group-open:rotate-180 group-open:text-primary" />
               </summary>
               <fieldset disabled={isSubmitting} className="studio-enter mt-3 grid min-w-0 grid-cols-2 gap-3 text-xs">
                 <div className="grid min-w-0 gap-1.5">
                   {copy.artStyle}
                   <ProjectArtStylePicker locale={locale} value={settings.artStyle}
                     onChange={artStyle => setOverrides(current => ({ ...current, artStyle }))}
-                    trigger={<Button type="button" variant="outline" className="min-w-0 justify-between">
+                    trigger={<Button type="button" variant="outline" className="min-w-0 justify-between border-input dark:bg-background">
                       <span className="truncate">{style}</span><ChevronDown />
                     </Button>} />
                 </div>
                 <label className="grid gap-1.5">
                   {en ? "Episode length (s)" : "单集时长（秒）"}
-                  <Input type="number" step="1" required min={MIN_EPISODE_TARGET_SECONDS} max={MAX_EPISODE_DURATION_SECONDS}
+                  <Input type="number" className="bg-background caret-primary dark:bg-background" step="1" required min={MIN_EPISODE_TARGET_SECONDS} max={MAX_EPISODE_DURATION_SECONDS}
                     value={seconds} aria-invalid={!validDuration} onChange={event => setSeconds(event.target.value)} />
                 </label>
                 {(["videoRatio", "videoResolution"] as const).map(field => {
@@ -181,7 +182,7 @@ export function CreateProjectDialog({
             ) : null}
           </div>
 
-          <DialogFooter className="rounded-b-lg">
+          <DialogFooter className="-mx-4 -mb-4 rounded-b-lg bg-sidebar">
             <Button
               disabled={isSubmitting}
               onClick={() => handleOpenChange(false)}

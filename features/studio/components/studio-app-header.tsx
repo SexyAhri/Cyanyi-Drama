@@ -31,7 +31,7 @@ export function StudioAppHeader({
   const copy = getStudioCopy(locale);
 
   return (
-    <header className="flex h-14 shrink-0 items-center border-b bg-background/95 px-4 backdrop-blur-sm sm:px-6">
+    <header className="flex h-14 shrink-0 items-center border-b bg-card/90 px-4 backdrop-blur-sm sm:px-6">
       <div className="mx-auto flex w-full max-w-7xl items-center gap-3 sm:gap-5">
         <ProductBrand href="/" />
         <ProductNavigation isAdmin={user.role === "ADMIN"} locale={locale} />

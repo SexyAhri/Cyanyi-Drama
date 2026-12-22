@@ -48,7 +48,7 @@ export function ProjectsPage({
 
   return (
     <TooltipProvider>
-      <div className="flex h-dvh min-h-0 flex-col bg-background">
+      <div className="flex h-dvh min-h-0 flex-col">
         <StudioAppHeader
           locale={locale}
           onLocaleChange={toggleLocale}
@@ -58,12 +58,12 @@ export function ProjectsPage({
         <main className="studio-enter min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-7xl px-4 pb-6 sm:px-6">
             <h1 className="sr-only">{copy.projects}</h1>
-            <div className="flex items-center gap-2 border-b py-3">
-              <div className="relative min-w-0 max-w-md flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <div className="flex items-center gap-2 pt-4">
+              <div className="relative min-w-0 max-w-md flex-1 text-muted-foreground focus-within:text-primary">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
                 <Input
                   aria-label={copy.searchProjects}
-                  className={cn("pl-8", search ? "pr-8" : "pr-2")}
+                  className={cn("bg-card pl-8 text-card-foreground caret-primary dark:bg-card", search ? "pr-8" : "pr-2")}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder={copy.searchProjects}
                   value={search}
@@ -87,14 +87,14 @@ export function ProjectsPage({
                   {data.pagination.total} {copy.projectUnit}
                 </span>
               )}
-              <div className="ml-auto flex h-8 items-center rounded-md border p-0.5">
+              <div className="ml-auto flex h-8 items-center rounded-lg border bg-card p-0.5 text-muted-foreground">
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Button
                         aria-label={copy.gridView}
                         aria-pressed={view === "grid"}
-                        className={cn(view === "grid" && "bg-muted")}
+                        className="rounded-md aria-pressed:border-primary/25 aria-pressed:bg-accent aria-pressed:text-primary"
                         onClick={() => setView("grid")}
                         size="icon-sm"
                         type="button"
@@ -112,7 +112,7 @@ export function ProjectsPage({
                       <Button
                         aria-label={copy.listView}
                         aria-pressed={view === "list"}
-                        className={cn(view === "list" && "bg-muted")}
+                        className="rounded-md aria-pressed:border-primary/25 aria-pressed:bg-accent aria-pressed:text-primary"
                         onClick={() => setView("list")}
                         size="icon-sm"
                         type="button"
@@ -136,9 +136,9 @@ export function ProjectsPage({
             {isLoading && !data ? (
               <ProjectSkeletons view={view} />
             ) : error ? (
-              <Empty className="min-h-80 border">
+              <Empty className="mt-4 min-h-80 border bg-card/60">
                 <EmptyHeader>
-                  <EmptyMedia variant="icon">
+                  <EmptyMedia variant="icon" className="bg-destructive/10 text-destructive">
                     <RotateCcw />
                   </EmptyMedia>
                   <EmptyTitle>{copy.loadFailed}</EmptyTitle>
@@ -172,9 +172,9 @@ export function ProjectsPage({
                 ))}
               </div>
             ) : (
-              <Empty className="min-h-80 border">
+              <Empty className="mt-4 min-h-80 border bg-card/60">
                 <EmptyHeader>
-                  <EmptyMedia variant="icon">
+                  <EmptyMedia variant="icon" className="bg-accent text-primary">
                     <FolderOpen />
                   </EmptyMedia>
                   <EmptyTitle>
@@ -203,7 +203,7 @@ function ProjectSkeletons({ view }: { view: "grid" | "list" }) {
     <div
       aria-hidden="true"
       className={cn(
-        "mt-6",
+        "mt-4",
         view === "grid"
           ? "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
           : "grid gap-3",
@@ -212,7 +212,7 @@ function ProjectSkeletons({ view }: { view: "grid" | "list" }) {
       {Array.from({ length: view === "grid" ? 6 : 4 }).map((_, index) => (
         <div
           className={cn(
-            "rounded-md border p-4",
+            "rounded-lg border bg-card p-4",
             view === "list" && "h-28",
           )}
           key={index}

@@ -91,29 +91,29 @@ export function ProjectItem({
     <>
       <article
         className={cn(
-          "group relative overflow-hidden rounded-md border bg-card transition-[border-color,box-shadow,background-color] hover:border-foreground/25 hover:bg-muted/15 hover:shadow-sm",
+          "relative min-w-0 overflow-hidden rounded-lg border bg-card text-card-foreground transition-colors hover:border-primary/45 focus-within:border-ring",
           view === "list" && "sm:min-h-28",
         )}
       >
         <Link
           aria-label={[`${copy.openProject} ${project.name}`, resume].filter(Boolean).join(" · ")}
           className={cn(
-            "block h-full p-4 pr-14 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            "group flex h-full flex-col gap-3 p-4 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             view === "list" &&
-              "lg:grid lg:grid-cols-[minmax(15rem,1fr)_minmax(14rem,0.8fr)_auto] lg:items-center lg:gap-6",
+              "lg:grid lg:grid-cols-[minmax(15rem,1fr)_minmax(14rem,0.8fr)_auto] lg:items-center lg:gap-6 lg:pr-14",
           )}
           href={href}
         >
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted/45 text-muted-foreground transition-colors group-hover:text-foreground">
+          <div className={cn("flex min-w-0 items-start gap-3 pr-10", view === "list" && "lg:pr-0")}>
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-accent text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground group-focus-visible:bg-primary group-focus-visible:text-primary-foreground">
               <Clapperboard className="size-4" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <h2 className="truncate text-sm font-semibold leading-5">
+                <h2 className="truncate text-sm font-semibold leading-5" title={project.name}>
                   {project.name}
                 </h2>
-                <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:opacity-100" />
+                {!resume && <ArrowUpRight className="size-3.5 shrink-0 text-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                 {project.latestWorkflow && <>
@@ -130,25 +130,24 @@ export function ProjectItem({
 
           <div
             className={cn(
-              "mt-4 min-w-0 border-t pt-3 sm:min-h-14",
-              view === "list" &&
-                "lg:mt-0 lg:border-t-0 lg:border-l lg:py-1 lg:pl-6",
+              "min-w-0 space-y-1",
+              view === "list" && "lg:border-l lg:py-1 lg:pl-6",
             )}
           >
-            <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
-              {project.description || artStyleLabel}
-            </p>
-            {project.description ? (
-              <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
-                <Palette className="size-3 shrink-0" />
-                <span className="truncate">{artStyleLabel}</span>
+            {project.description && (
+              <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
+                {project.description}
               </p>
-            ) : null}
+            )}
+            <p className="flex min-w-0 items-center gap-1.5 text-xs leading-5 text-muted-foreground">
+              <Palette className="size-3.5 shrink-0" />
+              <span className="truncate" title={artStyleLabel}>{artStyleLabel}</span>
+            </p>
           </div>
 
           <div
             className={cn(
-              "mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 text-xs text-muted-foreground",
+              "mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 text-xs text-muted-foreground",
               view === "list" &&
                 "lg:mt-0 lg:flex-col lg:items-start lg:border-t-0 lg:pt-0",
             )}
@@ -163,7 +162,7 @@ export function ProjectItem({
                 {project.failedTaskCount} {copy.failedTasks}
               </Metadata>
             ) : null}
-            {resume && <span className="inline-flex items-center gap-1 font-medium text-foreground">
+            {resume && <span className="inline-flex items-center gap-1 font-medium text-primary">
               {resume}<ArrowUpRight className="size-3" />
             </span>}
           </div>
@@ -174,7 +173,7 @@ export function ProjectItem({
             render={
               <Button
                 aria-label={copy.projectActions}
-                className="absolute top-3 right-3 z-10 text-muted-foreground opacity-70 hover:opacity-100 group-hover:opacity-100"
+                className="absolute top-3 right-3 z-10 text-muted-foreground hover:text-primary aria-expanded:bg-accent aria-expanded:text-primary"
                 size="icon-sm"
                 type="button"
                 variant="ghost"
