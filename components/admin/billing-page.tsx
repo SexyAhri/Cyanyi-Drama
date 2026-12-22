@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
-import type { ModelPriceEntry } from "@/lib/billing/pricing-contract";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,73 +30,52 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ModelPricePanel } from "./model-price-panel";
-import type { CatalogModelOption } from "./model-catalog-page";
-import type { PriceChannel } from "./model-price-plan";
+import { loadBillingAccounts, loadModelPricing, type BillingUser } from "./billing-data";
 import { billingBreakdownLines, formatAmount } from "@/lib/billing/display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-type User = { id: string; displayName: string; email: string | null };
-type Balance = {
-  id: string;
-  balance: string;
-  frozenAmount: string;
-  totalSpent: string;
-  updatedAt: string;
-  user: User;
-};
-type Transaction = {
-  id: string;
-  type: string;
-  amount: string;
-  balanceAfter: string;
-  description: string | null;
-  taskType: string | null;
-  billingMeta?: string | null;
-  createdAt: string;
-  user: User;
-};
+function useBillingSection<T>(load: (signal: AbortSignal) => Promise<T>) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    load(signal).then(
+      result => { if (!signal.aborted) setData(result); },
+      failure => { if (!signal.aborted) setError(failure instanceof Error ? failure.message : "数据加载失败"); },
+    );
+    return () => controller.abort();
+  }, [load, revision]);
+
+  function reload() {
+    setData(null);
+    setError("");
+    setRevision(value => value + 1);
+  }
+
+  return { data, setData, error, loading: !data && !error, reload };
+}
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <Alert className="grid-cols-[1fr_auto] items-center gap-2" variant="destructive">
+      <AlertDescription>{message}</AlertDescription>
+      <Button size="sm" variant="outline" onClick={onRetry}>重新加载</Button>
+    </Alert>
+  );
+}
 
 export function BillingPage() {
-  const [prices, setPrices] = useState<ModelPriceEntry[]>([]);
-  const [multiplier, setMultiplier] = useState("1");
-  const [channels, setChannels] = useState<PriceChannel[]>([]);
-  const [catalogModels, setCatalogModels] = useState<CatalogModelOption[]>([]);
-  const [balances, setBalances] = useState<Balance[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const pricing = useBillingSection(loadModelPricing);
+  const accounts = useBillingSection(loadBillingAccounts);
+  const { balances = [], transactions = [], users = [] } = accounts.data ?? {};
+  const loading = pricing.loading || accounts.loading;
+  const accountError = accounts.error && <LoadError message={accounts.error} onRetry={accounts.reload} />;
   const [creditOpen, setCreditOpen] = useState(false);
   const [creditSaving, setCreditSaving] = useState(false);
   const [creditDraft, setCreditDraft] = useState({ userId: "", amount: "", description: "" });
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const [billing, pricePayload, channelPayload, catalogPayload] = await Promise.all([
-        readJson(await fetch("/api/admin/billing", { cache: "no-store" })),
-        readJson(await fetch("/api/billing/prices", { cache: "no-store" })),
-        readJson(await fetch("/api/channels", { cache: "no-store" })),
-        readJson(await fetch("/api/model-catalog", { cache: "no-store" })),
-      ]);
-      setBalances((billing.balances as Balance[]) ?? []);
-      setTransactions((billing.transactions as Transaction[]) ?? []);
-      setUsers((billing.users as User[]) ?? []);
-      setPrices((pricePayload.prices as ModelPriceEntry[]) ?? []);
-      setMultiplier(String(pricePayload.multiplier ?? "1"));
-      setChannels((channelPayload.channels as PriceChannel[]) ?? []);
-      setCatalogModels((catalogPayload.models as CatalogModelOption[]) ?? []);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "扣费数据加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   async function creditBalance() {
     if (!creditDraft.userId || !creditDraft.amount) return;
@@ -113,7 +91,7 @@ export function BillingPage() {
       toast.success("余额已入账");
       setCreditOpen(false);
       setCreditDraft({ userId: "", amount: "", description: "" });
-      await load();
+      accounts.reload();
     } catch (creditError) {
       toast.error(creditError instanceof Error ? creditError.message : "余额入账失败");
     } finally {
@@ -123,7 +101,6 @@ export function BillingPage() {
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden p-4 sm:px-6">
-      {error ? <Alert className="shrink-0" variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
       <Tabs className="min-h-0 flex-1 overflow-hidden" defaultValue="prices">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2">
           <TabsList className="shrink-0" variant="line">
@@ -132,19 +109,28 @@ export function BillingPage() {
             <TabsTrigger value="transactions">扣费流水</TabsTrigger>
           </TabsList>
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={() => setCreditOpen(true)}><Plus />手动入账</Button>
-            <Button disabled={loading} onClick={() => void load()} size="icon" title="刷新" aria-label="刷新" variant="outline">
+            <Button variant="outline" disabled={!accounts.data} onClick={() => setCreditOpen(true)}><Plus />手动入账</Button>
+            <Button disabled={loading} onClick={() => { pricing.reload(); accounts.reload(); }} size="icon" title="刷新" aria-label="刷新" variant="outline">
               <RefreshCw className={loading ? "animate-spin" : undefined} />
             </Button>
           </div>
         </div>
 
         <TabsContent className="mt-1 min-h-0 min-w-0 flex-1 overflow-hidden" value="prices">
-          {loading ? <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" />正在加载模型价格…</div> : error ? null : <ModelPricePanel channels={channels} prices={prices} multiplier={multiplier} onChange={(next, value) => { setPrices(next); setMultiplier(value); }} catalogModels={catalogModels} />}
+          {pricing.error ? <LoadError message={pricing.error} onRetry={pricing.reload} /> : pricing.data ? (
+            <ModelPricePanel
+              {...pricing.data}
+              onChange={(prices, multiplier) => pricing.setData(current => current && { ...current, prices, multiplier })}
+            />
+          ) : (
+            <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground" role="status">
+              <LoaderCircle className="size-4 animate-spin" />正在加载模型价格…
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent className="mt-1 flex min-h-0 flex-1 flex-col overflow-hidden" value="balances">
-          <DataTable label="用户余额" loading={loading} className="min-w-[700px]" empty="暂无用户余额" headers={["用户", "可用余额", "冻结", "累计消费", "更新时间"]}>
+          {accountError || <DataTable label="用户余额" loading={accounts.loading} className="min-w-[700px]" empty="暂无用户余额" headers={["用户", "可用余额", "冻结", "累计消费", "更新时间"]}>
             {balances.map((item) => (
               <TableRow key={item.id}>
                 <TableCell><UserCell user={item.user} /></TableCell>
@@ -154,11 +140,11 @@ export function BillingPage() {
                 <TableCell className="text-muted-foreground">{formatDate(item.updatedAt)}</TableCell>
               </TableRow>
             ))}
-          </DataTable>
+          </DataTable>}
         </TabsContent>
 
         <TabsContent className="mt-1 flex min-h-0 flex-1 flex-col overflow-hidden" value="transactions">
-          <DataTable label="扣费流水" loading={loading} className="min-w-[1100px]" empty="暂无扣费流水" headers={["时间", "用户", "类型", "任务", "金额", "余额", "说明"]}>
+          {accountError || <DataTable label="扣费流水" loading={accounts.loading} className="min-w-[1100px]" empty="暂无扣费流水" headers={["时间", "用户", "类型", "任务", "金额", "余额", "说明"]}>
             {transactions.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="text-muted-foreground">{formatDate(item.createdAt)}</TableCell>
@@ -170,7 +156,7 @@ export function BillingPage() {
                 <TableCell><p className="max-w-72 truncate" title={item.description || ""}>{item.description || "-"}</p>{billingBreakdownLines(item.billingMeta).map((line, index) => <p className="mt-1 whitespace-normal text-xs text-muted-foreground" key={index}>{line}</p>)}</TableCell>
               </TableRow>
             ))}
-          </DataTable>
+          </DataTable>}
         </TabsContent>
       </Tabs>
 
@@ -205,7 +191,7 @@ function Field({ label, onChange, type = "text", value }: { label: string; onCha
   return <div className="grid gap-1.5"><Label>{label}</Label><Input min={type === "number" ? "0" : undefined} onChange={(event) => onChange(event.target.value)} step={type === "number" ? "0.000001" : undefined} type={type} value={value} /></div>;
 }
 
-function UserCell({ user }: { user: User }) {
+function UserCell({ user }: { user: BillingUser }) {
   return <div><p className="font-medium">{user.displayName}</p><p className="max-w-52 truncate text-xs text-muted-foreground">{user.email || user.id}</p></div>;
 }
 

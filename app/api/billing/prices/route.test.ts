@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ admin: vi.fn(), save: vi.fn(), disable: vi.fn(), upsert: vi.fn() }));
@@ -18,12 +19,51 @@ vi.mock("@/lib/billing/service", async () => {
     return mocks.save(input);
   } };
 });
-import { AdminRequiredError } from "@/lib/server/auth";
-import { DELETE, PATCH, PUT } from "./route";
+import { AdminRequiredError, ensureAnonymousUser } from "@/lib/server/auth";
+import { listConfiguredPrices } from "@/lib/model-catalog/binding-prices";
+import { DELETE, GET, PATCH, PUT } from "./route";
+
+vi.mock("@/lib/model-catalog/binding-prices", () => ({ listConfiguredPrices: vi.fn() }));
 
 const rates = ["1m_input_tokens", "1m_output_tokens", "1m_cached_input_tokens"].map(unit => ({ unit, unitPrice: "0" }));
 const put = (value: unknown) => PUT(new Request("http://localhost/api/billing/prices", { method: "PUT", body: JSON.stringify(value) }));
 beforeEach(() => { vi.clearAllMocks(); mocks.admin.mockResolvedValue({ id: "admin" }); mocks.save.mockResolvedValue(rates); });
+
+describe("configured price reads", () => {
+  const admin = { id: "admin", displayName: "Admin", email: null, role: "ADMIN", anonymous: false } as const;
+  it("keeps an explicit zero multiplier and the private cache policy", async () => {
+    vi.mocked(ensureAnonymousUser).mockResolvedValueOnce({ user: admin, sessionId: null });
+    vi.mocked(listConfiguredPrices).mockResolvedValueOnce({ prices: [], multiplier: "0" });
+    const response = await GET();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.json()).toEqual({ prices: [], multiplier: "0" });
+  });
+  it.each([
+    ["P2021", "ADMIN", 503, true],
+    ["P2022", "ADMIN", 503, true],
+    ["P2021", "USER", 503, false],
+    ["P1001", "ADMIN", 500, false],
+  ] as const)("reports %s to %s without publishing a price fallback or database details", async (code, role, status, hint) => {
+    vi.mocked(ensureAnonymousUser).mockResolvedValueOnce({ user: { ...admin, role }, sessionId: null });
+    vi.mocked(listConfiguredPrices).mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError("private database details", { code, clientVersion: "6" }),
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await GET();
+      expect(response.status).toBe(status);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      const body = await response.json();
+      expect(body).toEqual({ message: expect.stringContaining("模型价格") });
+      expect(body.message.includes("数据库迁移")).toBe(hint);
+      expect(body.message).not.toContain("private database details");
+      expect(log).toHaveBeenCalledWith(expect.any(String), code);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe("model price plan API", () => {
   it("checks admin before parsing or writing prices for either mutation", async () => {

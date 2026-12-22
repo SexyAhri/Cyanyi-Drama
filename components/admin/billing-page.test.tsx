@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadBillingAccounts, loadModelPricing } from "./billing-data";
 import { modelPricePlans, draftForPlan, draftRates, pricePlanSummary } from "./model-price-plan";
 import { ModelPricePanel, PriceRateFields } from "./model-price-panel";
 import { specFromFields, specLabel } from "./model-price-spec";
@@ -8,6 +9,60 @@ import { billingBreakdownLines } from "@/lib/billing/display";
 
 const channel = { id: "c", providerKey: "custom", name: "Plus", models: [{ id: "test-model", type: "llm", name: "Test · Plus", selected: true }] };
 const base = { id: "price-1", provider: "custom", model: "test-model", capability: "text", unit: "request", unitPrice: "0.02", active: true };
+
+describe("billing page requests", () => {
+  const accounts = { users: [{ id: "u" }], balances: [{ id: "b" }], transactions: [{ id: "t" }] };
+  const signal = new AbortController().signal;
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("handles a price failure immediately while a channel is pending and keeps balances available", async () => {
+    let finishChannel!: (response: Response) => void;
+    const channelResponse = new Promise<Response>(resolve => { finishChannel = resolve; });
+    const requests = vi.fn(async (url: string) => {
+      if (url === "/api/billing/prices") return new Response("Internal Server Error", { status: 500 });
+      if (url === "/api/channels") return channelResponse;
+      if (url === "/api/model-catalog") return Response.json({ models: [] });
+      return Response.json(accounts);
+    });
+    vi.stubGlobal("fetch", requests);
+    const pricing = loadModelPricing(signal);
+    const failure = expect(pricing).rejects.toThrow("模型价格加载失败");
+    expect(requests.mock.calls.map(([url]) => url)).toEqual(["/api/billing/prices", "/api/channels", "/api/model-catalog"]);
+    await expect(loadBillingAccounts(signal)).resolves.toEqual(accounts);
+    await failure;
+    finishChannel(new Response(null, { status: 502 }));
+    requests.mockImplementationOnce(async () => Response.json({ prices: [base], multiplier: "0" }))
+      .mockImplementationOnce(async () => Response.json({ channels: [channel] }));
+    await expect(loadModelPricing(signal)).resolves.toEqual({
+      prices: [base], multiplier: "0", channels: [channel], catalogModels: [],
+    });
+  });
+
+  it("preserves the price API's migration message and rejects incomplete admin data", async () => {
+    const requests = vi.fn(async (url: string) => {
+      if (url === "/api/channels") return Response.json({ channels: [] });
+      if (url === "/api/model-catalog") return Response.json({ models: [] });
+      return Response.json({ prices: [] });
+    });
+    requests.mockResolvedValueOnce(Response.json({ message: "请先执行数据库迁移" }, { status: 503 }));
+    vi.stubGlobal("fetch", requests);
+    await expect(loadModelPricing(signal)).rejects.toThrow("请先执行数据库迁移");
+    await expect(loadModelPricing(signal)).rejects.toThrow("模型价格数据不完整");
+    await expect(loadBillingAccounts(signal)).rejects.toThrow("余额与流水数据不完整");
+  });
+
+  it("keeps pricing available when the account request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/admin/billing") throw new TypeError("Network error");
+      if (url === "/api/channels") return Response.json({ channels: [channel] });
+      if (url === "/api/model-catalog") return Response.json({ models: [] });
+      return Response.json({ prices: [base], multiplier: "1" });
+    }));
+    await expect(loadBillingAccounts(signal)).rejects.toThrow("余额与流水加载失败");
+    await expect(loadModelPricing(signal)).resolves.toMatchObject({ prices: [base], multiplier: "1" });
+  });
+});
+
 describe("conventional model pricing editor", () => {
   it("groups additive legacy rows into one model and requires an explicit new price", () => {
     const plans = modelPricePlans([channel], [base, { ...base, id: "price-2", unit: "1k_character", unitPrice: "0.003" }]);
@@ -104,4 +159,23 @@ describe("conventional model pricing editor", () => {
     expect(plans.map(plan => plan.specKey)).toEqual(["default", "resolution=2k"]);
     expect(plans.every(plan => plan.channel === "a / b / c" && plan.prices.length === 1 && !plan.legacy)).toBe(true);
   });
+});
+it("keeps separate grouped prices and spec drafts for both catalog and channel-only rates", () => {
+  const catalog = { id: "shared", name: "Shared", key: "shared", capabilities: ["text"], enabled: true, version: 1 };
+  const group = { id: "discount", name: "制作组", multiplier: "0.8", sortOrder: 1, restricted: false, enabled: true };
+  for (const catalogModelId of [undefined, catalog.id]) {
+    const models = [{ ...channel.models[0], catalogModelId }];
+    const pair = [{ ...channel, models }, { ...channel, models, id: "b", name: "Other", group }];
+    const rate = { ...base, catalogModelId, baseUnitPrice: "0.02", specKey: "default" };
+    const prices = [{ ...rate, channelIds: ["c"] }, { ...rate, id: "d", channelGroup: group, channelIds: ["b"], unitPrice: "0.016" }];
+    const plans = modelPricePlans(pair, prices, [catalog]);
+    expect(plans).toHaveLength(2);
+    expect(plans[0].family).toBe(plans[1].family);
+    expect(plans[0].group).not.toBe(plans[1].group);
+    expect(plans.map(plan => [plan.channel, plan.prices.map(rate => rate.unitPrice)])).toEqual([["Plus", ["0.02"]], ["Other", ["0.016"]]]);
+    expect(draftRates(draftForPlan(plans[1]))).toEqual([{ unit: "request", unitPrice: "0.02" }]);
+    const html = renderToStaticMarkup(createElement(ModelPricePanel, { channels: pair, prices, multiplier: "1", onChange: vi.fn(), catalogModels: [catalog] }));
+    expect(html).toContain("2 个分组");
+    expect(html).toContain("按渠道分组筛选价格");
+  }
 });

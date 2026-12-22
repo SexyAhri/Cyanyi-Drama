@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import {
   disableModelPricePlan,
   saveModelPricePlan,
@@ -15,10 +16,22 @@ import { listConfiguredPrices } from "@/lib/model-catalog/binding-prices";
 import { savePriceMultiplier } from "@/lib/billing/price-multiplier";
 import { BillingError } from "@/lib/billing/errors";
 
-export async function GET() {
+export async function GET(request?: Request) {
   const { user, sessionId } = await ensureAnonymousUser();
-  const payload = await listConfiguredPrices(user);
-  return attachSessionCookie(Response.json(payload, { headers: { "Cache-Control": "private, no-store" } }), sessionId);
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    const payload = request && new URL(request.url).searchParams.get("purpose") === "use"
+      ? await listConfiguredPrices(user, true) : await listConfiguredPrices(user);
+    return attachSessionCookie(Response.json(payload, { headers }), sessionId);
+  } catch (error) {
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined;
+    const missingSchema = code === "P2021" || code === "P2022";
+    console.error("Failed to load configured model prices", code ?? error);
+    const message = missingSchema && user.role === "ADMIN" && !user.anonymous
+      ? "模型价格所需的数据库结构不完整，请先执行数据库迁移再重试。"
+      : "模型价格暂时无法加载，请稍后重试。";
+    return attachSessionCookie(Response.json({ message }, { status: missingSchema ? 503 : 500, headers }), sessionId);
+  }
 }
 
 export async function PATCH(request: Request) {
