@@ -1,3 +1,5 @@
+import { officialVideoModel } from "@/lib/providers/media/official/catalog";
+import { durationChoices } from "@/lib/providers/media/official/parameters";
 import type { ChannelProtocol } from "@/lib/agent/provider-types";
 import type { SoundPolicy } from "@/lib/production-configuration/contract";
 import { getAutoDlWorkflow } from "@/lib/providers/media/autodl-comfyui-workflows";
@@ -20,10 +22,23 @@ export type VideoProductionCapabilities = ReturnType<
   minDurationSeconds: number;
 };
 export function resolveVideoProductionCapabilities(input: {
+  resolution?: string;
   model: string;
   protocol: ChannelProtocol;
   capabilities?: unknown;
 }): VideoProductionCapabilities {
+  const official = officialVideoModel(input.protocol, input.model);
+  if (official) {
+    const limits = resolveVideoModelLimits(input);
+    return {
+      ...limits, minDurationSeconds: limits.minDurationSeconds ?? 1,
+      nativeAudio: official.audio ? "supported" : "unsupported",
+      audioControl: official.audioControl ? "native_parameter" : "prompt",
+      referenceAudio: false, maxReferenceAudios: 0,
+      ratios: official.ratios ?? null, resolutions: official.resolutions,
+      exactSpeech: "prompt", consistentVoice: "prompt", modelSubtitles: "prompt",
+    };
+  }
   const declared =
     input.capabilities &&
     typeof input.capabilities === "object" &&
@@ -153,7 +168,11 @@ export function normalizeVideoProductionParameters(input: {
     capabilities.minDurationSeconds,
     Math.round(input.durationSeconds),
   );
-  const durationSeconds = capabilities.durationOptions?.find(t => t >= requestedSeconds) ?? requestedSeconds;
+  const official = officialVideoModel(input.protocol, input.model);
+  const options = official ? durationChoices(official, resolution) : capabilities.durationOptions;
+  const durationSeconds = options?.find(t => t >= requestedSeconds) ?? requestedSeconds;
+  if (official && !options?.includes(durationSeconds))
+    throw new ConfigurationError("当前分辨率可选时长为 " + options?.join("、") + " 秒", 400);
   if (durationSeconds > capabilities.maxDurationSeconds)
     throw new ConfigurationError(
       `当前模型单次最多生成 ${capabilities.maxDurationSeconds} 秒`,

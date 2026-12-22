@@ -11,6 +11,8 @@ import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { createMediaTask } from "./task-contract";
 import { createDatabaseMediaTaskStore } from "./task-store";
 import { enqueuePersistedMediaTask } from "./task-submit";
+import { officialVideoModel } from "@/lib/providers/media/official/catalog";
+import { frameIssue, videoParameters } from "@/lib/providers/media/official/parameters";
 import { getAutoDlWorkflow } from "@/lib/providers/media/autodl-comfyui-workflows";
 import { autoDlResolution } from "@/lib/providers/media/autodl-comfyui";
 import { BillingError } from "@/lib/billing/service";
@@ -414,11 +416,14 @@ export async function createStoryboardPanelVideoTask(input: {
   if (activeTaskCount)
     throw new ProjectAssetTaskError("该场次已有视频片段正在生成", 409);
   const limits = resolveVideoModelLimits({
+    resolution: input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p",
     model: input.model,
     protocol: channel.protocol,
     capabilities: parseStoredJsonValue(selectedModel.capabilitiesJson, {}),
   });
-  const productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol, capabilities: parseStoredJsonValue(selectedModel.capabilitiesJson, {}) });
+  const productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol,
+    resolution: input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p",
+    capabilities: parseStoredJsonValue(selectedModel.capabilitiesJson, {}) });
   const blockers = videoProductionIssues(productionCapabilities, productionConfiguration.sound).filter(issue => issue.blocking);
   if (blockers.length) throw new ProjectAssetTaskError(blockers.map(issue => issue.message).join("；"), 400);
   const referenceAudios = await resolveVideoVoiceReferences(input.userId, productionConfiguration.sound, productionCapabilities);
@@ -604,7 +609,18 @@ function requiredVideoFrameIssue(
   mode: string | undefined,
   referenceCount: number,
 ) {
-  if (protocol !== "autodl-comfyui" || !model) return;
+  if (!model) return;
+  const definition = officialVideoModel(protocol, model);
+  if (definition) {
+    const message = frameIssue(definition, referenceCount, mode === "first-last");
+    if (message) {
+      const code = definition.minImages === 2 && referenceCount < 2 ? "first_last_required"
+        : definition.minImages && !referenceCount ? "missing_reference_frame" : "invalid_video_frames";
+      return { blocking: true, code, message };
+    }
+    return;
+  }
+  if (protocol !== "autodl-comfyui") return;
   const workflow = getAutoDlWorkflow(model);
   if (workflow?.kind === "first-last-video" && mode !== "first-last")
     return { blocking: true, code: "first_last_required", message: "该模型要求首尾帧，请关联下一镜并选用两张图片，或改用文生视频模型" };
@@ -757,6 +773,7 @@ export async function previewStoryboardPanelPrompt(input: {
       });
       if (channel && isMediaChannelProtocol(channel.protocol))
         limits = resolveVideoModelLimits({
+          resolution: outputResolution,
           model: input.model,
           protocol: channel.protocol,
           capabilities: parseStoredJsonValue(
@@ -766,7 +783,8 @@ export async function previewStoryboardPanelPrompt(input: {
         });
       if (channel && isMediaChannelProtocol(channel.protocol)) {
         videoProtocol = channel.protocol;
-        productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol, capabilities: parseStoredJsonValue(channel.models?.[0]?.capabilitiesJson, {}) });
+        productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol,
+          resolution: outputResolution, capabilities: parseStoredJsonValue(channel.models?.[0]?.capabilitiesJson, {}) });
         issues.push(...videoProductionIssues(productionCapabilities, productionConfiguration.sound));
         try { previewAudios = await resolveVideoVoiceReferences(input.userId, productionConfiguration.sound, productionCapabilities); referenceAudioCount = previewAudios.length; }
         catch (error) { issues.push({ blocking: true, code: "voice_reference_unavailable", message: error instanceof Error ? error.message : "参考音频不可用" }); }
@@ -889,6 +907,18 @@ export async function previewStoryboardPanelPrompt(input: {
     }
     const frameIssue = requiredVideoFrameIssue(videoProtocol, input.model, input.mode, referenceCount);
     if (frameIssue) issues.push(frameIssue);
+    if (input.model && videoProtocol && officialVideoModel(videoProtocol, input.model) && !issues.some(issue => issue.blocking)) {
+      try {
+        for (const duration of actualDurations) videoParameters(videoProtocol, input.model, {
+          duration, audioMode, resolution: outputResolution, videoMode: input.mode,
+          ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9",
+          referenceImages: previewReferences.slice(0, limits.maxReferenceImages),
+        });
+      } catch (error) {
+        issues.push({ blocking: true, code: "invalid_video_parameters",
+          message: error instanceof Error ? error.message : "请检查视频规格和参考图" });
+      }
+    }
     sources.push(
       {
         key: "segments",

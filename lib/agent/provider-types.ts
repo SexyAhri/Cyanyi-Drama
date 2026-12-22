@@ -1,9 +1,12 @@
+import { isKnownVideoModel, officialVideoCapabilities } from "@/lib/providers/media/official/catalog";
+import type { OfficialVideoProtocol } from "@/lib/providers/media/official/contract";
 import type { OpenAiCompatibleMediaTemplate } from "@/lib/providers/openai-compatible-media-template";
 import { AGNES_AI_MODELS } from "@/lib/providers/agnes-ai";
 import { autoDlModelCapabilities } from "@/lib/providers/media/autodl-comfyui-workflows";
 import { bailianDashScopeModelCapabilities } from "@/lib/providers/media/bailian-dashscope-models";
 
 export type ChannelProtocol =
+  | OfficialVideoProtocol
   | "openai-compatible"
   | "openai-responses"
   | "anthropic"
@@ -71,11 +74,16 @@ export function inferModelCapabilities(
   protocol: ChannelProtocol = "openai-compatible",
 ): ModelCapabilities {
   const normalized = modelId.trim();
+  const official = officialVideoCapabilities(protocol, normalized);
+  if (official) return official;
   const modalities: ModelCapability[] = (
     Object.keys(MODEL_CAPABILITY_KEYWORDS) as ModelCapability[]
   ).filter((capability) =>
     MODEL_CAPABILITY_KEYWORDS[capability].test(normalized),
   );
+  if (protocol === "openai-compatible" && isKnownVideoModel(normalized)) {
+    modalities.splice(0, modalities.length, "video");
+  }
 
   if (protocol === "autodl-comfyui") {
     const configured = autoDlModelCapabilities(normalized);

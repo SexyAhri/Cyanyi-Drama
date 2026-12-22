@@ -3,6 +3,8 @@ import type {
   ModelCapabilities,
 } from "@/lib/agent/provider-types";
 import { inferModelCapabilities } from "@/lib/agent/provider-types";
+import { officialVideoModel } from "@/lib/providers/media/official/catalog";
+import { durationChoices } from "@/lib/providers/media/official/parameters";
 import { openAICompatibleDurationOptions } from "@/lib/agent/media-video";
 import { splitTurn } from "@/lib/production/story-shot-plan";
 import { videoRequestDurations } from "./video-duration";
@@ -28,10 +30,17 @@ export type VideoSegmentPlan = {
 };
 
 export function resolveVideoModelLimits(input: {
+  resolution?: string;
   capabilities?: unknown;
   model: string;
   protocol: ChannelProtocol;
 }): VideoModelLimits {
+  const definition = officialVideoModel(input.protocol, input.model);
+  if (definition) {
+    const options = durationChoices(definition, input.resolution);
+    return { durationOptions: options, minDurationSeconds: options[0],
+      maxDurationSeconds: options[options.length - 1], maxReferenceImages: definition.maxImages };
+  }
   const inferred = inferModelCapabilities(input.model, input.protocol);
   const declared = capabilityRecord(input.capabilities);
   const compatible = input.protocol === "openai-compatible";
