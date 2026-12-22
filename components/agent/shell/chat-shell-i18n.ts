@@ -79,6 +79,7 @@ export type ShellCopy = {
   settingsChannelRequiredFields: string;
   settingsChannelApiKeyRequired: string;
   settingsChannelUnsafeUrl: string;
+  settingsChannelHttpWarning: string;
   settingsChannelRekey: string;
   settingsChannelKeyCount: (count: number) => string;
   settingsChannelSaveError: string;
@@ -281,7 +282,8 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsChannelApiKeyRequired: "A new channel requires at least one API key.",
     settingsChannelUnsafeUrl: process.env.NODE_ENV === "production"
       ? "Use an HTTPS URL without credentials, query parameters or fragments."
-      : "Use HTTPS or local loopback HTTP. Omit credentials, query parameters and fragments.",
+      : "Use HTTP or HTTPS without credentials, query parameters or fragments.",
+    settingsChannelHttpWarning: "Development only. HTTP sends keys and content in plain text. Remote HTTP requires an approved origin.",
     settingsChannelRekey: "The address changed. Enter a key for this address before fetching models or saving.",
     settingsChannelKeyCount: (count) => `${count} keys configured. Leave blank to keep them.`,
     settingsChannelSaveError: "Failed to save channel.",
@@ -488,7 +490,8 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsChannelApiKeyRequired: "新建渠道时至少需要一个 API Key。",
     settingsChannelUnsafeUrl: process.env.NODE_ENV === "production"
       ? "请使用 HTTPS 地址，不要包含账号、密码、查询参数或片段。"
-      : "请使用 HTTPS 或本机回环 HTTP 地址，不要包含账号、密码、查询参数或片段。",
+      : "请使用 HTTP 或 HTTPS 地址，不要包含账号、密码、查询参数或片段。",
+    settingsChannelHttpWarning: "仅限本地开发。HTTP 会明文传输密钥和内容，远程地址需在开发配置中单独允许。",
     settingsChannelRekey: "地址已变更，拉取模型或保存前请填写新地址的密钥。",
     settingsChannelKeyCount: (count) => `已配置 ${count} 个密钥，留空表示保留`,
     settingsChannelSaveError: "渠道保存失败。",

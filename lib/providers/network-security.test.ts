@@ -3,7 +3,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { boundProviderBaseUrl, requireProviderBaseUrl } from "@/lib/server/provider-policy";
+import { assertStoredKeyDestination, boundProviderBaseUrl, requireProviderBaseUrl } from "@/lib/server/provider-policy";
+import { isCredentialTransportAllowed, providerBaseUrl } from "./endpoint";
 import { fetchWithProviderRetry, providerFetch } from "./http";
 import { createBailianVoiceDesign } from "./voice-design";
 
@@ -31,7 +32,8 @@ afterEach(async () => {
 });
 
 describe("credential transport boundaries", () => {
-  it("permits development loopback only and validates the whole saved destination", () => {
+  it("permits only loopback HTTP by default and validates the whole saved destination", () => {
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", "");
     for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
       expect(requireProviderBaseUrl(`http://${host}:3333/v1/`)).toBe(`http://${host}:3333/v1`);
     }
@@ -45,6 +47,41 @@ describe("credential transport boundaries", () => {
     expect(() => requireProviderBaseUrl("http://127.0.0.1")).toThrow();
     expect(() => requireProviderBaseUrl("http://localhost")).toThrow();
     expect(requireProviderBaseUrl(base)).toBe(base);
+  });
+
+  it.each(["development", undefined])("allows only the configured model origin in local Web and Worker (%s)", async mode => {
+    vi.stubEnv("NODE_ENV", mode);
+    vi.stubEnv("PROVIDER_ALLOWED_ORIGINS", "");
+    const origin = "http://192.0.2.88:15000";
+    const url = origin + "/v1";
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", "http://example.invalid:8100, " + origin + "/");
+    expect(boundProviderBaseUrl(url, url + "/")).toBe(url);
+    expect(() => assertStoredKeyDestination(url, url + "/")).not.toThrow();
+    expect(() => assertStoredKeyDestination(url, url + "/other")).toThrow();
+    expect(() => boundProviderBaseUrl(url, url + "/other")).toThrow();
+    expect(isCredentialTransportAllowed(new URL(url))).toBe(false);
+    expect(providerBaseUrl(url)).toBeNull();
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", upstream);
+    await providerFetch(url)(url + "/chat/completions", { headers });
+    expect(upstream).toHaveBeenCalledWith(url + "/chat/completions", expect.objectContaining({ redirect: "error" }));
+    for (const invalid of ["http://192.0.2.88.invalid:15000", "http://192.0.2.88:15001", "http://192.0.2.89:15000",
+      "http://user:pass@192.0.2.88:15000", url + "?key=abc", url + "#fragment"]) {
+      expect(() => requireProviderBaseUrl(invalid)).toThrow();
+    }
+    await expect(providerFetch(url)("http://example.invalid:8100/models", { headers })).rejects.toThrow();
+    vi.stubEnv("PROVIDER_ALLOWED_ORIGINS", "https://provider.invalid");
+    expect(() => requireProviderBaseUrl(url)).toThrow();
+    expect(requireProviderBaseUrl(base)).toBe(base);
+    vi.stubEnv("PROVIDER_ALLOWED_ORIGINS", origin);
+    expect(requireProviderBaseUrl(url)).toBe(url);
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", url);
+    expect(() => requireProviderBaseUrl(url)).toThrow();
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", origin);
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => requireProviderBaseUrl(url)).toThrow();
+    await expect(providerFetch(url)(url + "/chat/completions", { headers })).rejects.toThrow();
+    expect(upstream).toHaveBeenCalledOnce();
   });
 
   it("rejects unexpected hosts, ports, plaintext and query credentials before any I/O", async () => {

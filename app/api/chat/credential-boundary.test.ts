@@ -8,21 +8,33 @@ vi.mock("@/lib/server/auth", () => ({
   attachSessionCookie: (response: Response) => response,
   ensureAnonymousUser: async () => ({ user: { id: "user-1", role: "USER" }, sessionId: null }),
 }));
-vi.mock("@/lib/server/channel-runtime", () => ({
-  resolveChannelRuntime: async () => ({
-    channelId: "configured", providerKey: "custom", protocol: "openai-compatible",
-    apiKey: fixture.key, baseUrl: fixture.origin, model: "fixture-text",
-  }),
+vi.mock("@/lib/server/prisma", () => ({
+  prisma: { channel: { findFirst: async () => ({
+    id: "configured", providerKey: "custom", protocol: "openai-compatible",
+    encryptedApiKeys: "ciphertext", baseUrl: fixture.origin, models: [{ modelId: "fixture-text" }],
+  }) } },
 }));
+vi.mock("@/lib/server/crypto", () => ({ decryptSecret: () => JSON.stringify([fixture.key]) }));
+vi.mock("@/lib/model-catalog/resolver", () => ({ resolveBillingModel: async () => undefined }));
 vi.mock("@/lib/billing/language-model", () => ({ billedLanguageModel: (model: unknown) => model }));
 vi.mock("@/lib/settings/runtime-store", () => ({ loadUserRuntimeSettings: async () => ({}) }));
 
 import { POST } from "./route";
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => {
+  fixture.origin = "https://server-channel.invalid/v1";
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("chat server credential boundary", () => {
-  it.each(["success", "http-error", "stream-error"])("protects real SDK output and logs on %s", async mode => {
+  it.each(["success", "development-http", "http-error", "stream-error"])("protects real SDK output and logs on %s", async mode => {
+    if (mode === "development-http") {
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", "http://192.0.2.88:15000");
+      fixture.origin = "http://192.0.2.88:15000/v1";
+    }
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const error = { message: "raw-upstream-diagnostic " + fixture.key };
@@ -51,9 +63,10 @@ describe("chat server credential boundary", () => {
     expect(init).toMatchObject({ redirect: "error", cache: "no-store" });
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(body).toContain("message.done");
-    if (mode === "success") expect(body).toContain("safe-answer [redacted]");
+    if (mode === "success" || mode === "development-http") expect(body).toContain("safe-answer [redacted]");
     const visible = JSON.stringify([body, log.mock.calls, warn.mock.calls, init?.body]);
     expect(visible).not.toContain(fixture.key);
+    expect(visible).not.toContain(fixture.origin);
     expect(visible).not.toMatch(/raw-upstream-diagnostic|server-channel.invalid|untrusted-client-key|untrusted.invalid/);
     expect(log).not.toHaveBeenCalled();
   });

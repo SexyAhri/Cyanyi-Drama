@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   attachSessionCookie: vi.fn((response: Response) => response),
@@ -40,6 +40,8 @@ import { AdminRequiredError } from "@/lib/server/auth";
 import { GET, PUT } from "./route";
 
 describe("channel administration", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.ensureAnonymousUser.mockResolvedValue({
@@ -151,6 +153,26 @@ describe("channel administration", () => {
     expect(payload.channels[0].models[0].capabilities.modalities).toContain("image");
     expect(JSON.stringify(payload)).not.toMatch(/private\.test|internal|ciphertext|mediaTemplate|apiKeyCount/);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
+  });
+
+  it("keeps a development HTTP channel's keys only at the same address", async () => {
+    const origin = "http://192.0.2.88:15000";
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", origin);
+    mocks.txChannelFindFirst.mockResolvedValue({
+      id: "channel-1", baseUrl: origin + "/v1", encryptedApiKeys: "ciphertext",
+    });
+    mocks.txChannelUpdate.mockResolvedValue({ id: "channel-1" });
+    const save = (path: string) => PUT(new Request("http://localhost/api/channels", {
+      method: "PUT", body: JSON.stringify({
+        id: "channel-1", name: "Channel", protocol: "openai-compatible", baseUrl: origin + path,
+      }),
+    }));
+    expect((await save("/v1/")).status).toBe(200);
+    expect((await save("/other")).status).toBe(400);
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await save("/v1")).status).toBe(400);
+    expect(mocks.txChannelUpdate).toHaveBeenCalledOnce();
   });
 
   it("does not move stored credentials to a new base URL", async () => {

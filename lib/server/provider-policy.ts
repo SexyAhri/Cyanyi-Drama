@@ -1,20 +1,28 @@
-import { isCredentialTransportAllowed, providerBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
+import { channelBaseUrl, isChannelTransport, isCredentialTransportAllowed, providerDestinationChanged } from "@/lib/providers/endpoint";
 
 export class ProviderEndpointError extends Error {}
 
+function includesOrigin(list: string | undefined, origin: string) {
+  return list?.split(",").some(value => channelBaseUrl(value) === origin);
+}
+
 function assertAllowedOrigin(url: URL) {
+  if (!isCredentialTransportAllowed(url) &&
+      !includesOrigin(process.env.PROVIDER_DEV_HTTP_ORIGINS, url.origin)) {
+    throw new ProviderEndpointError("请使用 HTTPS，或在本地开发配置 PROVIDER_DEV_HTTP_ORIGINS 中允许该 HTTP 来源");
+  }
   const configured = process.env.PROVIDER_ALLOWED_ORIGINS?.trim();
-  if (!configured) return;
-  const allowed = configured.split(",").some(value => providerBaseUrl(value) === url.origin);
-  if (!allowed) throw new ProviderEndpointError("渠道地址不在服务器允许的来源列表中");
+  if (configured && !includesOrigin(configured, url.origin)) {
+    throw new ProviderEndpointError("渠道地址不在服务器允许的来源列表中");
+  }
 }
 
 export function requireProviderBaseUrl(value: string) {
-  const normalized = providerBaseUrl(value);
+  const normalized = channelBaseUrl(value);
   if (!normalized) throw new ProviderEndpointError(
     process.env.NODE_ENV === "production"
       ? "请使用 HTTPS 渠道地址，不要包含账号、密码、查询参数或片段"
-      : "请使用 HTTPS 或本机回环 HTTP 地址，不要包含账号、密码、查询参数或片段",
+      : "请使用 HTTP 或 HTTPS 渠道地址，不要包含账号、密码、查询参数或片段",
   );
   assertAllowedOrigin(new URL(normalized));
   return normalized;
@@ -40,7 +48,7 @@ export function assertProviderDestination(target: string | URL, baseUrl?: string
   } catch {
     throw new ProviderEndpointError("模型请求地址无效");
   }
-  if (!isCredentialTransportAllowed(url) || hasCredentialQuery(url) ||
+  if (!isChannelTransport(url) || hasCredentialQuery(url) ||
       (url.protocol === "https:" && process.env.NODE_TLS_REJECT_UNAUTHORIZED?.trim() === "0") ||
       (baseUrl !== undefined && url.origin !== new URL(requireProviderBaseUrl(baseUrl)).origin)) {
     throw new ProviderEndpointError("已阻止向未授权的地址发送模型请求");

@@ -25,9 +25,29 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("models route", () => {
+  it("retrieves models from a developer-authorized HTTP gateway using its saved key", async () => {
+    const origin = "http://192.0.2.88:15000";
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("PROVIDER_DEV_HTTP_ORIGINS", origin);
+    mocks.channelFindFirst.mockResolvedValue({
+      baseUrl: origin + "/v1", protocol: "openai-compatible", encryptedApiKeys: "ciphertext",
+    });
+    const upstream = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ data: [{ id: "fixture-model" }] }),
+    );
+    const response = await POST(new Request("http://localhost/api/models", {
+      method: "POST", body: JSON.stringify({ channelId: "channel", baseUrl: origin + "/v1/" }),
+    }));
+    expect(response.status).toBe(200);
+    expect(upstream.mock.calls[0][0]).toBe(origin + "/v1/models");
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer stored-key");
+    expect(await response.text()).toContain("fixture-model");
+  });
+
   it("requires fresh credentials before using a different endpoint", async () => {
     mocks.channelFindFirst.mockResolvedValue({
       baseUrl: "https://original.test/v1", protocol: "openai-compatible", encryptedApiKeys: "ciphertext",

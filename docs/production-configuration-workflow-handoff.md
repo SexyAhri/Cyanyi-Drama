@@ -1,5 +1,13 @@
 # 制作配置与工作流优化交接
 
+## 本地开发的 HTTP 模型渠道
+
+渠道解析和请求出口原来都拒绝远程 HTTP。本地 Web 和 Worker 现在按 `PROVIDER_DEV_HTTP_ORIGINS` 中的协议、主机和端口授权，仍受全局来源限制。生产环境拒绝 HTTP，登录和支付规则未变。使用方法见[模型渠道配置](model-catalog-configuration.md#渠道地址与凭据)。
+
+- 隔离的开发服务连接临时 PostgreSQL、Redis 和本机 HTTP 测试网关。Chrome 验证原地址留空保存、拉取模型和修改地址后要求新密钥。长模型名曾导致 320px 弹窗内容横向溢出 23px，修复后 1440、390、320px 均无横向溢出。
+- 聊天接口通过 SDK 发出一次请求，收到流式回复，过滤上游回显的测试密钥并产生一条测试用量记录。未授权端口、变化的任务地址以及生产模式下的 HTTP 均被拒绝。全量测试 306 个文件、1,818 项通过，TypeScript 与改动文件 ESLint 通过。
+- 已清理隔离服务和容器。本机渠道来源仅在开发配置中添加并离线验证，未改实际渠道、调用外部模型或重启现有 Worker。开发中已经运行的 Worker 需重启才能加载新配置。
+
 ## 1.1.1 剧本创作与交付
 
 已核对开发服务、现有编辑器和工作区变更。沿用原生输入、版本切换和保存链路，浏览器验收使用独立示例数据。交付范围为整个工作区有效改动的本地模块提交。
@@ -38,7 +46,7 @@ S4 已完成。临时库部署 27 个迁移。实测不受信任的 TLS 证书�
 
 全量 Vitest 306 个文件、1,813 项通过。独立生产构建通过，生成 52 个静态页面。复核 164 个相关源码与测试文件均与生产构建副本一致。并行编辑器改动更新后，在项目根目录重跑全库 ESLint、TypeScript 和本次差异空白检查均通过。隔离证据位于 `artifacts/net-guard-1222/`，主要包括 `full-verified.log`、`build4.log`、`production-api-final.log`、`browser-prod4.log`、`browser-redirect-final.log`、`chat-transport-final.log`、`admin-secrets.log`、`worker-cli.log`、`nginx-live.log` 和三种宽度的渠道弹窗截图。
 
-上线前按 [DEPLOYMENT.md](../DEPLOYMENT.md) 设置受信代理、安全访问日志、Web 和 Worker 一致的 `APP_SECRET` 及 `PROVIDER_ALLOWED_ORIGINS`。先在私有网络完成管理员初始化。已有库不能直接替换加密密钥，需先备份并迁移。旧的非回环 HTTP 渠道会被拒绝，改为可信 HTTPS 后重新输入新凭据并吊销旧凭据。本次未部署公网、重启用户服务或修改真实配置，未接入真实 CDN、支付、邮件、OAuth 或模型提供商。
+上线前按 [DEPLOYMENT.md](../DEPLOYMENT.md) 设置受信代理、安全访问日志、Web 和 Worker 一致的 `APP_SECRET` 及 `PROVIDER_ALLOWED_ORIGINS`。先在私有网络完成管理员初始化。已有库不能直接替换加密密钥，需先备份并迁移。生产环境会拒绝已有的 HTTP 渠道，改为可信 HTTPS 后重新输入新凭据并吊销旧凭据。本次未部署公网、重启用户服务或修改真实配置，未接入真实 CDN、支付、邮件、OAuth 或模型提供商。
 
 ## 创作工作台
 

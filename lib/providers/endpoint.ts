@@ -1,21 +1,32 @@
-/** Shared by the channel editor and server. Only the server can authorize an origin. */
-export function providerBaseUrl(value: string) {
+function normalizeBaseUrl(value: string, transport: (url: URL) => boolean) {
   const trimmed = value.trim();
   if (!/^https?:\/\/[^/]/i.test(trimmed) || /[?#\\\s*]/.test(trimmed)) return null;
   try {
     const url = new URL(trimmed);
-    if (!isCredentialTransportAllowed(url)) return null;
+    if (!transport(url)) return null;
     return url.href.replace(/\/+$/, "");
   } catch {
     return null;
   }
 }
 
-export function isCredentialTransportAllowed(url: URL) {
+export function providerBaseUrl(value: string) {
+  return normalizeBaseUrl(value, isCredentialTransportAllowed);
+}
+
+/** Format check only. The server authorizes individual HTTP model origins. */
+export function channelBaseUrl(value: string) {
+  return normalizeBaseUrl(value, isChannelTransport);
+}
+
+export function isChannelTransport(url: URL) {
   if (url.username || url.password || url.hash) return false;
-  if (url.protocol === "https:") return true;
-  return process.env.NODE_ENV !== "production" && url.protocol === "http:" &&
-    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  return url.protocol === "https:" || (process.env.NODE_ENV !== "production" && url.protocol === "http:");
+}
+
+export function isCredentialTransportAllowed(url: URL) {
+  return isChannelTransport(url) &&
+    (url.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
 }
 
 // Let administrators repair old HTTP channels without disclosing legacy tokens.
@@ -31,6 +42,6 @@ export function endpointForEditor(value: string | null | undefined) {
 }
 
 export function providerDestinationChanged(stored: string, proposed: string) {
-  const original = providerBaseUrl(stored);
-  return !original || original !== providerBaseUrl(proposed);
+  const original = channelBaseUrl(stored);
+  return !original || original !== channelBaseUrl(proposed);
 }

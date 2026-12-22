@@ -24,7 +24,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
-import { providerBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
+import { channelBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
 import { submitCredentials } from "@/lib/auth/credential-request";
 import { TableRow, TableCell } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -138,7 +138,8 @@ export const ChannelSettingsPanel = forwardRef<
   const [catalogModels, setCatalogModels] = useState<Array<{ id: string; name: string; enabled: boolean; capabilities: string[] }>>([]);
   const [catalogError, setCatalogError] = useState("");
   const saved = draft && editorMode === "edit" ? channels.find(item => item.id === draft.id) : undefined;
-  const invalidEndpoint = !!draft && !providerBaseUrl(draft.baseUrl);
+  const endpoint = draft && channelBaseUrl(draft.baseUrl);
+  const invalidEndpoint = !!draft && !endpoint;
   const needsNewKey = !!(draft && saved && !invalidEndpoint && providerDestinationChanged(saved.baseUrl, draft.baseUrl));
   const endpointError = invalidEndpoint ? copy.settingsChannelUnsafeUrl
     : needsNewKey && !draft?.apiKey.trim() ? copy.settingsChannelRekey : "";
@@ -714,7 +715,7 @@ export const ChannelSettingsPanel = forwardRef<
                     autoComplete="off"
                     spellCheck={false}
                     aria-invalid={invalidEndpoint}
-                    aria-describedby={endpointError ? "channel-endpoint-error" : undefined}
+                    aria-describedby={endpointError ? "channel-endpoint-error" : endpoint?.startsWith("http:") ? "channel-endpoint-hint" : undefined}
                     onChange={(event) =>
                       setDraft((current) =>
                         current
@@ -735,9 +736,13 @@ export const ChannelSettingsPanel = forwardRef<
                     }
                     value={draft.baseUrl}
                   />
-                  {endpointError && (
+                  {endpointError ? (
                     <p className="text-xs text-destructive" id="channel-endpoint-error" role="alert">
                       {endpointError}
+                    </p>
+                  ) : endpoint?.startsWith("http:") && (
+                    <p className="text-xs text-muted-foreground" id="channel-endpoint-hint">
+                      {copy.settingsChannelHttpWarning}
                     </p>
                   )}
                 </div>
@@ -1212,9 +1217,9 @@ function ModelRow({
   return (
     <div
       aria-label={model.name}
-      className="flex items-center justify-between gap-2 rounded-lg px-1 py-1"
+      className="flex min-w-0 items-center justify-between gap-2 rounded-lg px-1 py-1"
     >
-      <span className="min-w-0 truncate text-sm font-medium">{model.name}</span>
+      <span className="min-w-0 truncate text-sm font-medium" title={model.name}>{model.name}</span>
       <Button
         aria-label={`${copy.settingsDeleteChannel}: ${model.name}`}
         className="text-destructive hover:text-destructive"
