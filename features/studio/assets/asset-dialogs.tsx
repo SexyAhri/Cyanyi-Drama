@@ -33,15 +33,19 @@ export function AssetEntityDialog({
   locale,
   onCompleted,
   projectId,
+  initialName,
+  onCreated,
 }: {
   kind: StudioAssetKind;
   locale: StudioLocale;
   onCompleted: () => Promise<unknown> | void;
   projectId: string;
+  initialName?: string;
+  onCreated?: (id: string) => void;
 }) {
   const copy = getStudioCopy(locale);
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName ?? "");
   const [description, setDescription] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -49,16 +53,19 @@ export function AssetEntityDialog({
     if (!name.trim()) return;
     setIsSubmitting(true);
     try {
-      await upsertStudioAssetEntity(projectId, {
+      const result = await upsertStudioAssetEntity(projectId, {
         kind,
         name: name.trim(),
         summary: description.trim() || undefined,
       });
       toast.success(copy.assetCreated);
       setOpen(false);
-      setName("");
+      setName(initialName ?? "");
       setDescription("");
       await onCompleted();
+      const saved = "characters" in result ? result.characters : "locations" in result ? result.locations : result.props;
+      const entity = saved.find(record => record.name === name.trim());
+      if (entity) onCreated?.(entity.id);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : copy.actionFailed);
     } finally {
@@ -68,9 +75,9 @@ export function AssetEntityDialog({
 
   return (
     <Dialog onOpenChange={setOpen} open={open}>
-      <DialogTrigger render={<Button size="sm" />}>
+      <DialogTrigger render={<Button size="sm" variant={initialName ? "outline" : "default"} />}>
         <Plus className="size-4" />
-        {copy.addAsset}
+        {initialName ? `${assetKindLabel(locale, kind)} · ${initialName}` : copy.addAsset}
       </DialogTrigger>
       <DialogContent className="rounded-lg sm:max-w-md">
         <DialogHeader>
@@ -85,6 +92,7 @@ export function AssetEntityDialog({
             <Input
               autoFocus
               disabled={isSubmitting}
+              readOnly={Boolean(initialName)}
               maxLength={160}
               onChange={(event) => setName(event.target.value)}
               value={name}
@@ -378,7 +386,7 @@ export function ExtractAssetsDialog({
   );
 }
 
-function assetKindLabel(locale: StudioLocale, kind: StudioAssetKind) {
+export function assetKindLabel(locale: StudioLocale, kind: StudioAssetKind) {
   const copy = getStudioCopy(locale);
   if (kind === "character") return copy.characterAssets;
   if (kind === "location") return copy.locationAssets;

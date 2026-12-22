@@ -3,11 +3,24 @@ import { describe, expect, it } from "vitest";
 import type { MediaTask } from "@/lib/media/task-contract";
 import type { ProjectAssetCatalog } from "../types";
 import {
+  assetImageState,
+  buildAllAssetEntities,
   buildStudioAssetEntities,
+  referencedAssets,
   getProjectSourceAssets,
 } from "./asset-view-model";
 
 describe("studio asset view model", () => {
+  it("links by kind and exact alias while keeping missing entities explicit", () => {
+    const catalog = createCatalog();
+    catalog.characters[0].aliases = ["Key", "小林"];
+    const entities = buildAllAssetEntities(catalog);
+    const refs = referencedAssets(entities, {
+      characters: ["小林", "小林 ", "小"], locationName: "Key", props: ["Key"],
+    });
+    expect(refs.map(ref => ref.entity?.kind)).toEqual(["character", undefined, undefined, "prop"]);
+    expect(assetImageState(refs[0].entity!).selected?.assetId).toBe("asset-character");
+  });
   it("maps selected character appearances to their owned media", () => {
     const catalog = createCatalog();
     const [character] = buildStudioAssetEntities(catalog, "character");
@@ -19,7 +32,8 @@ describe("studio asset view model", () => {
         url: "https://media.test/character.png",
       }),
     ]);
-    expect(character.generationPrompt).toContain("角色名称：Lin");
+    expect(character.generationPrompt).toContain("Lin");
+    expect(character.generationPrompt).toContain("全身三视图");
   });
 
   it("does not render appearance placeholders after their media was deleted", () => {
@@ -63,7 +77,7 @@ describe("studio asset view model", () => {
     },
   );
 
-  it("builds a character prompt from the selected appearance and full profile", () => {
+  it("uses the selected appearance and omits non-visual story details", () => {
     const catalog = createCatalog();
     catalog.characters[0].introduction = "A disciplined swordsman";
     catalog.characters[0].profile = {
@@ -88,16 +102,8 @@ describe("studio asset view model", () => {
 
     const [character] = buildStudioAssetEntities(catalog, "character");
 
-    expect(character.generationPrompt).toBe(
-      [
-        "角色名称：Lin",
-        "视觉设定：Black ceremonial armor",
-        "角色描述：A disciplined swordsman",
-        "详细设定：",
-        "identity：Sect leader",
-        "techniques：Moon Cut；Cloud Step",
-      ].join("\n"),
-    );
+    expect(character.generationPrompt).toContain("Lin，Black ceremonial armor");
+    expect(character.generationPrompt).not.toMatch(/Moon Cut|Sect leader|techniques|详细设定/);
     expect(character.generationPrompt).not.toContain("Old blue robes");
   });
 
@@ -127,10 +133,9 @@ describe("studio asset view model", () => {
     expect(character.visualProfile?.spec.visualIdentity).toBe(
       "Silver-haired swordsman",
     );
-    expect(character.generationPrompt).toContain("已锁定视觉设定：");
-    expect(character.generationPrompt).toContain(
-      "一致性规则：Keep the clasp；Keep the angular face",
-    );
+    expect(character.generationPrompt).toContain("Layered black silk robes");
+    expect(character.generationPrompt).toContain("Silver crescent clasp");
+    expect(character.generationPrompt).not.toMatch(/已锁定视觉设定|一致性规则|inferred/);
     expect(character.generationPrompt).not.toContain("modern business suit");
   });
 
@@ -141,12 +146,8 @@ describe("studio asset view model", () => {
       "chinese-ink",
     );
 
-    expect(character.generationPrompt).toContain(
-      "项目统一画风（最高优先级）：中国水墨动画风格",
-    );
-    expect(character.generationPrompt.indexOf("项目统一画风")).toBeLessThan(
-      character.generationPrompt.indexOf("角色名称"),
-    );
+    expect(character.generationPrompt).toMatch(/^中国水墨动画风格，/);
+    expect(character.generationPrompt).not.toContain("最高优先级");
   });
 
   it("builds prompts for locations and props from their existing records", () => {
@@ -192,17 +193,12 @@ describe("studio asset view model", () => {
     const [location] = buildStudioAssetEntities(catalog, "location");
     const [prop] = buildStudioAssetEntities(catalog, "prop");
 
-    expect(location.generationPrompt).toContain(
-      "视觉设定：Night version with silver lanterns",
-    );
-    expect(location.generationPrompt).toContain(
-      "场景描述：A vast ceremonial hall above the clouds",
-    );
-    expect(prop.generationPrompt).toContain(
-      "道具描述：A bronze key with a cracked jade inset",
-    );
-    expect(prop.generationPrompt).toContain("material：bronze");
-    expect(prop.generationPrompt).toContain("worn：true");
+    expect(location.generationPrompt).toContain("Night version with silver lanterns");
+    expect(location.generationPrompt).toContain("A vast ceremonial hall above the clouds");
+    expect(location.generationPrompt).toContain("固定机位，无人空镜");
+    expect(prop.generationPrompt).toContain("A bronze key with a cracked jade inset");
+    expect(prop.generationPrompt).toContain("纯白背景，单件道具");
+    expect(prop.generationPrompt).not.toMatch(/material：|worn：/);
   });
 
   it("does not render empty location image records as media candidates", () => {

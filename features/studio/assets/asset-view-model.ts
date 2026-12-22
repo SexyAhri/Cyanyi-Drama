@@ -1,4 +1,5 @@
 import type { ProjectAssetCatalog, ProjectMediaAsset } from "../types";
+import { characterReference } from "@/lib/assets/character-reference";
 import type { MediaTask } from "@/lib/media/task-contract";
 import {
   parseAssetVisualProfile,
@@ -19,6 +20,7 @@ export type StudioAssetCandidate = {
 
 export type StudioAssetEntity = {
   id: string;
+  aliases?: string[];
   description: string | null;
   generationPrompt: string;
   kind: StudioAssetKind;
@@ -50,6 +52,7 @@ export function buildStudioAssetEntities(
       const appearanceDescription = preferredDescription(character.appearances);
       return {
         id: character.id,
+        aliases: character.aliases,
         description: character.introduction,
         generationPrompt: buildAssetGenerationPrompt({
           kind,
@@ -162,6 +165,44 @@ export function buildStudioAssetEntities(
         })),
     };
   });
+}
+
+export const domainKinds = ["character", "location", "prop"] as const;
+export type AssetFilter = "all" | "missing" | "failed" | "episode";
+
+export function buildAllAssetEntities(catalog: ProjectAssetCatalog, style?: string, tasks?: MediaTask[]) {
+  return domainKinds.flatMap(kind => buildStudioAssetEntities(catalog, kind, style, tasks));
+}
+
+export function latestEntityTask(entity: StudioAssetEntity, tasks: MediaTask[]) {
+  const targets = new Set([entity.id, ...entity.candidates.map(candidate => candidate.id)]);
+  return tasks.filter(task =>
+    task.kind === "image" && task.targetId && targets.has(task.targetId),
+  ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+}
+
+export function assetImageState(entity: StudioAssetEntity) {
+  const available = entity.candidates.filter(candidate => candidate.url);
+  const selected = available.find(candidate => candidate.selected);
+  return { available, selected, preview: selected ?? available[0] };
+}
+
+export function referencedAssets(
+  entities: StudioAssetEntity[],
+  usage: { characters: string[]; props: string[]; locations?: string[]; locationName?: string | null },
+) {
+  const people = entities.filter(entity => entity.kind === "character");
+  const names = {
+    character: usage.characters,
+    location: usage.locations ?? (usage.locationName ? [usage.locationName] : []),
+    prop: usage.props,
+  };
+  return domainKinds.flatMap(kind => [...new Set(names[kind].map(name => name.trim()).filter(Boolean))].map(name => {
+    const entity = kind === "character"
+      ? characterReference(people, name)
+      : entities.find(item => item.kind === kind && item.name.trim() === name);
+    return { name, kind, entity };
+  }));
 }
 
 export function getProjectSourceAssets(

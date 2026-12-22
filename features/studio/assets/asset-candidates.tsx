@@ -41,6 +41,8 @@ import type {
   StudioAssetEntity,
 } from "./asset-view-model";
 
+export const assetThumbnailGrid = "grid grid-cols-[repeat(auto-fill,min(100%,16rem))] items-start gap-3";
+
 export function AssetCandidateGrid({
   deletingAssetId,
   entity,
@@ -77,7 +79,8 @@ export function AssetCandidateGrid({
 
   if (!entity.candidates.length && !unmatchedTasks.length) {
     return (
-      <div className="flex min-h-48 items-center justify-center border-y px-6 text-center text-sm text-muted-foreground">
+      <div className="flex items-center gap-2 py-1 text-sm text-muted-foreground">
+        <ImageIcon className="size-4" />
         {copy.noCandidates}
       </div>
     );
@@ -85,7 +88,7 @@ export function AssetCandidateGrid({
 
   return (
     <>
-      <div className="grid items-start gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+      <div className={assetThumbnailGrid}>
         {entity.candidates.map((candidate) => {
           const task = visibleTasks.find(
             (item) =>
@@ -195,8 +198,8 @@ function Candidate({
         candidate.selected && "border-foreground/40 ring-1 ring-foreground/15",
       )}
     >
-      <div className="relative bg-muted/35">
-        <AspectRatio ratio={4 / 3}>
+      <div className="bg-muted/35">
+        <AspectRatio ratio={16 / 9}>
           {candidate.url ? (
             <button
               aria-label={copy.previewMedia}
@@ -224,18 +227,21 @@ function Candidate({
             </div>
           )}
         </AspectRatio>
-        {candidate.selected ? (
-          <Badge className="absolute top-2 left-2" variant="secondary">
+      </div>
+      <figcaption className="flex min-h-10 flex-wrap items-center gap-1 border-t px-2 py-1">
+        {candidate.selected && (
+          <Badge variant="secondary">
             <Check className="size-3" />
             {copy.selectedAsset}
           </Badge>
-        ) : null}
-      </div>
-      <figcaption className="flex min-h-11 items-center gap-2 border-t px-2.5 py-1.5">
-        <StatusIndicator
-          locale={locale}
-          status={runtimeStatusToStageStatus(status)}
-        />
+        )}
+        {(!candidate.selected || status !== "succeeded") && (
+          <StatusIndicator
+            compact={Boolean(candidate.url && candidate.assetId && status === "succeeded")}
+            locale={locale}
+            status={runtimeStatusToStageStatus(status)}
+          />
+        )}
         <div className="ml-auto flex items-center gap-0.5">
           {candidate.url && candidate.assetId && !candidate.selected ? (
             <Button
@@ -312,7 +318,7 @@ function PendingCandidate({
 }) {
   return (
     <figure className="overflow-hidden rounded-lg border bg-card">
-      <AspectRatio ratio={4 / 3}>
+      <AspectRatio ratio={16 / 9}>
         <div className="flex size-full items-center justify-center bg-muted/35">
           {task.status === "queued" || task.status === "running" ? (
             <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
@@ -321,7 +327,7 @@ function PendingCandidate({
           )}
         </div>
       </AspectRatio>
-      <figcaption className="flex min-h-11 items-center border-t px-2.5 py-1.5">
+      <figcaption className="flex min-h-10 items-center border-t px-2 py-1">
         <StatusIndicator
           locale={locale}
           status={runtimeStatusToStageStatus(task.status)}

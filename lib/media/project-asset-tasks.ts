@@ -4,13 +4,13 @@ import { resolveProductionRequestConfiguration, productionConfigurationFingerpri
 import type { ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
 import { resolveVideoProductionCapabilities, videoProductionIssues, normalizeVideoProductionParameters, type VideoProductionCapabilities } from "./video-production-capabilities";
 import { resolveVideoVoiceReferences } from "./video-voice-references";
+import { characterReference } from "@/lib/assets/character-reference";
 
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { createMediaTask } from "./task-contract";
 import { createDatabaseMediaTaskStore } from "./task-store";
 import { enqueuePersistedMediaTask } from "./task-submit";
-import { lockVideoAudioPerformance } from "./director-prompt-locks";
 import { getAutoDlWorkflow } from "@/lib/providers/media/autodl-comfyui-workflows";
 import { autoDlResolution } from "@/lib/providers/media/autodl-comfyui";
 import { BillingError } from "@/lib/billing/service";
@@ -23,13 +23,10 @@ import { isMediaChannelProtocol } from "@/lib/providers/media/registry";
 import type { ChannelProtocol } from "@/lib/agent/provider-types";
 import type { MediaReferenceImage, MediaReferenceAudio } from "@/lib/providers/media/types";
 import { sanitizeMediaPrompt } from "@/lib/media/provider-prompt-safety";
-import {
-  applyProjectArtStyle,
-  getProjectArtStyleLabel,
-} from "@/lib/projects/art-style";
+import { getAssetEraPrompt, prepareAssetImagePrompt } from "@/lib/assets/generation-prompt";
+import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
 import type { MediaGenerationDefaults } from "@/lib/settings/runtime-contract";
 import {
-  getStoryWorldDirective,
   loadProjectAssetStoryWorldContext,
   type AssetStoryWorldContext,
 } from "@/lib/assets/story-world";
@@ -61,6 +58,47 @@ type CreateProjectImageTaskInput = {
   targetAppearanceId?: string;
   idempotencyKey?: string;
 };
+
+const maxAssetReferences = 9;
+
+export function projectImageParameters(input: Pick<CreateProjectImageTaskInput, "ratio" | "resolution" | "mediaDefaults">) {
+  return {
+    ratio: input.ratio ?? input.mediaDefaults?.imageGenerationRatio ?? "1:1",
+    resolution: input.resolution ?? input.mediaDefaults?.imageGenerationResolution ?? "1k",
+    count: input.mediaDefaults?.imageGenerationCount ?? 1,
+    n: input.mediaDefaults?.imageGenerationCount ?? 1,
+    quality: input.mediaDefaults?.imageGenerationQuality ?? "high",
+    format: "png",
+  };
+}
+
+/** Build the same asset sheet for the asset editor and canvas, without creating a candidate. */
+export async function prepareProjectImageRequest(
+  input: CreateProjectImageTaskInput,
+  canvasReferences?: MediaReferenceImage[],
+) {
+  if (canvasReferences && canvasReferences.length > maxAssetReferences)
+    throw new ProjectAssetTaskError(`资产图片最多支持 ${maxAssetReferences} 张参考图，请减少引用`, 400);
+  const assetTarget = await loadAssetTargetContext(input);
+  const storyWorld = await loadProjectAssetStoryWorldContext({
+    userId: input.userId,
+    projectId: input.projectId,
+    assetName: assetTarget.name,
+    assetFacts: assetTarget.facts,
+  });
+  const artStyle = await loadProjectArtStyle(input.projectId);
+  const explicitReferenceImages = canvasReferences ?? (input.referenceAssetIds?.length
+    ? await findExplicitReferenceImages(input)
+    : []);
+  const selectedReferenceImages = input.useSelectedReference
+    ? await findSelectedReferenceImages(input)
+    : [];
+  return {
+    prompt: prepareAssetImagePrompt(input.prompt, artStyle, storyWorld.lock),
+    parameters: projectImageParameters(input),
+    referenceImages: [...explicitReferenceImages, ...selectedReferenceImages].slice(0, maxAssetReferences),
+  };
+}
 
 export async function createProjectImageTask(
   input: CreateProjectImageTaskInput,
@@ -95,25 +133,8 @@ export async function createProjectImageTask(
         entity: { id: existing.targetId, entityType: existing.targetType },
       };
   }
-  const assetTarget = await loadAssetTargetContext(input);
-  const storyWorld = await loadProjectAssetStoryWorldContext({
-    userId: input.userId,
-    projectId: input.projectId,
-    assetName: assetTarget.name,
-    assetFacts: assetTarget.facts,
-  });
-  const explicitReferenceImages = input.referenceAssetIds?.length
-    ? await findExplicitReferenceImages(input)
-    : [];
-  const selectedReferenceImages = input.useSelectedReference
-    ? await findSelectedReferenceImages(input)
-    : [];
+  const { prompt, parameters, referenceImages } = await prepareProjectImageRequest(input);
   const entity = await createTargetEntity(input);
-  const artStyle = await loadProjectArtStyle(input.projectId);
-  const referenceImages = [
-    ...explicitReferenceImages,
-    ...(input.useSelectedReference ? selectedReferenceImages : []),
-  ].slice(0, 9);
   const task = createMediaTask({
     id: `media_task_${randomUUID()}`,
     projectId: input.projectId,
@@ -127,23 +148,8 @@ export async function createProjectImageTask(
     protocol: channel.protocol,
     model: input.model,
     request: {
-      prompt: applyProjectArtStyle(
-        [
-          getStoryWorldDirective(storyWorld.lock, "zh"),
-          withAssetContinuityRequirements(input.targetType, input.prompt),
-        ].join("\n"),
-        artStyle,
-        "zh",
-      ),
-      ratio: input.ratio ?? input.mediaDefaults?.imageGenerationRatio ?? "1:1",
-      resolution:
-        input.resolution ??
-        input.mediaDefaults?.imageGenerationResolution ??
-        "1k",
-      count: input.mediaDefaults?.imageGenerationCount ?? 1,
-      n: input.mediaDefaults?.imageGenerationCount ?? 1,
-      quality: input.mediaDefaults?.imageGenerationQuality ?? "high",
-      format: "png",
+      prompt,
+      ...parameters,
       ...(referenceImages.length ? { referenceImages } : {}),
     },
   });
@@ -264,22 +270,8 @@ export async function createStoryboardPanelImageTask(input: {
     props: parseStringArray(panel.propsJson),
     locationName: panel.locationName,
   });
-  const generationPrompt = withStoryboardImageContinuityRequirements({
-    prompt: reconcileStoryboardPromptTime(
-      compileStoryboardEventBlueprint(prompt, panel),
-      panel.storyboard.episode,
-    ),
-    characters: parseStringArray(panel.charactersJson),
-    props: parseStringArray(panel.propsJson),
-    locationName: panel.locationName,
-    environmentDirective: storyboardEnvironmentDirective(
-      panel,
-      panel.storyboard.episode,
-    ),
-  });
   const compiledPrompt = compileStoryboardProductionPrompt(
-    generationPrompt,
-    productionDesign,
+    prompt, panel, productionDesign, referenceImages.length > 0,
   );
   const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
   assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
@@ -444,7 +436,10 @@ export async function createStoryboardPanelVideoTask(input: {
     action: panel.description,
     durationSeconds,
     maxDurationSeconds: limits.maxDurationSeconds,
-    prompt: lockVideoAudioPerformance(rawBasePrompt, { ...panel, soundPolicy: productionConfiguration.sound }),
+    minDurationSeconds: productionCapabilities.minDurationSeconds,
+    durationOptions: productionCapabilities.durationOptions,
+    prompt: rawBasePrompt,
+    audio: { ...panel, soundPolicy: productionConfiguration.sound },
   });
   if (input.mode === "first-last" && segments.length > 1)
     throw new ProjectAssetTaskError(
@@ -533,6 +528,8 @@ export async function createStoryboardPanelVideoTask(input: {
     0,
     limits.maxReferenceImages,
   );
+  const frameIssue = requiredVideoFrameIssue(channel.protocol, input.model, input.mode, selectedReferences.length);
+  if (frameIssue) throw new ProjectAssetTaskError(frameIssue.message, 400);
   const generationId = input.idempotencyKey ?? randomUUID();
   const tasks = segments.map((segment) => {
     const parameters = normalizeVideoProductionParameters({ model: input.model, protocol: channel.protocol as ChannelProtocol, capabilities: productionCapabilities, ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9", resolution: input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p", durationSeconds: segment.durationSeconds, mode: input.mode, referenceAudioCount: referenceAudios.length });
@@ -599,6 +596,20 @@ export async function createStoryboardPanelVideoTask(input: {
       })),
     },
   };
+}
+
+function requiredVideoFrameIssue(
+  protocol: string | undefined,
+  model: string | undefined,
+  mode: string | undefined,
+  referenceCount: number,
+) {
+  if (protocol !== "autodl-comfyui" || !model) return;
+  const workflow = getAutoDlWorkflow(model);
+  if (workflow?.kind === "first-last-video" && mode !== "first-last")
+    return { blocking: true, code: "first_last_required", message: "该模型要求首尾帧，请关联下一镜并选用两张图片，或改用文生视频模型" };
+  if (workflow?.kind === "reference-video" && !referenceCount)
+    return { blocking: true, code: "missing_reference_frame", message: "该模型要求参考图，请选用一张图片或改用文生视频模型" };
 }
 
 export type StoryboardPromptPreview = {
@@ -726,7 +737,6 @@ export async function previewStoryboardPanelPrompt(input: {
   if (input.kind === "video") {
     const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
     const audioMode = soundPolicyAudioMode(productionConfiguration.sound);
-    const compiledPrompt = basePrompt ? lockVideoAudioPerformance(basePrompt, { ...panel, soundPolicy: productionConfiguration.sound }) : "";
     let limits = { maxDurationSeconds: 10, maxReferenceImages: 1 };
     let outputResolution = input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p";
     let productionCapabilities: VideoProductionCapabilities | undefined;
@@ -775,15 +785,23 @@ export async function previewStoryboardPanelPrompt(input: {
       action: panel.description,
       durationSeconds,
       maxDurationSeconds: limits.maxDurationSeconds,
-      prompt: compiledPrompt,
+      minDurationSeconds: productionCapabilities?.minDurationSeconds,
+      durationOptions: productionCapabilities?.durationOptions,
+      prompt: basePrompt,
+      audio: basePrompt ? { ...panel, soundPolicy: productionConfiguration.sound } : undefined,
     });
+    const compiledPrompt = segments.map(segment => segment.prompt).join("\n\n");
     let actualDurations = segments.map(segment => `${segment.durationSeconds}s`);
     if (productionCapabilities && videoProtocol && input.model) {
       try {
         const normalized = segments.map(segment => normalizeVideoProductionParameters({ model: input.model!, protocol: videoProtocol!, capabilities: productionCapabilities!, ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9", resolution: outputResolution, durationSeconds: segment.durationSeconds, mode: input.mode, referenceAudioCount }));
         actualDurations = normalized.map(item => item.duration);
         outputResolution = normalized[0].resolution;
-        if (normalized.some((item, index) => item.durationSeconds !== segments[index].durationSeconds)) issues.push({ blocking: false, code: "model_minimum_duration", message: `模型最短片段为 ${productionCapabilities.minDurationSeconds} 秒；实际请求：${actualDurations.join(" + ")}` });
+        if (normalized.reduce((sum, item) => sum + item.durationSeconds, 0) !== Math.round(durationSeconds)) {
+          const options = productionCapabilities.durationOptions;
+          const supported = options ? "模型可选 " + options.join("、") + " 秒" : "模型最短 " + productionCapabilities.minDurationSeconds + " 秒";
+          issues.push({ blocking: false, code: "model_minimum_duration", message: supported + "，实际请求 " + actualDurations.join(" + ") });
+        }
       } catch (error) { issues.push({ blocking: true, code: "unsupported_parameters", message: error instanceof Error ? error.message : "模型参数不支持" }); }
     }
     if (input.mode === "first-last" && segments.length > 1)
@@ -807,7 +825,7 @@ export async function previewStoryboardPanelPrompt(input: {
         value:
           segments.length === 1
             ? "完整视频提示词与镜头声音一起提交"
-            : "按模型上限本地拆分，每段提交完整视频提示词",
+            : "按模型上限分段，每段只提交对应的动作和台词",
       },
       {
         key: "shot_prompt",
@@ -848,19 +866,15 @@ export async function previewStoryboardPanelPrompt(input: {
       const firstFrameUrl = input.canvasReferences?.find(ref => ref.role === "first_frame")?.url ?? await mediaAssetUrl(panel.imageAsset);
       const firstExplicit = input.canvasReferences?.find(ref => ref.role === "first_frame");
       if (firstFrameUrl) previewReferences.push({ assetId: firstExplicit ? firstExplicit.assetId : panel.imageAsset?.id, url: firstFrameUrl, storageKey: (firstExplicit ? firstExplicit.storageKey : panel.imageAsset?.storageKey) ?? undefined, mimeType: (firstExplicit ? firstExplicit.mimeType : panel.imageAsset?.mimeType) ?? undefined, role: "first_frame" });
-      if (!firstFrameUrl && !input.canvasReferences?.length)
-        issues.push({
-          blocking: true,
-          code: "missing_reference_frame",
-          message: "参考图模式需要先选择当前镜头图片",
-        });
       referenceCount = firstFrameUrl && limits.maxReferenceImages > 0 ? 1 : 0;
       sources.push({
         key: "frame_mode",
         label: "画面参考",
-        value: firstFrameUrl
+        value: referenceCount
           ? `${referenceCount} 张分镜首帧（角色 / 场景 / 道具设定已用于生成该首帧）`
-          : "缺少当前镜头参考图",
+          : requiredVideoFrameIssue(videoProtocol, input.model, input.mode, referenceCount)
+            ? "待选择参考图"
+            : "文生视频",
       });
     }
     if (input.canvasReferences?.length) {
@@ -873,6 +887,8 @@ export async function previewStoryboardPanelPrompt(input: {
       if (referenceCount > limits.maxReferenceImages) issues.push({blocking:true,code:"canvas_reference_limit",message:`当前模型最多支持 ${limits.maxReferenceImages} 张图片，实际使用 ${referenceCount} 张`});
       sources.push({key:"canvas_references",label:"画布引用",value:`${referenceCount} 张图片（包含镜头默认首帧）`});
     }
+    const frameIssue = requiredVideoFrameIssue(videoProtocol, input.model, input.mode, referenceCount);
+    if (frameIssue) issues.push(frameIssue);
     sources.push(
       {
         key: "segments",
@@ -890,10 +906,17 @@ export async function previewStoryboardPanelPrompt(input: {
         value: `${audioMode} · ${soundPolicyInstructions(productionConfiguration.sound)}`,
       },
     );
+    // The worker applies the provider rewrite after reading the frozen request.
+    // Show that exact text while hashing the unmodified task payload below.
+    const outbound = segments.map(segment => sanitizeMediaPrompt(segment.prompt));
+    const safetyRewrites = outbound.flatMap(item => item.changes);
+    if (safetyRewrites.length) sources.push({
+      key: "safety_rewrite", label: "安全改写", value: `${safetyRewrites.length} 处敏感描述已替换`,
+    });
     return {
       basePrompt,
       compiledPrompt,
-      finalPrompt: compiledPrompt,
+      finalPrompt: outbound.map(item => item.prompt).join("\n\n"),
       issues,
       kind: "video",
       productionConfiguration,
@@ -912,8 +935,8 @@ export async function previewStoryboardPanelPrompt(input: {
       submissionMode: segments.length === 1 ? "compiled" : "segmented",
       referenceCount,
       maxDurationSeconds: limits.maxDurationSeconds,
-      segments,
-      safetyRewrites: [],
+      segments: segments.map((segment, index) => ({ ...segment, prompt: outbound[index].prompt })),
+      safetyRewrites,
       sources,
     };
   }
@@ -933,8 +956,6 @@ export async function previewStoryboardPanelPrompt(input: {
   });
   const references = [...(input.canvasReferences ?? []), ...supportingReferences].filter((ref,index,all)=>all.findIndex(other=>other.url===ref.url)===index);
   const referenceCount = references.length;
-  let compiledPrompt = "";
-  let generationPrompt = "";
   const sources: StoryboardPromptPreview["sources"] = [
     {
       key: "art_style",
@@ -944,7 +965,7 @@ export async function previewStoryboardPanelPrompt(input: {
     {
       key: "story_world",
       label: "故事时代",
-      value: productionDesign.storyWorldDirective,
+      value: getAssetEraPrompt(productionDesign.storyWorld.lock) || "不限",
     },
     {
       key: "visual_profiles",
@@ -963,24 +984,9 @@ export async function previewStoryboardPanelPrompt(input: {
     },
   ];
 
-  generationPrompt = withStoryboardImageContinuityRequirements({
-    prompt: reconcileStoryboardPromptTime(
-      compileStoryboardEventBlueprint(basePrompt, panel),
-      panel.storyboard.episode,
-    ),
-    characters,
-    props,
-    locationName: panel.locationName,
-    environmentDirective: storyboardEnvironmentDirective(
-      panel,
-      panel.storyboard.episode,
-    ),
-  });
-  compiledPrompt = compileStoryboardProductionPrompt(
-    generationPrompt,
-    productionDesign,
+  const compiledPrompt = compileStoryboardProductionPrompt(
+    basePrompt, panel, productionDesign, referenceCount > 0,
   );
-
   const sanitized = sanitizeMediaPrompt(compiledPrompt);
   const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
   const parameters = storyboardImageParameters(input);
@@ -1009,14 +1015,10 @@ export async function previewStoryboardPanelPrompt(input: {
 }
 
 function storyboardImageParameters(input: { ratio?: string; resolution?: string; mediaDefaults?: MediaGenerationDefaults }) {
-  return {
+  return projectImageParameters({
+    ...input,
     ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? input.mediaDefaults?.imageGenerationRatio ?? "16:9",
-    resolution: input.resolution ?? input.mediaDefaults?.imageGenerationResolution ?? "1k",
-    count: input.mediaDefaults?.imageGenerationCount ?? 1,
-    n: input.mediaDefaults?.imageGenerationCount ?? 1,
-    quality: input.mediaDefaults?.imageGenerationQuality ?? "high",
-    format: "png",
-  };
+  });
 }
 
 function parseDurationSeconds(value?: string) {
@@ -1078,7 +1080,6 @@ async function loadProjectArtStyle(projectId: string) {
 type StoryboardProductionDesign = {
   artStyle: string;
   storyWorld: AssetStoryWorldContext;
-  storyWorldDirective: string;
   visualProfiles: Array<{
     kind: "角色" | "场景" | "道具";
     name: string;
@@ -1111,7 +1112,6 @@ async function loadStoryboardProductionDesign(input: {
   return {
     artStyle,
     storyWorld,
-    storyWorldDirective: getStoryWorldDirective(storyWorld.lock, "zh"),
     visualProfiles,
   };
 }
@@ -1156,26 +1156,18 @@ async function loadStoryboardVisualProfiles(input: {
 
 function compileStoryboardProductionPrompt(
   prompt: string,
+  panel: StoryboardEventBlueprintPanel & {
+    storyboard: { episode: { description?: string | null; novelText?: string | null } };
+  },
   productionDesign: StoryboardProductionDesign,
+  hasReferences: boolean,
 ) {
-  const visualProfiles = productionDesign.visualProfiles.map(
-    compileStoryboardImageVisualProfile,
-  );
+  const frame = compileStoryboardEventBlueprint(prompt, panel, panel.storyboard.episode, hasReferences);
   const productionPrompt = [
-    productionDesign.storyWorldDirective,
-    ...(visualProfiles.length
-      ? [
-          "已确认资产视觉档案（永久身份硬约束；本镜临时状态不得改写这些设定）：",
-          ...visualProfiles,
-        ]
-      : []),
-    prompt,
-  ].join("\n");
-  return applyProjectArtStyle(
-    productionPrompt,
-    productionDesign.artStyle,
-    "zh",
-  );
+    frame,
+    ...productionDesign.visualProfiles.map(item => compileStoryboardImageVisualProfile(item, frame)),
+  ].filter(Boolean).join("\n");
+  return prepareAssetImagePrompt(productionPrompt, productionDesign.artStyle, productionDesign.storyWorld.lock);
 }
 
 type StoryboardEventBlueprintPanel = {
@@ -1199,33 +1191,29 @@ type StoryboardEventBlueprintPanel = {
 export function compileStoryboardEventBlueprint(
   userPrompt: string,
   panel: StoryboardEventBlueprintPanel,
+  episode?: { description?: string | null; novelText?: string | null },
+  hasReferences = false,
 ) {
-  const characters = parseStringArray(panel.charactersJson ?? null);
-  const props = parseStringArray(panel.propsJson ?? null);
-  const worldContext = asBlueprintRecord(
-    parseStoredJsonValue(panel.worldContextJson, {}),
-  );
-  const photographyRules = asBlueprintRecord(
-    parseStoredJsonValue(panel.photographyRules, {}),
-  );
-  const startState = asBlueprintRecord(
-    parseStoredJsonValue(panel.startStateJson, {}),
-  );
-  const referenceScopes = asBlueprintArray(worldContext.referenceScopes);
-  const environment = asBlueprintRecord(startState.environmentState);
-  const sections: string[] = [
-    "镜头起始画面：",
-    userPrompt,
-    `起始姿态：${formatBlueprintRecord(startState)}`,
-    `环境：${formatBlueprintRecord(environment)}`,
-    `场景：${panel.locationName?.trim() || "未指定"}`,
-    `角色：${characters.length ? characters.join("、") : "无明确出镜角色"}`,
-    `道具：${props.length ? props.join("、") : "无关键道具"}`,
-    ...formatReferenceScopes(referenceScopes),
-    ...formatImageCameraBlueprint(photographyRules),
-    "保留自然呼吸、重心与视线，让画面看起来是连续表演中的一帧；动作结果留给视频。",
-  ];
-  return sections.join("\n");
+  const worldContext = asBlueprintRecord(parseStoredJsonValue(panel.worldContextJson, {}));
+  const photography = asBlueprintRecord(parseStoredJsonValue(panel.photographyRules, {}));
+  const state = asBlueprintRecord(parseStoredJsonValue(panel.startStateJson, {}));
+  const pose = formatBlueprintRecord(state, ["environmentState"], userPrompt);
+  const camera = formatBlueprintRecord(photography, ["cameraPath", "cameraEnd"], userPrompt);
+  const missing = (names: string[]) => names.filter(name => !userPrompt.includes(name)).join("、");
+  const characters = missing(parseStringArray(panel.charactersJson ?? null));
+  const props = missing(parseStringArray(panel.propsJson ?? null));
+  const location = panel.locationName?.trim();
+  const additions = [
+    location && !userPrompt.includes(location) && `场景：${location}`,
+    characters && `角色：${characters}`,
+    props && `道具：${props}`,
+    pose && `姿态：${pose}`,
+    camera && `构图：${camera}`,
+    storyboardEnvironmentDirective(panel, episode, userPrompt),
+    ...(hasReferences ? formatReferenceScopes(asBlueprintArray(worldContext.referenceScopes)) : []),
+  ].filter(Boolean).join("\n");
+  return [userPrompt, reconcileStoryboardPromptTime(additions, episode)]
+    .filter(Boolean).join("\n");
 }
 
 type BlueprintRecord = Record<string, unknown>;
@@ -1328,57 +1316,50 @@ function blueprintText(value: unknown, fallback = "未指定") {
   return fallback;
 }
 
-function formatBlueprintList(value: unknown) {
-  const items = asBlueprintArray(value)
-    .map((item) => blueprintText(item, ""))
-    .filter(Boolean);
-  return items.length ? items.join("；") : "无额外项";
-}
-
-function formatBlueprintRecord(
-  value: unknown,
-  excludedKeys: readonly string[] = [],
-) {
-  const excluded = new Set(excludedKeys);
-  const entries = Object.entries(asBlueprintRecord(value))
-    .filter(
-      ([key, item]) =>
-        !excluded.has(key) && item !== null && item !== undefined,
-    )
-    .map(([key, item]) => `${key}=${formatBlueprintValue(item)}`);
-  return entries.length ? entries.join("；") : "无额外规则";
-}
-
-function formatBlueprintValue(value: unknown): string {
-  if (Array.isArray(value))
-    return value.length
-      ? value.map((item) => formatBlueprintValue(item)).join(" / ")
-      : "无";
-  if (value && typeof value === "object")
-    return `{ ${formatBlueprintRecord(value)} }`;
-  return blueprintText(value, "无");
+// Restrict image instructions to visible facts, without field names, versions
+// or continuity records intended for internal use.
+function formatBlueprintRecord(value: unknown, excludedKeys: string[], present: string): string {
+  const labels: Record<string, string> = {
+    leftHand: "左手", rightHand: "右手", holder: "持有者", gazeTarget: "视线", gaze: "视线",
+  };
+  function render(item: unknown): string {
+    if (Array.isArray(item)) return item.map(render).filter(Boolean).join("；");
+    if (item && typeof item === "object") {
+      const entries = Object.entries(item)
+        .filter(([key]) => !excludedKeys.includes(key) && !["assetVersion", "ambientAudioKey", "panelIndex"].includes(key))
+        .map(([key, field]) => {
+          const text = key === "name" ? blueprintText(field, "") : render(field);
+          const label = labels[key];
+          return text && label && !text.includes(label) ? `${label}：${text}` : text;
+        }).filter(Boolean);
+      return [...new Set(entries)].join("，");
+    }
+    if (typeof item !== "string") return "";
+    const text = item.trim().replace(/[，。；]+$/u, "");
+    return !text || /^(无|未指定|不适用|无额外规则|none|n\/a)$/iu.test(text) || present.includes(text) ? "" : text;
+  }
+  return render(value);
 }
 
 function formatReferenceScopes(scopes: unknown[]) {
-  if (!scopes.length)
-    return [
-      "参考资产继承范围：仅按本镜已批准资产设定继承永久身份，不继承临时姿态与状态",
-    ];
-  return scopes.map((value, index) => {
-    const scope = asBlueprintRecord(value);
-    return `参考资产${index + 1}：${blueprintText(scope.assetName)}${scope.assetVersion ? `（版本 ${blueprintText(scope.assetVersion)}）` : ""}；继承=${formatBlueprintList(scope.inherit)}；排除=${formatBlueprintList(scope.exclude)}`;
-  });
-}
-
-function formatImageCameraBlueprint(value: BlueprintRecord) {
-  return [
-    `摄影基础：${formatBlueprintRecord(value, ["cameraStart", "cameraPath", "cameraEnd"])}`,
-    `起始机位：${formatBlueprintRecord(value.cameraStart)}`,
-  ];
+  const groups = new Map<string, Set<string>>();
+  for (const item of scopes) {
+    const scope = asBlueprintRecord(item);
+    const name = blueprintText(scope.assetName, "");
+    const keep = stringArrayValue(scope.inherit).join("、");
+    const omit = stringArrayValue(scope.exclude).join("、");
+    const rule = [keep && `保留${keep}`, omit && `不沿用${omit}`].filter(Boolean).join("，");
+    if (!rule || !name) continue;
+    if (!groups.has(rule)) groups.set(rule, new Set());
+    groups.get(rule)!.add(name);
+  }
+  return groups.size
+    ? Array.from(groups, ([rule, names]) => `${[...names].join("、")}：${rule}。`)
+    : ["沿用参考图的外观与空间布局，姿态和光线以本镜为准。"];
 }
 
 export function assertStoryboardApprovedForMedia(status: string) {
-  if (["ready", "review_required", "continuity_warning"].includes(status))
+  if (["ready", "review_required", "continuity_warning", "director_review_required"].includes(status))
     return;
   throw new ProjectAssetTaskError(
     `分镜尚未完成，不能生成媒体（当前状态：${status}）`,
@@ -1386,28 +1367,16 @@ export function assertStoryboardApprovedForMedia(status: string) {
   );
 }
 
-function compileStoryboardImageVisualProfile(item: {
-  kind: "角色" | "场景" | "道具";
-  name: string;
-  profile: AssetVisualProfile;
-}) {
+function compileStoryboardImageVisualProfile(item: StoryboardProductionDesign["visualProfiles"][number], frame: string) {
   const { spec } = item.profile;
-  return [
-    `${item.kind}「${item.name}」`,
-    `视觉身份：${spec.visualIdentity}`,
-    `形体与结构：${spec.shapeAndStructure}`,
-    `造型与材质：${spec.surfaceAndStyling}`,
-    `色彩方案：${spec.colorPalette}`,
-    ...(spec.signatureDetails.length
-      ? [`识别细节：${spec.signatureDetails.join("；")}`]
-      : []),
-    ...(spec.consistencyRules.length
-      ? [`一致性规则：${spec.consistencyRules.join("；")}`]
-      : []),
-    ...(spec.negativePrompt ? [`排除项：${spec.negativePrompt}`] : []),
-  ]
-    .filter((line) => !line.endsWith("："))
-    .join("\n");
+  const details = [
+    spec.visualIdentity, spec.shapeAndStructure, spec.surfaceAndStyling, spec.colorPalette,
+    ...spec.signatureDetails, ...(item.profile.source === "manual" ? spec.consistencyRules : []),
+  ].map(value => value.trim().replace(/[，。；]+$/u, "")).filter(value => value && !frame.includes(value));
+  const facts = [...new Set(details)];
+  if (item.profile.source === "manual" && spec.negativePrompt && !frame.includes(spec.negativePrompt))
+    facts.push(`避免：${spec.negativePrompt}`);
+  return facts.length ? `${item.name}：${facts.join("，")}` : "";
 }
 
 function parseStoredJsonValue<T>(
@@ -1647,10 +1616,12 @@ async function findStoryboardReferenceImages(input: {
         projectId: input.projectId,
         OR: names.flatMap((name) => [
           { name },
-          { aliases: { contains: name } },
+          { aliases: { contains: JSON.stringify(name) } },
         ]),
       },
       select: {
+        name: true,
+        aliases: true,
         appearances: {
           where: { selected: true, imageAsset: { url: { not: null } } },
           include: {
@@ -1663,8 +1634,8 @@ async function findStoryboardReferenceImages(input: {
         },
       },
     });
-    for (const character of characters) {
-      const asset = character.appearances[0]?.imageAsset;
+    for (const name of names) {
+      const asset = characterReference(characters, name)?.appearances[0]?.imageAsset;
       if (asset?.url)
         references.push({
           assetId: asset.id,
@@ -1743,106 +1714,26 @@ async function findStoryboardReferenceImages(input: {
     .slice(0, 9);
 }
 
-function withAssetContinuityRequirements(
-  targetType: ProjectAssetTarget,
-  prompt: string,
-) {
-  if (targetType === "character")
-    return [
-      prompt,
-      "角色主设定图，不是剧情场景图。使用干净无文字的浅色背景，在同一张宽幅画面中清晰呈现头像特写、全身正面、全身侧面、全身背面；四个视图必须是同一个人、同一套服装、同一发型、同一配饰与配色，比例和细节一致。不要多余人物、不要镜面反射、不要文字、水印或拼贴边框。",
-    ].join("\n");
-  if (targetType === "location")
-    return [
-      prompt,
-      "影视场景主设定图，不是一次性气氛图。清晰固定空间布局、主要出入口、训练区或行动区、不可移动地标、光源方向和关键陈设的位置，便于后续镜头从不同机位保持同一地点。不要人物、不要文字、水印或会遮挡空间结构的特写。",
-    ].join("\n");
-  return prompt;
-}
-
-function withStoryboardImageContinuityRequirements(input: {
-  prompt: string;
-  characters: string[];
-  props: string[];
-  locationName: string | null;
-  environmentDirective?: string;
-}) {
-  const anchors = [
-    input.characters.length ? `角色锚点：${input.characters.join("、")}` : null,
-    input.locationName ? `场景锚点：${input.locationName}` : null,
-    input.props.length ? `关键道具锚点：${input.props.join("、")}` : null,
-  ].filter(Boolean);
-  return [
-    input.prompt,
-    "连续性约束：严格匹配提供的角色、场景和道具参考图；同一角色保持脸部、发型、服装、体型和配色不变，同一场景保持空间布局、主光方向和固定地标不变，同一关键道具保持单一实例和一致外观。",
-    ...anchors,
-    ...(input.environmentDirective ? [input.environmentDirective] : []),
-  ].join("\n");
-}
-
 function storyboardEnvironmentDirective(
   panel: Pick<StoryboardEventBlueprintPanel, "startStateJson" | "endStateJson">,
-  episode?: { description?: string | null; novelText?: string | null },
+  episode: { description?: string | null; novelText?: string | null } | undefined,
+  present: string,
 ) {
-  const startState = asBlueprintRecord(
-    parseStoredJsonValue(panel.startStateJson, {}),
-  );
-  const endState = asBlueprintRecord(
-    parseStoredJsonValue(panel.endStateJson, {}),
-  );
-  const startEnvironment = asBlueprintRecord(startState.environmentState);
-  const endEnvironment = asBlueprintRecord(endState.environmentState);
-  const timeAndLight = {
-    weather: startEnvironment.weather ?? endEnvironment.weather,
-    keyLightSource:
-      startEnvironment.keyLightSource ?? endEnvironment.keyLightSource,
-    lightDirection:
-      startEnvironment.lightDirection ?? endEnvironment.lightDirection,
-    particles: startEnvironment.particles ?? endEnvironment.particles,
-  };
-  const specified = Object.values(timeAndLight).some(
-    (value) => value !== null && value !== undefined && value !== "",
-  );
-  const episodeTime = stableEpisodeTimeOfDay(episode);
-  if (!specified && !episodeTime) return "";
-  const effectiveTimeAndLight =
-    episodeTime === "night"
-      ? {
-          ...timeAndLight,
-          weather: "夜间",
-          keyLightSource: "与当前场景相符的低照度实景光源",
-        }
-      : episodeTime === "day"
-        ? {
-            ...timeAndLight,
-            weather: "白天",
-            keyLightSource: "与当前场景相符的日间实景光源",
-          }
-        : timeAndLight;
-  const summary = formatBlueprintRecord(effectiveTimeAndLight);
-  const darkScene =
-    episodeTime === "night" ||
-    /夜|傍晚|黄昏|暮色|月光|灯笼|烛光|night|evening|dusk|moon|lantern|candle/i.test(
-      summary,
-    );
-  const dayScene =
-    episodeTime === "day" ||
-    /白天|日间|日光|阳光|晴|daylight|sunlight|daytime|clear sky/i.test(summary);
-  return [
-    ...(episodeTime
-      ? [
-          `本集剧情时间锚点（最高优先级）：${episodeTime === "night" ? "夜间" : "白天"}。原文没有明确时间跳转时，换场不得改变昼夜。`,
-        ]
-      : []),
-    `本镜结构化环境状态：${summary}。角色、场景和道具参考图中的展示灯光不得覆盖本镜剧情时间。`,
-    ...(darkScene
-      ? [
-          "本镜必须呈现低照度夜间或暮色环境；忽略任何与剧情时间锚点冲突的展示灯光。窗外不得出现明亮昼景。",
-        ]
-      : dayScene
-        ? ["本镜为日间环境，除非剧情明确要求，不得擅自改为月夜或深夜。"]
-        : []),
-  ].join("\n");
+  const start = asBlueprintRecord(parseStoredJsonValue(panel.startStateJson, {}));
+  const end = asBlueprintRecord(parseStoredJsonValue(panel.endStateJson, {}));
+  const environment = asBlueprintRecord(start.environmentState);
+  const fallback = asBlueprintRecord(end.environmentState);
+  const time = stableEpisodeTimeOfDay(episode);
+  const summary = formatBlueprintRecord({
+    ...environment,
+    weather: environment.weather ?? fallback.weather,
+    keyLightSource: environment.keyLightSource ?? fallback.keyLightSource,
+    lightDirection: environment.lightDirection ?? fallback.lightDirection,
+    particles: environment.particles ?? fallback.particles,
+  }, [], present);
+  const light = time === "night" ? "夜间实景光" : time === "day" ? "日间实景光" : "";
+  const values = [light && !present.includes(light) && !summary.includes(light) && light, summary].filter(Boolean);
+  return values.length ? `环境：${values.join("，")}` : "";
 }
 
 function reconcileStoryboardPromptTime(
@@ -1852,19 +1743,14 @@ function reconcileStoryboardPromptTime(
   const time = stableEpisodeTimeOfDay(episode);
   if (time === "night")
     return value
-      .replace(/weather\s*=\s*晴/gi, "weather=夜间")
-      .replace(/keyLightSource\s*=\s*窗外日光/gi, "keyLightSource=夜间实景光")
       .replace(/窗外(?:左侧|右侧)?自然光/gi, "窗外低照度夜色")
       .replace(/soft natural daylight(?: from [^,;\n]+)?/gi, "低照度夜间实景光")
       .replace(/窗外日光|日光|阳光/gi, "夜间环境光")
       .replace(/自然光/gi, "低照度夜间实景光");
   if (time === "day")
     return value
-      .replace(/weather\s*=\s*(?:深夜|夜间|冬夜)/gi, "weather=白天")
-      .replace(
-        /keyLightSource\s*=\s*(?:月光|灯笼|烛光)/gi,
-        "keyLightSource=日间实景光",
-      )
+      .replace(/深夜|夜间|冬夜/gu, "白天")
+      .replace(/月光/gu, "日间实景光")
       .replace(/cold winter night|moonlight|nighttime/gi, "日间自然环境");
   return value;
 }

@@ -26,8 +26,8 @@ export function VisualProfilePanel({
   const copy = getStudioCopy(locale);
   const profile = entity.visualProfile;
   return (
-    <section className="border-b py-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="max-w-[86rem] pt-6 @min-[50rem]/detail:pt-8">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold">{copy.visualDesign}</h3>
           <Badge variant={profile ? "secondary" : "outline"}>
@@ -59,7 +59,7 @@ export function VisualProfilePanel({
       </div>
 
       {profile ? (
-        <div className="mt-4 grid gap-x-8 gap-y-4 2xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(14rem,0.8fr)]">
+        <div className="mt-3 grid gap-x-5 gap-y-3 @min-[36rem]/detail:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(10rem,0.8fr)]">
           <ProfileValue
             label={copy.visualIdentity}
             value={profile.spec.visualIdentity}
@@ -86,7 +86,7 @@ function ProfileValue({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <p className="text-[11px] text-muted-foreground">{label}</p>
-      <p className="mt-1 line-clamp-3 text-sm leading-6">{value}</p>
+      <p className="mt-1 text-sm leading-5 wrap-anywhere">{value}</p>
     </div>
   );
 }
