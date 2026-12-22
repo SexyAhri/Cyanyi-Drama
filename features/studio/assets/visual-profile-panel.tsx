@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale, StudioModelOption } from "../types";
 import type { StudioAssetEntity } from "./asset-view-model";
+import { AssetImpact } from "./asset-impact";
 import { VisualDesignDialog } from "./visual-design-dialog";
 
 export function VisualProfilePanel({
@@ -39,6 +40,7 @@ export function VisualProfilePanel({
           </Badge>
         </div>
         <VisualDesignDialog
+          key={entity.kind + ":" + entity.id}
           artStyle={artStyle}
           entity={entity}
           locale={locale}
@@ -58,6 +60,7 @@ export function VisualProfilePanel({
         />
       </div>
 
+      <AssetImpact key={entity.visualProfile?.updatedAt} projectId={projectId} kind={entity.kind} assetId={entity.id} locale={locale} saved onRefresh={onCompleted} />
       {profile ? (
         <div className="mt-3 grid gap-x-5 gap-y-3 @min-[36rem]/detail:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(10rem,0.8fr)]">
           <ProfileValue

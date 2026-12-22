@@ -19,6 +19,7 @@ import {
 
 import { generateStudioAssetVisualProfilesBatch } from "../api";
 import { ModelSelect } from "../components/model-select";
+import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale, StudioModelOption } from "../types";
 import type { StudioAssetEntity } from "./asset-view-model";
@@ -39,9 +40,14 @@ export function BatchVisualDesignDialog({
   trigger: React.ReactElement;
 }) {
   const copy = getStudioCopy(locale);
+  const en = locale === "en";
+  const { confirm, confirmationDialog } = useStudioConfirmation(locale);
   const [open, setOpen] = useState(false);
   const [includeExisting, setIncludeExisting] = useState(false);
   const targets = includeExisting ? entities : entities.filter(entity => !isAssetVisualProfileComplete(entity.visualProfile));
+  const effect = includeExisting
+    ? en ? "Creates review candidates only. Open each asset’s design to compare and adopt them." : "仅生成候选稿，请到各资产设定中查看、对照和采用。"
+    : en ? "Fills and saves missing fields. Existing content and media are preserved." : "只补齐并保存空白字段，保留已有设定内容和媒体。";
   const [modelId, setModelId] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -52,7 +58,15 @@ export function BatchVisualDesignDialog({
 
   async function submit() {
     const model = models.find((item) => item.id === modelId);
-    if (!model || !targets.length) return;
+    if (!model || !targets.length || targets.length > 50 || isSubmitting) return;
+    if (!await confirm({
+      title: en ? "Design " + targets.length + " assets?" : "确认设计 " + targets.length + " 个资产？",
+      description: [
+        model.modelId, effect,
+        en ? "Text model cost depends on actual usage and cannot be estimated precisely." : "仅调用文字模型。当前无法准确预估总费用，按实际用量结算。",
+      ].join("\n\n"),
+      confirmLabel: copy.batchVisualDesign,
+    })) return;
     setIsSubmitting(true);
     try {
       const result = await generateStudioAssetVisualProfilesBatch(projectId, {
@@ -65,12 +79,11 @@ export function BatchVisualDesignDialog({
           targetId: entity.id,
         })),
       });
-      toast.success(
-        copy.batchVisualDesignSubmitted.replace(
-          "{count}",
-          String(result.count),
-        ),
-      );
+      if (result.count < targets.length) {
+        const skipped = targets.length - result.count;
+        toast.warning(en ? "Skipped " + skipped + " assets with active design tasks." : "已有其他设计任务，跳过 " + skipped + " 个资产。");
+      }
+      if (result.count) toast.success(copy.batchVisualDesignSubmitted.replace("{count}", String(result.count)));
       setOpen(false);
       await onCompleted();
     } catch (error) {
@@ -81,7 +94,7 @@ export function BatchVisualDesignDialog({
   }
 
   return (
-    <Dialog onOpenChange={setOpen} open={open}>
+    <Dialog onOpenChange={next => { if (!isSubmitting) { setIncludeExisting(false); setOpen(next); } }} open={open}>
       <DialogTrigger render={trigger} />
       <DialogContent className="rounded-lg sm:max-w-md">
         <DialogHeader>
@@ -89,13 +102,16 @@ export function BatchVisualDesignDialog({
           <DialogDescription>
             {copy.batchVisualDesignDescription.replace(
               "{count}",
-              String(entities.length),
+              String(targets.length),
             )}
           </DialogDescription>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">
-          {locale === "en" ? `Design ${targets.length} missing profiles; reuse existing profiles by default.` : `本次设计 ${targets.length} 个资产，默认复用已有设定和图片提示词。`}
+          {effect}
         </p>
+        {targets.length > 50 && <p className="text-sm text-destructive">
+          {en ? "Select up to 50 assets per batch." : "每次最多设计 50 个资产，请减少选择数量。"}
+        </p>}
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={includeExisting} disabled={isSubmitting} onCheckedChange={setIncludeExisting} />
           {locale === "en" ? "Redesign existing profiles as well" : "同时重新设计已有资产（可选）"}
@@ -125,7 +141,7 @@ export function BatchVisualDesignDialog({
             {copy.cancel}
           </Button>
           <Button
-            disabled={isSubmitting || !modelId || !targets.length}
+            disabled={isSubmitting || !modelId || !targets.length || targets.length > 50}
             onClick={() => void submit()}
             type="button"
           >
@@ -138,6 +154,7 @@ export function BatchVisualDesignDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+      {confirmationDialog}
     </Dialog>
   );
 }
