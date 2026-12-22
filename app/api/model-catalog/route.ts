@@ -8,7 +8,7 @@ export async function GET() {
   try {
     const user = await getCurrentUser();
     if (!user || user.anonymous) return Response.json({ message: "请先登录" }, { status: 401 });
-    const models = await listCatalogModels();
+    const models = await listCatalogModels(user.role === "ADMIN" ? user.id : undefined);
     if (user.role === "ADMIN") return Response.json({ models });
     const bindings = await prisma.providerModel.findMany({ where: { selected: true, channel: accessibleChannelWhere(user.id) }, select: { catalogModelId: true } });
     const allowed = new Set(bindings.map(value => value.catalogModelId));

@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
+import { bindingCapabilities } from "./binding-prices";
+import { manageableChannelWhere } from "@/lib/server/channel-access";
 import { billingTransaction } from "@/lib/billing/transaction";
 import {
   validatePricePlan,
@@ -8,11 +10,11 @@ import { CatalogError, catalogModelInput, catalogPriceInput } from "./contract";
 import { catalogSchemes, checkPriceSpec, withPricePresets, writableSpecKey } from "@/lib/billing/model-schemes";
 import { normalizePriceSpec } from "./specification";
 
-export async function listCatalogModels() {
+export async function listCatalogModels(adminId?: string) {
   return prisma.catalogModel.findMany({
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
-      _count: { select: { bindings: true } },
+      ...(adminId ? { _count: { select: { bindings: { where: { channel: manageableChannelWhere(adminId) } } } } } : {}),
       priceSchemes: {
         include: { revisions: { orderBy: { version: "desc" }, take: 1 } },
       },
@@ -38,6 +40,14 @@ export async function saveCatalogModel(raw: unknown) {
       if (!current) throw new CatalogError("统一模型不存在", 404);
       if (current.key !== data.key)
         throw new CatalogError("模型标识创建后不可修改，请仅修改显示名称");
+      if (Array.isArray(current.capabilities) && current.capabilities.some(cap => !data.capabilities.some(next => next === cap))) {
+        const bindings = await tx.providerModel.findMany({
+          where: { catalogModelId: id }, select: { modelType: true, capabilitiesJson: true },
+        });
+        const allowed = new Set<string>(data.capabilities);
+        if (bindings.some(binding => bindingCapabilities(binding).some(capability => !allowed.has(capability))))
+          throw new CatalogError("有渠道仍在使用要移除的能力，请先解绑相关模型。", 409);
+      }
       const updated = await tx.catalogModel.updateMany({
         where: { id, version: expectedVersion },
         data: { ...data, version: { increment: 1 } },
@@ -93,50 +103,53 @@ export function parseCatalogPrice(raw: unknown) {
 }
 
 export async function saveCatalogPrice(raw: unknown, active = true) {
-  const { catalogModelId, capability, specKey: normalized, expectedVersion, rates } = parseCatalogPrice(raw);
-  return billingTransaction(async (tx) => {
-    const model = await tx.catalogModel.findUnique({
-      where: { id: catalogModelId },
-    });
-    if (!model) throw new CatalogError("统一模型不存在", 404);
-    if (
-      !Array.isArray(model.capabilities) ||
-      !model.capabilities.includes(capability)
-    )
-      throw new CatalogError("模型未声明此能力");
-    const peers = await tx.catalogPriceScheme.findMany({ where: { catalogModelId, capability }, select: { specKey: true } });
-    const specKey = checkPriceSpec(model.key, capability, normalized, peers);
-    const key = { catalogModelId, capability, specKey };
-    const scheme = await tx.catalogPriceScheme.upsert({
-      where: { catalogModelId_capability_specKey: key },
-      create: key,
-      update: {},
-    });
-    const claimed = await tx.catalogPriceScheme.updateMany({
-      where: { id: scheme.id, version: expectedVersion },
-      data: { version: { increment: 1 }, active },
-    });
-    if (!claimed.count)
-      throw new CatalogError("价格版本冲突，请刷新并比较当前方案", 409);
-    const revision = await tx.catalogPriceRevision.create({
-      data: {
-        schemeId: scheme.id,
-        version: expectedVersion + 1,
-        rates,
-        active,
-      },
-    });
-    return {
-      schemeId: scheme.id,
-      model: model.key,
-      catalogModelId,
-      capability,
-      specKey,
-      version: revision.version,
-      active,
-      rates,
-    };
+  const input = parseCatalogPrice(raw);
+  return billingTransaction(tx => writeCatalogPrice(tx, input, active));
+}
+
+export async function writeCatalogPrice(tx: Prisma.TransactionClient, input: ReturnType<typeof parseCatalogPrice>, active: boolean) {
+  const { catalogModelId, capability, specKey: normalized, expectedVersion, rates } = input;
+  const model = await tx.catalogModel.findUnique({
+    where: { id: catalogModelId },
   });
+  if (!model) throw new CatalogError("统一模型不存在", 404);
+  if (
+    !Array.isArray(model.capabilities) ||
+    !model.capabilities.includes(capability)
+  )
+    throw new CatalogError("模型未声明此能力");
+  const peers = await tx.catalogPriceScheme.findMany({ where: { catalogModelId, capability }, select: { specKey: true } });
+  const specKey = checkPriceSpec(model.key, capability, normalized, peers);
+  const key = { catalogModelId, capability, specKey };
+  const scheme = await tx.catalogPriceScheme.upsert({
+    where: { catalogModelId_capability_specKey: key },
+    create: key,
+    update: {},
+  });
+  const claimed = await tx.catalogPriceScheme.updateMany({
+    where: { id: scheme.id, version: expectedVersion },
+    data: { version: { increment: 1 }, active },
+  });
+  if (!claimed.count)
+    throw new CatalogError("价格版本冲突，请刷新并比较当前方案", 409);
+  const revision = await tx.catalogPriceRevision.create({
+    data: {
+      schemeId: scheme.id,
+      version: expectedVersion + 1,
+      rates,
+      active,
+    },
+  });
+  return {
+    schemeId: scheme.id,
+    model: model.key,
+    catalogModelId,
+    capability,
+    specKey,
+    version: revision.version,
+    active,
+    rates,
+  };
 }
 
 export async function disableCatalogPrice(catalogModelId: string, capability: string, spec: string, expectedVersion: number) {

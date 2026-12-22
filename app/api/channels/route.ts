@@ -16,8 +16,11 @@ import {
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
 import { assertStoredKeyDestination, ProviderEndpointError, requireProviderBaseUrl } from "@/lib/server/provider-policy";
 import { prisma } from "@/lib/server/prisma";
+import { bindingCapabilities, listRuntimeChannels } from "@/lib/model-catalog/binding-prices";
 import { CatalogError } from "@/lib/model-catalog/contract";
 import { billingTransaction } from "@/lib/billing/transaction";
+import { BillingError } from "@/lib/billing/errors";
+import { checkGroup, groupInfo, groupSelect } from "@/lib/channel-groups/service";
 import {
   getPrimaryModelCapability,
   publicCapabilities,
@@ -32,6 +35,8 @@ import { resolveVideoModelLimits } from "@/lib/media/video-segment-plan";
 
 type ChannelInput = {
   id?: string;
+  groupId?: string | null;
+  expectedGroupId?: string | null;
   name?: string;
   providerKey?: string;
   protocol?: string;
@@ -49,25 +54,27 @@ type ChannelInput = {
   modelIds?: string[];
 };
 
-export async function GET(request?: Request) {
-  const useOnly = request && new URL(request.url).searchParams.get("purpose") === "use";
+export async function GET(request: Request) {
+  const useOnly = new URL(request.url).searchParams.get("purpose") === "use";
   const { user, sessionId } = useOnly
     ? { user: await getCurrentUser(), sessionId: null }
     : await ensureAnonymousUser();
   if (!user) return Response.json({ message: "请先登录" }, { status: 401 });
-  const isAdmin = !useOnly && !user.anonymous && user.role === "ADMIN";
-  const channels = await prisma.channel.findMany({
+  const isAdmin = !user.anonymous && user.role === "ADMIN" && !useOnly;
+  const channels = useOnly ? await listRuntimeChannels(user.id) : await prisma.channel.findMany({
     where: isAdmin
       ? manageableChannelWhere(user.id)
       : accessibleChannelWhere(user.id),
     orderBy: { createdAt: "asc" },
-    include: { models: { orderBy: { createdAt: "asc" }, include: { catalogModel: { select: { id: true, key: true, name: true, enabled: true } } } } },
+    include: { group: { select: groupSelect }, models: { orderBy: { createdAt: "asc" }, include: { catalogModel: { select: { id: true, key: true, name: true, enabled: true } } } } },
   });
   return attachSessionCookie(
     Response.json({
       channels: channels.map((channel) => ({
         id: channel.id,
         name: channel.name,
+        group: groupInfo(channel.group),
+        enabled: channel.enabled,
         providerKey: channel.providerKey,
         protocol: channel.protocol,
         baseUrl: isAdmin ? endpointForEditor(channel.baseUrl) : "",
@@ -75,6 +82,7 @@ export async function GET(request?: Request) {
         ...(isAdmin ? { apiKeyCount: encryptedKeyCount(channel.encryptedApiKeys) } : {}),
         models: channel.models.filter((model) => isAdmin || (model.selected && model.catalogModel?.enabled !== false)).map((model) => ({
           ...normalizeStoredModel(model, channel.protocol, isAdmin),
+          ...("priceHints" in model ? { priceHints: model.priceHints } : {}),
           selected: model.selected,
           channelId: channel.id,
           channelName: channel.name,
@@ -97,6 +105,7 @@ export async function PUT(request: Request) {
   const body = (await request.json().catch(() => null)) as ChannelInput | null;
   if (!body || typeof body.name !== "string" || typeof body.baseUrl !== "string" ||
       [body.id, body.protocol, body.providerKey].some(value => value !== undefined && typeof value !== "string") ||
+      [body.groupId, body.expectedGroupId].some(value => value != null && (typeof value !== "string" || !value.trim())) ||
       (body.models !== undefined && (!Array.isArray(body.models) || body.models.some(model =>
         !model || typeof model.id !== "string" || typeof model.name !== "string" ||
         [model.type, model.modelId].some(value => value !== undefined && typeof value !== "string")))) ||
@@ -164,6 +173,11 @@ export async function PUT(request: Request) {
       const existing = await tx.channel.findFirst({
         where: manageableChannelWhere(user.id, id),
       });
+      if (body.groupId !== undefined) {
+        if (existing && (existing.groupId ?? null) !== body.expectedGroupId)
+          throw new CatalogError("渠道分组已变化，请刷新后重试。", 409);
+        await checkGroup(tx, body.groupId);
+      }
       const protocolChanged = !!existing?.protocol && existing.protocol !== protocol;
       if (protocolChanged && !apiKeys.length) throw new ProviderEndpointError("切换渠道协议后请重新填写凭据");
       if (protocolChanged && !body.models) throw new CatalogError("切换渠道协议后请重新选择模型");
@@ -185,9 +199,9 @@ export async function PUT(request: Request) {
             protocol,
             baseUrl,
             ...(encryptedApiKeys ? { encryptedApiKeys } : {}),
-            scope: "SYSTEM",
-            enabled: true,
+            groupId: body.groupId,
           },
+          include: { group: { select: groupSelect } },
           })
         : await tx.channel.create({
           data: {
@@ -198,15 +212,25 @@ export async function PUT(request: Request) {
             protocol,
             baseUrl,
             encryptedApiKeys: encryptedApiKeys!,
+            groupId: body.groupId,
             scope: "SYSTEM",
             enabled: true,
           },
+          include: { group: { select: groupSelect } },
           });
       if (body.models) {
+        // Catalog changes must go through the price review, including when a
+        // protocol switch replaces all the rows or an older editor omits one.
+        const removedBindings = existing && await tx.providerModel.findMany({
+          where: { channelId: id, catalogModelId: { not: null }, id: { notIn: models.map(model => model.id) } },
+          select: { id: true }, take: 1,
+        });
+        if (removedBindings?.length)
+          throw new CatalogError("有模型仍绑定目录，请先核价并解绑，再移除模型或切换协议。", 409);
         await tx.providerModel.deleteMany({
           where: {
             channelId: id,
-            id: { notIn: models.map((model) => model.id) },
+            catalogModelId: null, id: { notIn: models.map((model) => model.id) },
           },
         });
         for (const model of models) {
@@ -218,24 +242,28 @@ export async function PUT(request: Request) {
             model.type,
             model.capabilities,
           );
-          const bindingData: { catalogModelId?: string | null; bindingVersion?: number } = {};
+          const bindingData: { bindingVersion?: number } = {};
           const byId = await tx.providerModel.findUnique({ where: { id: model.id } });
           if (byId && byId.channelId !== id) throw new CatalogError("无权修改其他渠道的模型绑定", 403);
           const currentBinding = byId ?? await tx.providerModel.findUnique({ where: { channelId_modelId: { channelId: id, modelId } } });
-          if (model.catalogModelId !== undefined || currentBinding?.catalogModelId) {
-            await tx.$queryRaw`SELECT id FROM model_prices WHERE provider = ${effectiveProviderKey} AND model = ${modelId} FOR UPDATE`;
-            if (!Number.isInteger(model.bindingVersion) || model.bindingVersion !== (currentBinding?.bindingVersion ?? 0))
-              throw new CatalogError("渠道模型绑定已变化，请刷新后重试", 409);
-            const catalogModelId = model.catalogModelId === undefined ? currentBinding?.catalogModelId : model.catalogModelId;
-            if (catalogModelId !== null) {
-              if (typeof catalogModelId !== "string" || !catalogModelId) throw new CatalogError("统一模型绑定无效");
-              const catalog = await tx.catalogModel.findUnique({ where: { id: catalogModelId } });
-              if (!catalog?.enabled || !Array.isArray(catalog.capabilities) || !catalog.capabilities.includes(metadata.type === "llm" ? "text" : metadata.type))
-                throw new CatalogError("统一模型不存在、已停用或不支持此能力");
-            }
-            bindingData.catalogModelId = catalogModelId;
-            bindingData.bindingVersion = (currentBinding?.bindingVersion ?? 0) + 1;
+          if (model.catalogModelId !== undefined && model.catalogModelId !== (currentBinding?.catalogModelId ?? null))
+            throw new CatalogError("请用「管理绑定」核对价格，再绑定或解绑目录模型。", 409);
+          if (currentBinding && (model.bindingVersion !== undefined || currentBinding.catalogModelId)
+            && model.bindingVersion !== currentBinding.bindingVersion)
+            throw new CatalogError("渠道模型绑定已变化，请刷新后重试", 409);
+          if (currentBinding?.catalogModelId) {
+            if (protocolChanged || modelId !== currentBinding.modelId)
+              throw new CatalogError("请先核价并解绑，再更换协议或上游模型。", 409);
+            const catalog = await tx.catalogModel.findUnique({ where: { id: currentBinding.catalogModelId } });
+            const capabilities = bindingCapabilities({ modelType: metadata.type, capabilitiesJson: JSON.stringify(metadata.capabilities) });
+            const supported = catalog?.capabilities;
+            if (!Array.isArray(supported) || !capabilities.length || capabilities.some(capability => !supported.includes(capability)))
+              throw new CatalogError("目录模型未覆盖全部计费能力，请先核对能力。");
           }
+          if (currentBinding && (currentBinding.modelId !== modelId || currentBinding.modelType !== metadata.type ||
+            currentBinding.capabilitiesJson !== JSON.stringify(metadata.capabilities) ||
+            currentBinding.selected !== (selectedIds.has(model.id) || selectedIds.has(modelId))))
+            bindingData.bindingVersion = currentBinding.bindingVersion + 1;
           if (currentBinding) await tx.providerModel.update({ where: { id: currentBinding.id }, data: {
             modelId, name: model.name.trim(), modelType: metadata.type, capabilitiesJson: JSON.stringify(metadata.capabilities),
             selected: selectedIds.has(model.id) || selectedIds.has(modelId), ...bindingData,
@@ -270,7 +298,7 @@ export async function PUT(request: Request) {
     });
   } catch (error) {
     if (error instanceof ProviderEndpointError) return Response.json({ message: error.message }, { status: 400 });
-    if (error instanceof CatalogError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof BillingError) return Response.json({ message: error.message }, { status: error.status });
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return Response.json({ message: "渠道内的上游模型名已存在，请刷新后检查重复绑定" }, { status: 409 });
     if (error instanceof Error && error.message === "CHANNEL_API_KEYS_REQUIRED") {
       return Response.json(
@@ -284,6 +312,8 @@ export async function PUT(request: Request) {
     Response.json({
       channel: {
         id: result.channel.id,
+        group: groupInfo(result.channel.group),
+        enabled: result.channel.enabled,
         name,
         providerKey: result.channel.providerKey,
         protocol,

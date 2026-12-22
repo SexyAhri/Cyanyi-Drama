@@ -41,6 +41,8 @@ vi.mock("@/lib/server/prisma", () => ({
 import { AdminRequiredError } from "@/lib/server/auth";
 import { GET, PUT } from "./route";
 
+const getChannels = () => GET(new Request("http://localhost/api/channels"));
+
 describe("channel administration", () => {
   it("does not open an anonymous session for an expired model picker", async () => {
     const response = await GET(new Request("http://localhost/api/channels?purpose=use"));
@@ -89,7 +91,7 @@ describe("channel administration", () => {
           response: { outputUrlPath: "$.url" } },
       }) }],
     }]);
-    const response = await GET();
+    const response = await getChannels();
     const payload = await response.json();
     expect(payload.channels[0].models[0].capabilities.mediaTemplateInvalid).toBe(true);
     expect(JSON.stringify(payload)).not.toContain("inline-private-value");
@@ -100,7 +102,7 @@ describe("channel administration", () => {
     mocks.channelFindMany.mockResolvedValue(urls.map((baseUrl, id) => ({
       baseUrl, id, name: "channel", protocol: "openai-compatible", models: [],
     })));
-    const data = await (await GET()).json();
+    const data = await (await getChannels()).json();
     expect(data.channels.map((channel: { baseUrl: string }) => channel.baseUrl)).toEqual(["", ""]);
     expect(JSON.stringify(data)).not.toContain("legacy-private");
     const save = await PUT(new Request("http://localhost/api/channels", {
@@ -125,7 +127,7 @@ describe("channel administration", () => {
       },
     ]);
 
-    const response = await GET();
+    const response = await getChannels();
     const payload = await response.json();
 
     expect(response.status).toBe(200);
@@ -135,6 +137,24 @@ describe("channel administration", () => {
       baseUrl: "https://upstream.example.com/v1",
     });
     expect(JSON.stringify(payload)).not.toContain("secret-1");
+  });
+
+  it("requires a reviewed bind or unbind even from an old channel editor", async () => {
+    const model = { id: "entry", name: "Test", modelId: "gpt-6.3-astra", type: "llm", bindingVersion: 1 };
+    const save = (catalogModelId: string | null, omit = false) => PUT(new Request("http://localhost/api/channels", {
+      method: "PUT", body: JSON.stringify({
+        id: "qa", name: "QA", protocol: "openai-compatible", baseUrl: "https://example.com/v1",
+        apiKeys: ["test-only"], models: omit ? [] : [{ ...model, catalogModelId }], modelIds: omit ? [] : ["entry"],
+      }),
+    }));
+    mocks.txChannelFindFirst.mockResolvedValue({ id: "qa", protocol: "openai-compatible" });
+    mocks.txChannelUpdate.mockResolvedValue({ id: "qa" });
+    expect((await save("catalog")).status).toBe(409);
+    mocks.txProviderModelFindUnique.mockResolvedValue({ ...model, channelId: "qa", catalogModelId: "catalog" });
+    expect((await save(null)).status).toBe(409);
+    mocks.txProviderModelFindMany.mockResolvedValueOnce([{ id: model.id }]);
+    expect((await save(null, true)).status).toBe(409);
+    expect(mocks.txProviderModelUpsert).not.toHaveBeenCalled();
   });
 
   it("rejects channel management for non-administrators", async () => {
@@ -162,7 +182,7 @@ describe("channel administration", () => {
           mediaTemplate: { version: 1, mediaType: "image", mode: "sync", create: { method: "POST",
             path: "images", headers: { "X-Internal": "internal" } }, response: { outputUrlPath: "$.url" } } }) }],
     }]);
-    const response = await GET();
+    const response = await getChannels();
     const payload = await response.json();
     expect(payload.channels[0].models[0].capabilities.modalities).toContain("image");
     expect(JSON.stringify(payload)).not.toMatch(/private\.test|internal|ciphertext|mediaTemplate|apiKeyCount/);
@@ -200,13 +220,13 @@ describe("channel administration", () => {
         selected: modelId === enabled, capabilitiesJson: JSON.stringify({ modalities: ["video"] }),
       })),
     }]);
-    const admin = await (await GET()).json();
+    const admin = await (await getChannels()).json();
     expect(admin.channels[0].models).toMatchObject([
       { modelId: enabled, selected: true }, { modelId: disabled, selected: false },
     ]);
     for (const user of [{ id: "viewer", role: "USER" }, { id: "guest", role: "USER", anonymous: true }]) {
       mocks.ensureAnonymousUser.mockResolvedValueOnce({ user, sessionId: null });
-      const viewer = await (await GET()).json();
+      const viewer = await (await getChannels()).json();
       expect(viewer.channels[0].models).toMatchObject([{ modelId: enabled, selected: true }]);
       expect(JSON.stringify(viewer)).not.toContain(disabled);
     }
@@ -309,6 +329,7 @@ describe("channel administration", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.txChannelCreate).toHaveBeenCalledWith({
+      include: { group: { select: expect.objectContaining({ id: true, multiplier: true }) } },
       data: expect.objectContaining({
         protocol: "elevenlabs",
         providerKey: "elevenlabs",
