@@ -15,12 +15,19 @@ export function billingBreakdownLines(metadata?: string | null, locale: "zh-CN" 
   if (!metadata) return [];
   try {
     const parsed = JSON.parse(metadata);
-    if (!parsed.tokenMetered || !Array.isArray(parsed.components)) return [];
+    const snapshot = parsed.billingSnapshot;
+    const group = snapshot?.channelGroup;
+    const lines: string[] = [];
+    if (group?.id && typeof group.name === "string" && typeof group.multiplier === "string" && typeof snapshot.globalMultiplier === "string")
+      lines.push(locale === "en"
+        ? `${group.name} · Global ${snapshot.globalMultiplier}× · Group ${group.multiplier}×`
+        : `${group.name} · 全站 ${snapshot.globalMultiplier}× · 分组 ${group.multiplier}×`);
+    if (!parsed.tokenMetered || !Array.isArray(parsed.components)) return lines;
     const labels: Record<string, string> = locale === "zh-CN"
       ? { "1m_input_tokens": "输入（未缓存）", "1m_output_tokens": "输出", "1m_cached_input_tokens": "缓存读取", "1m_cache_write_tokens": "缓存写入" }
       : { "1m_input_tokens": "Uncached input", "1m_output_tokens": "Output", "1m_cached_input_tokens": "Cache read", "1m_cache_write_tokens": "Cache write" };
-    return parsed.components.filter((component: { unit?: string }) => component && labels[component.unit ?? ""]).map((component: { unit: string; quantity: number; unitPrice: string; amount: string }) =>
-      `${labels[component.unit]} ${Math.round(Number(component.quantity) * 1e6).toLocaleString(locale)} Token × ¥${formatAmount(component.unitPrice)}/M ≈ ¥${formatAmount(component.amount)}`);
+    return lines.concat(parsed.components.filter((component: { unit?: string }) => component && labels[component.unit ?? ""]).map((component: { unit: string; quantity: number; unitPrice: string; amount: string }) =>
+      `${labels[component.unit]} ${Math.round(Number(component.quantity) * 1e6).toLocaleString(locale)} Token × ¥${formatAmount(component.unitPrice)}/M ≈ ¥${formatAmount(component.amount)}`));
   } catch { return []; }
 }
 

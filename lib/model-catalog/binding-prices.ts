@@ -1,6 +1,9 @@
-import type { ModelPrice, Prisma } from "@prisma/client";
+import { type ModelPrice, Prisma } from "@prisma/client";
+import type { ModelQuoteHints, PriceHint } from "./quote-hints";
+import { validatePricePlan } from "@/lib/billing/pricing-contract";
 import { prisma } from "@/lib/server/prisma";
 import { accessibleChannelWhere, manageableChannelWhere } from "@/lib/server/channel-access";
+import { groupInfo, groupSelect } from "@/lib/channel-groups/service";
 import { CAPABILITY_BILLING_UNITS, type ModelPriceEntry } from "@/lib/billing/pricing-contract";
 import { getPriceMultiplier, scaledRates } from "@/lib/billing/price-multiplier";
 import { channelSchemes, catalogSchemes, withPricePresets } from "@/lib/billing/model-schemes";
@@ -15,7 +18,7 @@ export const selectedBindings = {
 type Binding = Prisma.ProviderModelGetPayload<{ include: typeof selectedBindings.include }>;
 type PriceChannel = { providerKey: string; models: Binding[] };
 
-export function bindingCapabilities(binding: Binding) {
+export function bindingCapabilities(binding: Pick<Binding, "capabilitiesJson" | "modelType">) {
   let modalities: unknown;
   try { modalities = JSON.parse(binding.capabilitiesJson).modalities; } catch { modalities = []; }
   const primary = binding.modelType === "llm" ? "text" : binding.modelType;
@@ -51,35 +54,82 @@ export function bindingSchemes(binding: Binding, capability: string, rows: Model
   return withPricePresets(binding.modelId, capability, channelSchemes(rows));
 }
 
-export async function listConfiguredPrices(user: { id: string; role: string; anonymous: boolean }) {
-  const admin = user.role === "ADMIN" && !user.anonymous;
+/** Resolve all visible options in one snapshot, exposing effective unit ranges only. */
+export async function listRuntimeChannels(userId: string) {
+  return prisma.$transaction(async tx => {
+    const channels = await tx.channel.findMany({
+      where: accessibleChannelWhere(userId),
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      include: { group: { select: groupSelect }, models: { ...selectedBindings, orderBy: { createdAt: "asc" } } },
+    });
+    const multiplier = await getPriceMultiplier(tx);
+    const lookup = await loadChannelPrices(tx, channels);
+    return channels.map(channel => {
+      const group = groupInfo(channel.group);
+      const models = channel.models.filter(binding => binding.catalogModel?.enabled !== false).map(binding => {
+        const priceHints: ModelQuoteHints = {};
+        for (const capability of bindingCapabilities(binding)) {
+          const schemes = bindingSchemes(binding, capability, lookup(channel.providerKey, binding.modelId, capability));
+          const ranges = new Map<string, PriceHint>();
+          for (const scheme of schemes) {
+            if (!scheme.active) continue;
+            try { validatePricePlan(capability, scheme.rates); } catch { continue; }
+            for (const { unit, unitPrice } of scaledRates(scheme.rates, multiplier, group.multiplier)) {
+              const prior = ranges.get(unit);
+              if (!prior) ranges.set(unit, { unit, min: unitPrice, max: unitPrice });
+              else {
+                const value = new Prisma.Decimal(unitPrice);
+                if (value.lt(prior.min)) prior.min = unitPrice;
+                if (value.gt(prior.max)) prior.max = unitPrice;
+              }
+            }
+          }
+          priceHints[capability] = [...ranges.values()];
+        }
+        const model = binding.catalogModel;
+        return { ...binding, priceHints, catalogModel: model ? { id: model.id, name: model.name, key: model.key, enabled: model.enabled } : null };
+      });
+      return { ...channel, models };
+    });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+}
+
+export async function listConfiguredPrices(user: { id: string; role: string; anonymous: boolean }, useOnly = false) {
+  const admin = user.role === "ADMIN" && !user.anonymous && !useOnly;
   const [multiplier, channels] = await Promise.all([
     getPriceMultiplier(),
     prisma.channel.findMany({
       where: admin ? manageableChannelWhere(user.id) : accessibleChannelWhere(user.id),
-      select: { providerKey: true, models: selectedBindings },
+      select: { id: true, providerKey: true, group: { select: groupSelect }, models: selectedBindings },
     }),
   ]);
   const lookup = await loadChannelPrices(prisma, channels);
   const prices: ModelPriceEntry[] = [];
-  const seen = new Set<string>();
-  for (const { providerKey, models } of channels) for (const binding of models) {
+  const seen = new Map<string, string[]>();
+  for (const { id, providerKey, models, group } of channels) for (const binding of models) {
     const catalog = binding.catalogModel;
     if (!admin && catalog && !catalog.enabled) continue;
     for (const capability of bindingCapabilities(binding)) {
       const provider = catalog ? "catalog" : providerKey;
       const model = catalog?.key ?? binding.modelId;
-      const identity = JSON.stringify([catalog?.id, provider, model, capability]);
-      if (seen.has(identity)) continue;
-      seen.add(identity);
+      const channelGroup = groupInfo(group);
+      const identity = JSON.stringify([catalog?.id, provider, model, capability, channelGroup.id]);
+      const matching = seen.get(identity);
+      if (matching) {
+        if (!matching.includes(id)) matching.push(id);
+        continue;
+      }
+      const channelIds = [id];
+      seen.set(identity, channelIds);
       const schemes = bindingSchemes(binding, capability, lookup(providerKey, binding.modelId, capability));
       for (const scheme of schemes) {
         if (!admin && !scheme.active) continue;
-        const rates = scaledRates(scheme.rates, multiplier);
+        const rates = scaledRates(scheme.rates, multiplier, channelGroup.multiplier);
         rates.forEach((rate, index) => {
           const base = scheme.rates[index];
           prices.push({
-            id: base.id ?? JSON.stringify([scheme.schemeId ?? identity, scheme.specKey, rate.unit]),
+            id: !channelGroup.id && base.id ? base.id : JSON.stringify([identity, scheme.specKey, rate.unit]),
+            channelGroup, channelIds,
             provider, model, capability, specKey: scheme.specKey, active: scheme.active, ...rate,
             ...(catalog ? { catalogModelId: catalog.id, priceVersion: scheme.priceVersion ?? 0 } : {}),
             ...(admin ? { baseUnitPrice: base.unitPrice, preset: !!scheme.preset } : {}),

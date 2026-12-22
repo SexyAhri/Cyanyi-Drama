@@ -4,6 +4,7 @@ import { prisma } from "@/lib/server/prisma";
 import { Prisma } from "@prisma/client";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
+import { groupInfo, groupSelect } from "@/lib/channel-groups/service";
 import { currentModelBilling } from "@/lib/billing/context";
 import { getPriceMultiplier, scaledRates } from "@/lib/billing/price-multiplier";
 import { channelSchemes, type BaseScheme } from "@/lib/billing/model-schemes";
@@ -11,7 +12,7 @@ import { bindingCapabilities, bindingSchemes, loadChannelPrices, selectedBinding
 import { CatalogError, billingSnapshotSchema, billingSnapshotSetSchema, requireSnapshotPrice, type BillingModelSnapshot, type BillingSnapshotSet } from "./contract";
 import { priceSpecMatches, selectPriceSpec } from "./specification";
 
-const include = { models: selectedBindings } as const;
+const include = { models: selectedBindings, group: { select: groupSelect } } as const;
 type Channel = Prisma.ChannelGetPayload<{ include: typeof include }>;
 type Binding = Channel["models"][number];
 
@@ -35,13 +36,15 @@ function executionFor(channel: Channel, binding: Binding) {
 
 function snapshotFor(channel: Channel, binding: Binding, capability: string, scheme: BaseScheme | undefined, multiplier: Prisma.Decimal, executionConfig = executionFor(channel, binding)): BillingModelSnapshot {
   const model = binding.catalogModel;
+  const group = groupInfo(channel.group);
   return { schemaVersion: 1, channelId: channel.id, bindingId: binding.id, bindingVersion: binding.bindingVersion,
+    channelGroup: { id: group.id, name: group.name, multiplier: group.multiplier }, globalMultiplier: multiplier.toFixed(),
     provider: channel.providerKey, upstreamModel: binding.modelId, capability, protocol: channel.protocol,
     executionConfig,
     specKey: scheme?.specKey ?? "default",
     ...(model ? { mode: "catalog", catalogModelId: model.id, catalogKey: model.key, catalogName: model.name,
       schemeId: scheme?.schemeId, priceVersion: scheme?.priceVersion } : { mode: "legacy" }),
-    rates: scheme?.active && (!model || model.enabled) ? scaledRates(scheme.rates, multiplier) : [] };
+    rates: scheme?.active && (!model || model.enabled) ? scaledRates(scheme.rates, multiplier, group.multiplier) : [] };
 }
 
 async function currentSnapshot(channel: Channel, binding: Binding, capability: string, legacy: boolean, parameters?: Record<string, unknown>) {
@@ -53,7 +56,8 @@ async function currentSnapshot(channel: Channel, binding: Binding, capability: s
   ]);
   const target = legacy ? { ...binding, catalogModel: null } : binding;
   const schemes = legacy ? channelSchemes(rows) : bindingSchemes(target, capability, rows);
-  return snapshotFor(channel, target, capability, chooseScheme(schemes, priceParameters(channel.protocol, binding.modelId, parameters)), multiplier);
+  return snapshotFor(legacy ? { ...channel, group: null } : channel, target, capability,
+    chooseScheme(schemes, priceParameters(channel.protocol, binding.modelId, parameters)), multiplier);
 }
 
 export function billingSnapshotExecution(snapshot: BillingModelSnapshot): { baseUrl?: string; capabilitiesJson?: string } {
@@ -65,9 +69,15 @@ export function billingSnapshotExecution(snapshot: BillingModelSnapshot): { base
   return { baseUrl, capabilitiesJson };
 }
 
+function requireUnambiguousRoute(routes: { groupId?: string | null; catalogModelId?: string | null }[]) {
+  if (new Set(routes.map(route => JSON.stringify([route.groupId, route.catalogModelId]))).size > 1) {
+    throw new CatalogError("该模型有多条计价路径，请明确选择渠道后重试", 409);
+  }
+}
+
 function matches(snapshot: BillingModelSnapshot, model: string, channelId?: string, provider?: string) {
   return (!channelId || snapshot.channelId === channelId) && (!provider || channelId || snapshot.provider === provider) &&
-    (snapshot.upstreamModel === model || `catalog:${snapshot.catalogModelId}` === model);
+    (snapshot.upstreamModel === model || (!!snapshot.catalogModelId && `catalog:${snapshot.catalogModelId}` === model));
 }
 
 /** Called only at server-owned submission boundaries. Captures even missing prices, which fail when used. */
@@ -103,6 +113,9 @@ export async function resolveBillingModel(input: {
   if (input.snapshot !== undefined) frozen = billingSnapshotSchema.parse(input.snapshot);
   else if (frozenSet) {
     const candidates = billingSnapshotSetSchema.parse(frozenSet).models.filter(value => value.capability === input.capability && matches(value, input.model, input.channelId, input.provider));
+    if (!input.channelId) requireUnambiguousRoute(candidates.map(value => ({
+      groupId: value.channelGroup?.id, catalogModelId: value.catalogModelId,
+    })));
     // Preserve ordered channel selection, then resolve the spec only within that binding.
     const first = candidates[0];
     try { frozen = selectPriceSpec(candidates.filter(value => value.channelId === first?.channelId && value.bindingId === first?.bindingId),
@@ -125,10 +138,16 @@ export async function resolveBillingModel(input: {
       ...(input.model.startsWith("catalog:") ? { models: { some: { catalogModelId: input.model.slice(8), selected: true } } } : {}) },
       ordering = [{ createdAt: "asc" as const }, { id: "asc" as const }];
     const candidates = input.channelId ? [await prisma.channel.findFirst({ where: channelWhere, orderBy: ordering, include })] : await prisma.channel.findMany({ where: channelWhere, orderBy: ordering, include });
-    const channel = candidates.find(value => value?.models.some(binding => (binding.modelId === input.model || `catalog:${binding.catalogModelId}` === input.model) && bindingSupports(binding, input.capability)));
-    if (!channel) throw new CatalogError("模型渠道不存在或无权使用", 403);
-    const binding = channel.models.find(value => (value.modelId === input.model || `catalog:${value.catalogModelId}` === input.model) && bindingSupports(value, input.capability));
-    if (!binding) throw new CatalogError("渠道未绑定此模型", 400);
+    const eligible = candidates.flatMap(channel => channel ? channel.models
+      .filter(binding => (input.model.startsWith("catalog:")
+        ? !!binding.catalogModelId && `catalog:${binding.catalogModelId}` === input.model
+        : binding.modelId === input.model) && bindingSupports(binding, input.capability))
+      .map(binding => ({ channel, binding })) : []);
+    if (!eligible.length) throw new CatalogError("模型渠道不存在或无权使用", 403);
+    if (!input.channelId) requireUnambiguousRoute(eligible.map(({ channel, binding }) => ({
+      groupId: channel.group?.id, catalogModelId: binding.catalogModelId,
+    })));
+    const { channel, binding } = eligible[0];
     const snapshot = await currentSnapshot(channel, binding, input.capability, input.legacy ?? context?.legacyPricing ?? false, input.parameters);
     return input.allowMissing ? snapshot : requireSnapshotPrice(snapshot);
   }
@@ -143,13 +162,22 @@ export async function resolveBillingModel(input: {
     });
     const matches = candidates.flatMap(channel => channel.models
       .filter(binding => binding.modelId === input.model).map(binding => ({ channel, binding })));
-    const mapped = matches.filter(({ binding }) => binding.catalogModelId);
-    const found = (mapped.length ? mapped : matches).find(({ binding }) => bindingSupports(binding, input.capability));
+    const supported = matches.filter(({ binding }) => bindingSupports(binding, input.capability));
+    requireUnambiguousRoute(supported.map(({ channel, binding }) => ({
+      groupId: channel.group?.id, catalogModelId: binding.catalogModelId,
+    })));
+    const found = supported[0];
     if (found) {
       const snapshot = await currentSnapshot(found.channel, found.binding, input.capability, false, input.parameters);
       return input.allowMissing ? snapshot : requireSnapshotPrice(snapshot);
     }
     if (matches.length) throw new CatalogError("模型绑定不支持请求能力");
+    // Only unregistered historical providers may use their standalone prices.
+    const configured = await prisma.channel.findFirst({
+      where: { providerKey: input.provider, models: { some: { modelId: input.model } } },
+      select: { id: true },
+    });
+    if (configured) throw new CatalogError("模型渠道不存在或无权使用", 403);
   }
   // Historical provider-only calls cannot acquire a preset for an unconfigured model.
   const [prices, multiplier] = await Promise.all([

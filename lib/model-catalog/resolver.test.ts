@@ -22,6 +22,33 @@ beforeEach(() => {
 });
 
 describe("canonical model resolution and frozen pricing", () => {
+  it("charges shared aliases once per group, while retaining the quoted group after moving channels", async () => {
+    const group = (id: string, multiplier: string) => ({ id, name: id, multiplier: new Prisma.Decimal(multiplier), enabled: true, restricted: false, sortOrder: 0 });
+    const channels = [
+      { ...channel("a"), group: group("standard", "1") },
+      { ...channel("b"), group: group("studio", "0.8") },
+      { ...channel("c"), group: group("studio", "0.8") },
+      { ...channel("d"), group: group("trial", "0") },
+    ];
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal("1.2") });
+    mocks.many.mockResolvedValue(channels);
+    const user = { id: "owner", role: "USER", anonymous: false };
+    const result = await listConfiguredPrices(user);
+    expect(result.prices.map(p => [p.channelGroup?.id, p.channelIds, p.unitPrice])).toEqual([
+      ["standard", ["a"], "0.3"], ["studio", ["b", "c"], "0.24"], ["trial", ["d"], "0"],
+    ]);
+    expect(new Set(result.prices.map(p => p.id)).size).toBe(3);
+    const snapshots = await captureBillingSnapshotSet(user.id);
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal(4) });
+    mocks.first.mockResolvedValue({ ...channels[1], group: group("moved", "2") });
+    const request = { userId: user.id, channelId: "b", model: "upstream-b", capability: "text" };
+    expect(await resolveBillingModel(request)).toMatchObject({ rates: [{ unitPrice: "2" }] });
+    expect(await resolveBillingModel({ ...request, snapshots })).toMatchObject({
+      globalMultiplier: "1.2", channelGroup: { id: "studio", multiplier: "0.8" }, rates: [{ unitPrice: "0.24" }],
+    });
+    mocks.first.mockResolvedValue(null);
+    await expect(resolveBillingModel({ ...request, snapshots })).rejects.toMatchObject({ status: 403 });
+  });
   function videoChannel() {
     const base = channel("a", "grok-imagine-video");
     return { ...base, models: [{ ...base.models[0], modelType: "video", capabilitiesJson: "{}", catalogModelId: null, catalogModel: null }] };
@@ -79,6 +106,7 @@ describe("canonical model resolution and frozen pricing", () => {
     expect(creator.prices[0].baseUnitPrice).toBeUndefined();
     expect(creator.multiplier).toBeUndefined();
     mocks.many.mockResolvedValue([]);
+    mocks.first.mockResolvedValue(null);
     expect((await listConfiguredPrices({ id: "admin", role: "ADMIN", anonymous: false })).prices).toEqual([]);
     mocks.prices.mockResolvedValue([]);
     await expect(resolveBillingModel({ ...media, channelId: undefined, provider: "provider-a" })).rejects.toMatchObject({ status: 400 });
@@ -164,6 +192,28 @@ describe("canonical model resolution and frozen pricing", () => {
     mocks.many.mockResolvedValue([missing]);
     await expect(resolveBillingModel({ userId: "owner", provider: "provider-a", model: "upstream-a", capability: "text" })).rejects.toMatchObject({ status: 400 });
     expect(mocks.prices).not.toHaveBeenCalled();
+  });
+  it("does not quote a manual price when all configured channels are hidden", async () => {
+    mocks.many.mockResolvedValue([]);
+    const input = { userId: "owner", provider: "provider-a", model: "upstream-a", capability: "text" };
+    await expect(resolveBillingModel(input)).rejects.toMatchObject({ status: 403 });
+    expect(mocks.prices).not.toHaveBeenCalled();
+    mocks.first.mockResolvedValue(null);
+    expect(await resolveBillingModel(input)).toMatchObject({ mode: "legacy", rates: [{ unitPrice: "9" }] });
+  });
+  it("requires an explicit channel across groups in both live and frozen quotes", async () => {
+    const a = channel("a", "same");
+    const b = { ...channel("b", "same"), providerKey: a.providerKey, group: {
+      id: "discount", name: "discount", multiplier: new Prisma.Decimal("0.8"), enabled: true, restricted: false, sortOrder: 0,
+    } };
+    mocks.many.mockResolvedValue([a, b]);
+    const snapshots = await captureBillingSnapshotSet("owner");
+    const input = { userId: "owner", provider: "provider-a", model: "same", capability: "text" };
+    for (const model of ["same", "catalog:canonical"]) {
+      await expect(resolveBillingModel({ ...input, model })).rejects.toMatchObject({ status: 409 });
+      await expect(resolveBillingModel({ ...input, model, snapshots })).rejects.toMatchObject({ status: 409 });
+      expect(await resolveBillingModel({ ...input, model, snapshots, channelId: "b" })).toMatchObject({ rates: [{ unitPrice: "0.2" }] });
+    }
   });
   it("uses provider identity to disambiguate identical frozen upstream aliases", async () => {
     mocks.many.mockResolvedValue([channel("a", "same"), channel("b", "same")]);

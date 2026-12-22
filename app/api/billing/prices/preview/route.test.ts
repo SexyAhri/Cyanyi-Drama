@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
-const mocks = vi.hoisted(() => ({ admin: vi.fn(), settings: vi.fn() }));
+const mocks = vi.hoisted(() => ({ admin: vi.fn(), settings: vi.fn(), group: vi.fn() }));
 vi.mock("@/lib/server/auth", () => ({ requireAdmin: mocks.admin, AdminRequiredError: class extends Error {} }));
-vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPricingSettings: { findUnique: mocks.settings } } }));
+vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPricingSettings: { findUnique: mocks.settings }, channelGroup: { findUnique: mocks.group } } }));
 import { AdminRequiredError } from "@/lib/server/auth";
 import { POST } from "./route";
 
@@ -19,6 +19,13 @@ describe("server price preview", () => {
     mocks.settings.mockResolvedValueOnce({ multiplier: new Prisma.Decimal("0.5") });
     const response = await POST(request({ rates, multiplier: "0", usage: { inputTokens: 2000, outputTokens: 20000, cachedInputTokens: 0 } }));
     expect((await response.json()).amount).toBe("0.122000");
+  });
+  it("combines stored factors once and rejects a deleted group", async () => {
+    mocks.settings.mockResolvedValueOnce({ multiplier: new Prisma.Decimal("1.2") });
+    mocks.group.mockResolvedValueOnce({ multiplier: new Prisma.Decimal("0.8") }).mockResolvedValueOnce(null);
+    const sample = { groupId: "g", groupMultiplier: "0", rates, usage: { inputTokens: 2000, outputTokens: 20000, cachedInputTokens: 0 } };
+    expect(await (await POST(request(sample))).json()).toMatchObject({ amount: "0.234240" });
+    expect((await POST(request(sample))).status).toBe(409);
   });
   it("rejects non-admins before calculating", async () => {
     mocks.admin.mockRejectedValue(new AdminRequiredError());

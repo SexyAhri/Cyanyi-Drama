@@ -20,6 +20,10 @@ describe("catalog choices", () => {
     expect(groupCatalogChoices(models, "disabled").map(value => value.id)).toEqual(["a", "b", "disabled"]);
   });
 });
+it("keeps one choice per group and preserves the manually selected channel within it", () => {
+  const items = ["a", "b", "c"].map(id => ({ id, type: "image", catalogModelId: "film", channelGroup: { id: id === "a" ? null : "discount" } }));
+  expect(groupCatalogChoices(items, "c").map(item => item.id)).toEqual(["a", "c"]);
+});
 describe("project model preferences", () => {
   const models = ["retail", "saving"].map(channelId => ({ channelId, id: "row-" + channelId, modelId: "film" }));
   it("restores the selected route across settings and studio even when the upstream name is shared", () => {

@@ -57,6 +57,8 @@ export const billingSnapshotSchema = z
     schemaVersion: z.literal(1),
     mode: z.enum(["legacy", "catalog"]),
     channelId: z.string().optional(),
+    channelGroup: z.object({ id: z.string().nullable(), name: z.string(), multiplier: z.string() }).strict().optional(),
+    globalMultiplier: z.string().optional(),
     bindingId: z.string().optional(),
     bindingVersion: z.number().int().optional(),
     catalogModelId: z.string().optional(),
