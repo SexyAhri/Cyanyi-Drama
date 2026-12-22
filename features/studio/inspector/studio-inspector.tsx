@@ -15,6 +15,7 @@ import type {
   WorkspaceSnapshot,
 } from "../types";
 import { AgentPanel } from "./agent-panel";
+import type { DirectorToolProps } from "./director-tool-props";
 import { CostsPanel } from "./costs-panel";
 import { OperationsPanel } from "./operations-panel";
 import { TraceDialog } from "./trace-dialog";
@@ -27,6 +28,8 @@ const copy = {
 export type InspectorTab = "agent" | "operations" | "costs";
 
 export function StudioInspector({
+  visible,
+  videoModel,
   activeTab,
   expanded,
   onTabChange,
@@ -42,11 +45,15 @@ export function StudioInspector({
   snapshot,
   selections,
   onSelectContext,
+  onLocate,
   onEditContext,
   beforeSend,
+  beforeTool,
   focusOperationId,
 }: {
   activeTab: InspectorTab;
+  visible: boolean;
+  videoModel?: StudioModelOption;
   expanded: boolean;
   onTabChange: (tab: InspectorTab) => void;
   onExpand: () => void;
@@ -61,19 +68,27 @@ export function StudioInspector({
   snapshot: WorkspaceSnapshot;
   selections?: StudioSelectionContext[];
   onSelectContext?: (selection: StudioSelectionContext) => void;
+  onLocate: DirectorToolProps["onLocate"];
   onEditContext?: (selection: StudioSelectionContext) => void;
   beforeSend?: () => Promise<boolean>;
+  beforeTool?: DirectorToolProps["beforeSend"];
   focusOperationId?: string;
 }) {
   const text = copy[locale];
   const [traceId, setTraceId] = useState("");
+  const [taskOverride, setTaskOverride] = useState<{ source?: string; id: string }>();
+  const taskEpisode = taskOverride && taskOverride.source === context.episodeId && !focusOperationId
+    ? snapshot.project.episodes.find(ep => ep.id === taskOverride.id) : undefined;
   const en = locale === "en";
   const resize = expanded ? en ? "Restore width" : "恢复宽度" : en ? "Widen panel" : "加宽侧栏";
   return (
     <>
       <Tabs
         className="h-full min-h-0 min-w-0 gap-0 overflow-hidden bg-background"
-        onValueChange={(value) => onTabChange(value as InspectorTab)}
+        onValueChange={(value) => {
+          setTaskOverride(undefined);
+          onTabChange(value as InspectorTab);
+        }}
         value={activeTab}
       >
         <div className="flex shrink-0 items-center gap-1 px-2 pt-1">
@@ -101,6 +116,8 @@ export function StudioInspector({
           value="agent"
         >
           <AgentPanel
+            videoModel={videoModel}
+            active={visible && activeTab === "agent"}
             director={director}
             analysisModelId={analysisModelId}
             context={context}
@@ -111,13 +128,24 @@ export function StudioInspector({
             snapshot={snapshot}
             selections={selections}
             onSelectContext={onSelectContext}
+            onLocate={onLocate}
+            onTasks={episodeId => {
+              setTaskOverride(episodeId && episodeId !== context.episodeId
+                ? { source: context.episodeId, id: episodeId } : undefined);
+              onTabChange("operations");
+            }}
             onEditContext={onEditContext}
             beforeSend={beforeSend}
+            beforeTool={beforeTool}
           />
         </TabsContent>
-        <TabsContent className="min-h-0 border-t" value="operations">
+        <TabsContent className="flex min-h-0 flex-col border-t data-hidden:hidden" value="operations">
+          {taskEpisode && <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
+            <span className="truncate">{en ? "Ep. " : "第 "}{taskEpisode.episodeNumber}{en ? "" : " 集"}</span>
+            <Button size="xs" variant="ghost" onClick={() => setTaskOverride(undefined)}>{en ? "Current episode" : "回到当前集"}</Button>
+          </div>}
           <OperationsPanel
-            episodeId={context.episodeId}
+            episodeId={taskEpisode?.id ?? context.episodeId}
             focusOperationId={focusOperationId}
             locale={locale}
             onRefresh={onRefresh}

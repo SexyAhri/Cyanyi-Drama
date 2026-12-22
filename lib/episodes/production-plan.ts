@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { estimateSpeechDurationSeconds } from "./speech-duration";
+export { estimateSpeechDurationSeconds } from "./speech-duration";
 
 import { z } from "zod";
 
@@ -488,22 +490,6 @@ export function parseEpisodeProductionPlan(
   return parsed.success ? parsed.data : null;
 }
 
-export function estimateSpeechDurationSeconds(value: string) {
-  const cjk = Array.from(value).filter((character) =>
-    /[\u3400-\u9fff\uf900-\ufaff]/u.test(character),
-  ).length;
-  const words = value
-    .replace(/[\u3400-\u9fff\uf900-\ufaff]/gu, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const punctuationPauses = (value.match(/[，,。.!！？?；;：:…]/g) ?? [])
-    .length;
-  return Math.max(
-    1,
-    Math.ceil(cjk / 4.2 + words / 2.6 + punctuationPauses * 0.18),
-  );
-}
 
 function editorialBoundaries(source: string) {
   const boundaries = [0];

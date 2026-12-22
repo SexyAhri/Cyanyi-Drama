@@ -1,4 +1,5 @@
 "use client";
+import { useStudioCacheRevision } from "../hooks/use-studio-cache-revision";
 
 import {
   Ban,
@@ -117,6 +118,11 @@ export function ShotsWorkspace({
   const [modelIds, setModelIds] = useState({ image: "", video: "" });
   const [tab, setTab] = useState<ShotMediaKind | "vfx" | "continuity">(initialKind);
   const [selectedPanelId, setSelectedPanelId] = useState("");
+  useEffect(() => {
+    setKind(initialKind);
+    setTab(initialKind);
+    setPreviewOpen(initialPreview);
+  }, [initialKind, initialPreview]);
 
   const [checkedPanelIds, setCheckedPanelIds] = useState<string[]>([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -128,6 +134,7 @@ export function ShotsWorkspace({
   const imageUploadInputRef = useRef<HTMLInputElement>(null);
   const videoUploadInputRef = useRef<HTMLInputElement>(null);
   const projectId = snapshot.project.id;
+  const cacheRevision = useStudioCacheRevision();
   const revision = getTaskOutputRevision(snapshot.tasks) + snapshot.workflows
     .filter(run => run.episodeId === episode.id && ["script-to-storyboard", "episode-preproduction"].includes(run.workflowType))
     .map(run => run.updatedAt).join("|");
@@ -178,7 +185,7 @@ export function ShotsWorkspace({
     setIsLoading(true);
     void load(controller.signal);
     return () => controller.abort();
-  }, [load, revision]);
+  }, [load, revision, cacheRevision]);
 
   const panels = useMemo(
     () => storyboardData?.storyboard?.panels ?? [],

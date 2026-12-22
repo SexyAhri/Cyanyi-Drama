@@ -385,16 +385,18 @@ function WorkspaceProject({
     else params.delete("preview");
     if (input.assetId) params.set("asset", input.assetId);
     if (input.returnToShot) params.set("fromShot", "1");
-    if (input.media === "image") params.set("media", "image");
-    else if (input.media === "video") params.delete("media");
     if (input.episodeId && input.episodeId !== selectedEpisode?.id) {
       params.set("episode", input.episodeId);
       params.delete("panel");
       params.delete("scene");
       params.delete("media");
-    } else if (input.panelId) {
+    }
+    if (input.media === "image") params.set("media", "image");
+    else if (input.media === "video") params.delete("media");
+    if (input.panelId) {
       params.set("panel", input.panelId);
-    } else if (selection?.kind === "panel") {
+      if (input.panelId !== selection?.id) params.delete("scene");
+    } else if (selection?.kind === "panel" && (!input.episodeId || input.episodeId === selectedEpisode?.id)) {
       params.set("panel", selection.id);
     }
     if (input.episodeId === undefined && selection?.kind === "panel" &&
@@ -914,6 +916,8 @@ function WorkspaceProject({
           >
             <div className={cn("h-full w-full lg:border-l", expanded ? "lg:w-[clamp(26rem,42vw,40rem)]" : "lg:w-96")}>
               <StudioInspector
+                visible={activityOpen}
+                videoModel={videoModels.find(m => m.modelId === snapshot.project.config.videoModel)}
                 activeTab={activityTab ?? "agent"}
                 onTabChange={selectActivity}
                 onClose={closeActivity}
@@ -922,6 +926,9 @@ function WorkspaceProject({
                 director={director}
                 analysisModelId={analysisModels.some(model => model.id === directorModelId) ? directorModelId : analysisModelId}
                 context={inspectorContext}
+                onLocate={(episodeId, panelId, stageId, focus) => void updateSelection({
+                  ...focus, episodeId, panelId, stageId: stageId ?? (panelId ? "storyboard" : "writing"),
+                })}
                 locale={locale}
                 models={analysisModels}
                 onAnalysisModelChange={setDirectorModelId}
@@ -947,6 +954,13 @@ function WorkspaceProject({
                   !beforeCanvasLeave.current ||
                   (await beforeCanvasLeave.current())
                 }
+                beforeTool={async () => {
+                  if (Object.values(drafts).some(value => value !== undefined)) {
+                    toast.error(locale === "en" ? "Save your script edits before continuing." : "请先保存未提交的剧本修改，再继续操作。");
+                    return false;
+                  }
+                  return !beforeCanvasLeave.current || await beforeCanvasLeave.current();
+                }}
                 focusOperationId={focusOperationId}
               />
             </div>

@@ -9,6 +9,10 @@ import type { ToolRegistry } from "@/components/agent/tool/tool-registry";
 import { Button } from "@/components/ui/button";
 import type { AgentMessage } from "@/lib/agent/types";
 import { useAgent } from "@/hooks/use-agent";
+import { directorIntent, isProjectQuestion, requestedEpisode, type DirectorTool } from "@/lib/studio/director-intent";
+import { DirectorTools, DirectorWorkbench } from "./director-tools";
+import type { DirectorToolProps } from "./director-tool-props";
+import { toast } from "sonner";
 
 import type {
   StudioAgentContext,
@@ -151,6 +155,11 @@ function createStudioToolRegistry(locale: StudioLocale): ToolRegistry {
 }
 
 export function AgentPanel({
+  active = true,
+  videoModel,
+  onLocate,
+  onTasks,
+  beforeTool,
   analysisModelId,
   context: current,
   director,
@@ -176,6 +185,11 @@ export function AgentPanel({
   onSelectContext?: (selection: StudioSelectionContext) => void;
   onEditContext?: (selection: StudioSelectionContext) => void;
   beforeSend?: () => Promise<boolean>;
+  active?: boolean;
+  videoModel?: StudioModelOption;
+  beforeTool?: DirectorToolProps["beforeSend"];
+  onLocate?: DirectorToolProps["onLocate"];
+  onTasks?: DirectorToolProps["onTasks"];
 }) {
   const text = directorAssistantCopy[locale];
   const [input, setInput] = useState("");
@@ -185,6 +199,7 @@ export function AgentPanel({
   const [includeHistory, setIncludeHistory] = useState(true);
   const [focus, setFocus] = useState<DirectorFocus>("follow");
   const context = directorContext(current, focus);
+  const [workbench, setWorkbench] = useState<{ tool: DirectorTool; target: StudioAgentContext; instruction?: string; projectId: string }>();
   const [preparing, setPreparing] = useState(false);
   const submitting = useRef(false);
   const failed = useRef(false);
@@ -224,6 +239,7 @@ export function AgentPanel({
     setLoadedKey(contextKey);
     setIncludeHistory(true);
     setFocus("follow");
+    setWorkbench(undefined);
     followTail.current = true;
     setShowJump(false);
   }, [contextKey, historyKey, draftKey, snapshot.project.id, reset, loadMessages]);
@@ -244,6 +260,7 @@ export function AgentPanel({
 
   useEffect(() => {
     if (!discussion) return;
+    setWorkbench(undefined);
     setFocus("follow");
     followTail.current = true;
     if (discussion.quote) {
@@ -288,8 +305,30 @@ export function AgentPanel({
     if (!busy) loadMessages(removeMessageGroup(agent.messages, messageId));
   }
 
+  function openTool(tool: DirectorTool, instruction?: string) {
+    let target = context;
+    if (tool === "production") {
+      const number = requestedEpisode(instruction ?? "");
+      const episodeId = number === undefined ? context.episodeId ?? current.episodeId :
+        snapshot.project.episodes.find(ep => ep.episodeNumber === number)?.id;
+      if (!episodeId) {
+        toast.error(locale === "en" ? "Select an existing episode first." : "请选择已存在的剧集后再安排制作。");
+        return;
+      }
+      target = { stageId: context.stageId, episodeId };
+    }
+    if (tool === "extension" || tool === "continuity") target = directorContext(current, "project");
+    setWorkbench({ tool, target, instruction, projectId: snapshot.project.id });
+  }
+
   async function send(message: string, previous?: AgentMessage) {
     if (!message || message.length > 8000 || busy || submitting.current) return;
+    const intent = directorIntent(message, context.selection?.kind === "panel");
+    if (intent && onLocate && onTasks && !previous && !options.discussionOnly && !awaitingApproval) {
+      openTool(intent, message);
+      return;
+    }
+    const projectQuestion = isProjectQuestion(message);
     submitting.current = true;
     setPreparing(true);
     try {
@@ -306,7 +345,7 @@ export function AgentPanel({
       await agent.sendMessage(message, {
         metadata: {
           locale,
-          studioContext: context,
+          studioContext: projectQuestion ? directorContext(current, "project") : context,
           productionOptions,
           conversation: directorConversation(history, productionOptions, includeHistory),
           studioAgentModel: model ? { channelId: model.channelId, model: model.modelId } : undefined,
@@ -335,10 +374,24 @@ export function AgentPanel({
     return { ...message, content: (locale === "en" ? "Setup · " : "剧本设定 · ") + describeSetup(setup, locale) + "\n\n" + message.content };
   }), [agent.messages, locale]);
 
+  const closeTool = () => setWorkbench(undefined);
+  if (workbench?.projectId === snapshot.project.id && onLocate && onTasks) {
+    return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+      <DirectorWorkbench tool={workbench.tool} close={closeTool}
+        snapshot={snapshot} locale={locale} context={workbench.target}
+        models={models} model={models.find(item => item.id === analysisModelId)}
+        instruction={workbench.instruction} beforeSend={beforeTool ?? beforeSend}
+        onRefresh={onRefresh} onLocate={onLocate} onTasks={onTasks}
+        onDraft={value => { closeTool(); setInput(value); requestAnimationFrame(() => composer.current?.focus()); }}
+      />
+    </div>;
+  }
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       <DirectorContextBar context={context} current={current} focus={focus} onFocus={setFocus} locale={locale}
         snapshot={snapshot} selections={selections} onSelect={onSelectContext} onEdit={onEditContext} busy={busy} />
+      {onLocate && onTasks && !options.discussionOnly && <DirectorTools
+        {...{ context, snapshot, locale, onLocate, active, videoModel }} busy={busy || awaitingApproval} onOpen={openTool} />}
 
       <div
         ref={scrollPane}
