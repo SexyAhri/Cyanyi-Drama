@@ -62,17 +62,15 @@ describe("shot planning by selected video channel", () => {
         expect(dialogueLines.reduce((n,l) => n + speechSeconds(l.content), 0)).toBeLessThanOrEqual(panel.durationSeconds + 0.001);
         expect(panel.videoPrompt).not.toMatch(/待绑定|原始整场|第2句|\d+\.\d+秒/);
         const ranges = Array.from(panel.videoPrompt.matchAll(/^(\d+)–(\d+)秒/gmu));
-        if (ranges.length) {
-          expect(ranges.length).toBeGreaterThan(1);
-          expect(ranges.length).toBeLessThanOrEqual(4);
-          expect(Number(ranges.at(-1)![2])).toBe(panel.durationSeconds);
-          for (const [i, match] of ranges.entries()) {
-            expect(Number(match[1])).toBe(Number(ranges[i - 1]?.[2] ?? 0));
-            expect(Number(match[2])).toBeGreaterThan(Number(match[1]));
-          }
+        expect(ranges.length).toBeGreaterThan(0);
+        expect(ranges.length).toBeLessThanOrEqual(4);
+        expect(Number(ranges.at(-1)![2])).toBe(panel.durationSeconds);
+        for (const [i, match] of ranges.entries()) {
+          expect(Number(match[1])).toBe(Number(ranges[i - 1]?.[2] ?? 0));
+          expect(Number(match[2])).toBeGreaterThan(Number(match[1]));
         }
         const beats = JSON.parse(panel.motionBeatsJson);
-        if (panel.durationSeconds < 6 || beats.length < 2) expect(ranges).toHaveLength(0);
+        if (beats.length === 1) expect(ranges).toHaveLength(1);
         if (beats.length > 1 && panel.durationSeconds >= 10) expect(ranges.length).toBeGreaterThan(1);
         for (const beat of beats) expect(panel.videoPrompt).toContain(beat.action.replace(/[。.]$/u, ""));
         expect(beats[0].startSecond).toBe(0);

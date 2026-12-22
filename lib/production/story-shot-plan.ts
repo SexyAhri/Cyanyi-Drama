@@ -1,13 +1,13 @@
-import { initialVideoPrompt, restoreActionSubject } from "./initial-video-prompt";
+import { initialVideoPrompt, restoreActionSubject, videoPromptHeading } from "./initial-video-prompt";
 import type { StoryPackage } from "./story-package-contract";
 import type { PanelProductionDesign } from "./panel-production-design";
+import { actionPhrases, separateDirection, visibleCues, type ShotCue } from "./story-direction";
 import { canonicalSceneDialogue } from "./story-quality-contract";
-import { getCustomProjectArtStyleDescription, getProjectArtStyleLabel } from "@/lib/projects/art-style";
 
 type Scene = StoryPackage["firstEpisode"]["scenes"][number];
 type Beat = PanelProductionDesign["motionBeats"][number];
 type Turn = ReturnType<typeof canonicalSceneDialogue>[number];
-type Unit = Beat & { turn?: Turn };
+type Unit = Beat & { turn?: Turn; cutBefore?: boolean };
 export type ShotRange = { minDurationSeconds: number; maxDurationSeconds: number; durationOptions?: number[] };
 
 // A segment maps to one video request. Changes of framing stay within the location.
@@ -15,8 +15,9 @@ export function shotRange(limits: ShotRange): ShotRange {
   const ceiling = Math.max(1, Math.floor(limits.maxDurationSeconds));
   const minDurationSeconds = Math.min(ceiling, Math.max(1, Math.ceil(limits.minDurationSeconds)));
   const maxDurationSeconds = Math.max(minDurationSeconds, Math.min(15, ceiling));
-  const durationOptions = limits.durationOptions?.filter(t => t >= minDurationSeconds && t <= maxDurationSeconds);
-  return durationOptions?.length
+  const durationOptions = [...new Set(limits.durationOptions?.filter(t =>
+    Number.isInteger(t) && t >= minDurationSeconds && t <= maxDurationSeconds))].sort((a, b) => a - b);
+  return durationOptions.length
     ? { minDurationSeconds: durationOptions[0], maxDurationSeconds: durationOptions.at(-1)!, durationOptions }
     : { minDurationSeconds, maxDurationSeconds };
 }
@@ -46,12 +47,20 @@ export function splitTurn<T extends { content: string }>(turn: T, capacity: numb
 }
 
 // Align turns to actions monotonically. An explicit cue beats a bystander's name.
-function alignTurns(beats: Beat[], turns: Turn[]) {
+function alignTurns(beats: ShotCue[], turns: Turn[]) {
   const dialogue = beats.map(() => [] as Turn[]);
   let first = 0;
   for (const [i, turn] of turns.entries()) {
     const next = turns[i + 1];
-    const last = Math.min(beats.length - 1, Math.max(first, beats.length - (turns.length - i), i));
+    const anchor = beats.findIndex((b, j) => j >= first && b.lineNumber === i + 1);
+    if (anchor >= 0) {
+      dialogue[anchor].push(turn);
+      first = Math.min(beats.length - 1, anchor + 1);
+      continue;
+    }
+    const following = beats.findIndex((b, j) => j >= first && b.lineNumber && b.lineNumber > i + 1 && b.lineNumber <= turns.length);
+    const last = Math.min(following < 0 ? beats.length - 1 : Math.max(first, following - 1),
+      Math.max(first, beats.length - (turns.length - i), i));
     let best = first, score = -Infinity;
     for (let j = first; j <= last; j++) {
       const action = beats[j].action;
@@ -72,101 +81,178 @@ function alignTurns(beats: Beat[], turns: Turn[]) {
   return dialogue;
 }
 
-function sceneUnits(scene: Scene, maximum: number): Unit[] {
-  const beats = scene.productionDesign?.motionBeats ?? scene.shotCues?.beats.map((beat, index, cues) => ({
-    ...beat,
-    startSecond: index * scene.durationSeconds / cues.length,
-    endSecond: (index + 1) * scene.durationSeconds / cues.length,
-  })) ?? [
-    { startSecond: 0, endSecond: scene.durationSeconds, action: scene.action, camera: scene.camera },
-  ];
+// A cue can describe a continuous gesture and its result. A comma inside
+// the gesture is not a cut. Dialogue remains attached to the original cue.
+function sceneUnits(scene: Scene, maximum: number) {
+  const timed = scene.productionDesign?.motionBeats;
+  const written = scene.shotCues;
+  const cues = timed ?? written?.beats ?? [{ action: scene.action, camera: scene.camera }];
+  const beats = visibleCues(cues, scene.action, scene.camera);
+  if (!beats.length) throw new Error(/\p{Script=Han}/u.test(scene.location + scene.action)
+    ? `第 ${scene.sceneNumber} 场只有摄影说明，请在剧本中补充可见动作或环境变化。`
+    : `Scene ${scene.sceneNumber} needs visible action or an environmental change beyond camera directions.`);
   const turns = alignTurns(beats, canonicalSceneDialogue(scene));
-  return beats.flatMap((beat, index) => {
+  const units: Unit[] = [];
+  const legacy = !!timed || !written;
+  const seconds = legacy ? scene.durationSeconds : Math.min(scene.durationSeconds,
+    scenePerformanceCapacity(beats, scene.dialogue));
+  const cuesWithLines = beats.map((beat, index) => {
     const lines = turns[index].flatMap(turn => splitTurn(turn, Math.max(1, maximum - 2)));
-    const span = beat.endSecond - beat.startSecond;
-    const count = Math.max(1, lines.length, Math.ceil(span / Math.min(7, maximum)));
-    const clauses = beat.action.split(/(?<=；)/u);
-    const phrases = clauses.length === count ? clauses : beat.action.match(/[^。！？；，,!?;\n]+[。！？；，,!?;\n]*/gu) ?? [beat.action];
-    return Array.from({ length: count }, (_, i) => {
-      const begin = Math.ceil(i * phrases.length / count);
-      const end = Math.ceil((i + 1) * phrases.length / count);
-      const hold = /\p{Script=Han}/u.test(beat.action) ? "保持当前构图，延续动作" : "Hold the framing as the movement continues";
-      const action = phrases.slice(begin, end).join("").trim() || hold;
-      return { startSecond: beat.startSecond + span * i / count, endSecond: beat.startSecond + span * (i + 1) / count,
-        action, camera: beat.camera, turn: lines[i] };
-    });
+    const phrases = actionPhrases(beat.action);
+    const span = (beat.endSecond ?? scene.durationSeconds) - (beat.startSecond ?? 0);
+    const count = Math.max(1, lines.length, legacy ? Math.ceil(span / maximum) : Math.ceil(phrases.length / 2));
+    return { beat, lines, phrases, span, count };
   });
-}
-
-type ShotUnit = Beat & { turn?: { content: string } };
-type Segment<T extends ShotUnit = Unit> = { units: T[]; duration: number; wanted: number; reserve: number };
-
-// Optimize cuts over adjacent units, rather than slicing at N-second timestamps.
-// Prefer 2–4 camera beats, roughly 12s, and a two-second acting allowance.
-function groupScene<T extends ShotUnit>(units: T[], range: ShotRange, strict = false): Segment<T>[] {
-  const limit = range.maxDurationSeconds;
-  const target = Math.min(limit, 12);
-  const cost = [0];
-  const previous: Segment<T>[] = [];
-  for (let end = 1; end <= units.length; end++) {
-    cost[end] = Infinity;
-    for (let start = end - 1; start >= Math.max(0, end - 4); start--) {
-      const group = units.slice(start, end);
-      if (strict && group.length > 1 && group.at(-1)!.endSecond - group[0].startSecond > limit + 1e-6) break;
-      const speech = group.reduce((n, u) => n + speechSeconds(u.turn?.content ?? ""), 0);
-      const minimum = Math.max(range.minDurationSeconds, Math.ceil(speech - 1e-6), group.length);
-      if (minimum > limit) break;
-      const reserve = speech ? minimum + 2 : minimum;
-      const wanted = group.at(-1)!.endSecond - group[0].startSecond;
-      const ideal = Math.max(reserve, wanted);
-      const loss = cost[start] + 5 + (group.length === 1 ? 4 : 0) +
-        Math.pow((ideal - target) / 2, 2) + Math.pow(Math.max(0, ideal - limit), 2) * 2 +
-        Math.pow(Math.max(0, reserve - wanted), 2) * 0.35;
-      if (loss < cost[end]) {
-        previous[end] = { units: group, duration: minimum, wanted, reserve };
-        cost[end] = loss;
-      }
+  if (!legacy) {
+    // A single directed beat can describe both a gesture and its result.
+    // Split it only if the scene needs more independently timed actions.
+    const required = Math.ceil(seconds / Math.min(6, maximum));
+    const extra = required - cuesWithLines.reduce((n, cue) => n + cue.count, 0);
+    if (extra > 0) {
+      const choices = cuesWithLines.flatMap(cue => cue.phrases.slice(cue.count).map((_, i) => ({
+        cue, weight: cue.phrases.length / (cue.count + i),
+      }))).sort((a, b) => b.weight - a.weight);
+      for (const { cue } of choices.slice(0, extra)) cue.count++;
     }
   }
-  const groups: Segment<T>[] = [];
-  for (let end = units.length; end > 0;) {
-    const group = previous[end];
-    groups.unshift(group);
-    end -= group.units.length;
+  let elapsed = 0;
+  for (const { beat, lines, phrases, span, count } of cuesWithLines) {
+    const weights = Array.from({ length: count }, (_, i) =>
+      Math.max(3, speechSeconds(lines[i]?.content ?? "") + 2));
+    const total = weights.reduce((sum, n) => sum + n, 0);
+    for (const [i, weight] of weights.entries()) {
+      const turn = lines[i];
+      const start = Math.ceil(i * phrases.length / count);
+      const end = Math.ceil((i + 1) * phrases.length / count);
+      const continuation = turn && !/^(?:旁白|画外音|narrator)$/iu.test(turn.speaker)
+        ? turn.speaker + (/\p{Script=Han}/u.test(scene.action) ? "接着说话" : " continues speaking")
+        : beat.action;
+      const action = count === 1 ? beat.action : phrases.slice(start, end).join("；").replace(/([。！？])；/gu, "$1") || continuation;
+      const duration = legacy ? span * weight / total : weight;
+      units.push({
+        action, camera: beat.camera, turn, cutBefore: i === 0 && beat.cutBefore,
+        startSecond: elapsed, endSecond: elapsed + duration,
+      });
+      elapsed += duration;
+    }
   }
-  // Retiming can trade time between neighbouring shots, but never lose a scene's tail.
-  if (!strict && units.length && units.at(-1)!.endSecond - units[0].startSecond > groups.length * limit)
-    return groupScene(units, range, true);
-  return groups;
+  for (const unit of units) {
+    unit.startSecond = unit.startSecond * seconds / elapsed;
+    unit.endSecond = unit.endSecond * seconds / elapsed;
+  }
+  return { units, seconds };
+}
+
+// A generous upper bound, not a required shot count. Count actual changes,
+// not camera notes, repeated poses, or a duration claimed by the writer.
+export function scenePerformanceCapacity(beats: ShotCue[], dialogue: Scene["dialogue"]) {
+  const actions = new Set(beats.flatMap(beat => actionPhrases(beat.action)).map(clean).filter(Boolean));
+  const speech = dialogue.reduce((sum, line) => sum + speechSeconds(line.line), 0);
+  return actions.size * 6 + Math.ceil(speech);
+}
+
+type ShotUnit = Beat & { turn?: { content: string }; cutBefore?: boolean };
+const beatMinimum = (unit: ShotUnit) => Math.max(1, Math.ceil(speechSeconds(unit.turn?.content ?? "") - 1e-6));
+type Segment<T extends ShotUnit = Unit> = { units: T[]; duration: number; wanted: number; reserve: number };
+
+// Prefer 2–4 beats, but a long fixed-duration clip may need more to respect
+// an episode's timing without breaking the scene or discarding any action.
+const groupLimit = (range: ShotRange) => Math.max(4, Math.ceil(range.maxDurationSeconds / 2));
+
+// A lone turn can justify two shorter shots. Consecutive cut marks often
+// describe a detail and the reaction to it, so keep them as timing hints.
+function cutsEndingAt<T extends ShotUnit>(units: T[], end: number, range: ShotRange, preferred: number) {
+  const limit = range.maxDurationSeconds;
+  const cutCost = 12;
+  // An isolated turn can carry the cost of an extra cut and two 6s performances.
+  const turnCredit = cutCost + 2 * Math.max(0, preferred - 6) ** 2;
+  const cuts: { start: number; segment: Segment<T>; loss: number }[] = [];
+  for (let start = end - 1; start >= Math.max(0, end - groupLimit(range)); start--) {
+    const wanted = units[end - 1].endSecond - units[start].startSecond;
+    const group = units.slice(start, end);
+    const speech = group.reduce((n, u) => n + speechSeconds(u.turn?.content ?? ""), 0);
+    const minimum = Math.max(range.minDurationSeconds, group.reduce((sum, unit) => sum + beatMinimum(unit), 0));
+    if (minimum > limit) break;
+    const reserve = Math.min(limit, Math.max(minimum, Math.ceil(speech) + (speech ? 2 : 0)));
+    const adjacent = (start > 1 && units[start - 1].cutBefore) || units[start + 1]?.cutBefore;
+    const turn = start > 0 && units[start].cutBefore ? (adjacent ? 4 : turnCredit) : 0;
+    const loss = cutCost + (group.length === 1 ? 8 : 0) + 4 * Math.max(0, group.length - 4) ** 2 - turn;
+    cuts.push({ start, segment: { units: group, duration: minimum, wanted, reserve }, loss });
+  }
+  return cuts;
+}
+
+type ScenePlan<T extends ShotUnit> = { units: T[]; seconds: number };
+
+// On a 6/10s model, rounding each video independently can miss an exact
+// episode fit. Keep the best path for each reachable total across scene cuts.
+function discreteGroups<T extends ShotUnit>(plans: ScenePlan<T>[], range: ShotRange, options: number[]) {
+  type Path = { cost: number; step?: { prior: Path; scene: number; segment: Segment<T> } };
+  let paths = new Map<number, Path>([[0, { cost: 0 }]]);
+  const target = plans.reduce((sum, plan) => sum + plan.seconds, 0);
+  let remaining = plans.reduce((sum, plan) => sum + plan.units.length, 0);
+  let reserved = plans.reduce((sum, plan) => sum + plan.units.reduce((n, unit) => n + beatMinimum(unit), 0), 0);
+  const preferred = Math.min(10, range.maxDurationSeconds);
+  let sceneEnd = 0;
+  for (const [scene, { units, seconds: sceneSeconds }] of plans.entries()) {
+    sceneEnd += sceneSeconds;
+    const rows = [paths];
+    for (let end = 1; end <= units.length; end++) {
+      const next = new Map<number, Path>();
+      for (const { start, segment, loss } of cutsEndingAt(units, end, range, preferred)) {
+        // Don't stretch a single silent detail to fill a normal dialogue slot.
+        const timingWeight = segment.units.length === 1 && !segment.units[0].turn ? 2 : 0.25;
+        for (const duration of options) {
+          if (duration < segment.duration) continue;
+          const penalty = loss + (duration - preferred) ** 2 + timingWeight * (duration - segment.wanted) ** 2 +
+            2 * Math.max(0, segment.reserve - duration) ** 2;
+          for (const [seconds, prior] of rows[start]) {
+            const total = seconds + duration;
+            const cost = prior.cost + penalty + (end === units.length ? (total - sceneEnd) ** 2 : 0);
+            if (cost >= (next.get(total)?.cost ?? Infinity)) continue;
+            next.set(total, { cost, step: { prior, scene, segment: { ...segment, duration } } });
+          }
+        }
+      }
+      // At a given cut, every path has the same remaining choices. When even
+      // the longest (or shortest) suffix misses the target, only the closest
+      // path on that side can still win. This bounds memory on long scripts.
+      remaining--;
+      reserved -= beatMinimum(units[end - 1]);
+      const minimum = Math.max(reserved, Math.ceil(remaining / groupLimit(range)) * range.minDurationSeconds);
+      const maximum = remaining * range.maxDurationSeconds;
+      let shortestOver = Infinity, longestUnder = -Infinity;
+      for (const seconds of next.keys()) {
+        if (seconds + minimum >= target) shortestOver = Math.min(shortestOver, seconds);
+        if (seconds + maximum <= target) longestUnder = Math.max(longestUnder, seconds);
+      }
+      for (const seconds of next.keys()) if (seconds > shortestOver || seconds < longestUnder) next.delete(seconds);
+      rows.push(next);
+      if (end >= groupLimit(range)) rows[end - groupLimit(range)] = new Map();
+    }
+    paths = rows.at(-1)!;
+  }
+  const groups = plans.map(() => [] as Segment<T>[]);
+  const [, best] = [...paths].sort(([a, x], [b, y]) =>
+    Math.abs(a - target) - Math.abs(b - target) || x.cost - y.cost)[0];
+  for (let step = best.step; step; step = step.prior.step) groups[step.scene].push(step.segment);
+  return groups.map(group => group.reverse());
+}
+
+function planSegments<T extends ShotUnit>(plans: ScenePlan<T>[], range: ShotRange) {
+  const { durationOptions, minDurationSeconds, maxDurationSeconds } = range;
+  const choices = durationOptions ?? Array.from({ length: maxDurationSeconds - minDurationSeconds + 1 },
+    (_, i) => minDurationSeconds + i);
+  // Preserve each scene's budget when possible. Only trade seconds between
+  // scenes if speech or the model's supported durations prevent an exact fit.
+  const groups = plans.map(plan => discreteGroups([plan], range, choices)[0]);
+  if (plans.length <= 1 || groups.every((group, i) =>
+    group.reduce((sum, segment) => sum + segment.duration, 0) === plans[i].seconds)) return groups;
+  return discreteGroups(plans, range, choices);
 }
 
 export function groupShotUnits<T extends ShotUnit>(units: T[], limits: ShotRange, target: number) {
-  const range = shotRange(limits);
-  const groups = groupScene(units, range);
-  allocate(groups, target, range);
-  return groups;
-}
-
-function allocate<T extends ShotUnit>(groups: Segment<T>[], seconds: number, range: ShotRange) {
-  // Preserve the episode budget when possible. Never trim speech to meet a target.
-  const { maxDurationSeconds: maximum, durationOptions } = range;
-  if (durationOptions) for (const group of groups) {
-    group.duration = durationOptions.find(t => t >= group.duration) ?? maximum;
-  }
-  let spare = seconds - groups.reduce((sum, group) => sum + group.duration, 0);
-  while (spare > 0) {
-    let next: Segment<T> | undefined, priority = -Infinity, increase = 0;
-    for (const g of groups) {
-      if (g.duration >= maximum) continue;
-      const step = durationOptions ? (durationOptions.find(t => t > g.duration) ?? maximum) - g.duration : 1;
-      const value = (g.duration < g.reserve ? 1 : 0) + (g.duration < Math.min(g.units.length * 2, g.wanted) ? 2 : 0)
-        + (g.wanted - g.duration) / Math.max(1, g.wanted) - Math.max(0, step - spare) * 5;
-      if (value > priority) { next = g; priority = value; increase = step; }
-    }
-    if (!next) break;
-    next.duration += increase;
-    spare -= increase;
-  }
+  return planSegments([{ units, seconds: target }], shotRange(limits))[0];
 }
 
 function clean(value: string) {
@@ -190,24 +276,21 @@ function visibleAction(action: string, lines: Turn[]) {
   }).join("；");
 }
 
-function cameraBeats(units: Unit[], duration: number) {
-  const result = units.map(({ action, camera }) => ({ action: clean(action), camera: clean(camera) }));
-  const maximum = Math.max(1, Math.floor(duration / 2));
-  while (result.length > maximum) {
-    const tail = result.pop()!;
-    result.at(-1)!.action += (/\p{Script=Han}/u.test(tail.action) ? "；" : " ") + tail.action;
-  }
-  while (result.length < Math.min(maximum, Math.max(2, Math.ceil(duration / 6)))) {
-    const longest = result.reduce((a, b) => a.action.length >= b.action.length ? a : b);
-    const parts = longest.action.split(/(?<=[；。]|[.!?;] )/u);
-    if (parts.length < 2) break;
-    const cut = Math.ceil(parts.length / 2);
-    longest.action = clean(parts.slice(0, cut).join(""));
-    result.splice(result.indexOf(longest) + 1, 0, { action: parts.slice(cut).join(""), camera: longest.camera });
-  }
-  return result.map((beat, i) => ({
-    ...beat, startSecond: Math.round(i * duration / result.length), endSecond: Math.round((i + 1) * duration / result.length),
-  }));
+// Keep the relative performance timing, reserving each line's own speech
+// interval before distributing the remaining time to gestures and reactions.
+export function timeMotionBeats(units: ShotUnit[], duration: number) {
+  const first = units[0].startSecond;
+  const span = units.at(-1)!.endSecond - first;
+  const minimum = units.map(beatMinimum);
+  let remaining = minimum.reduce((sum, seconds) => sum + seconds, 0);
+  let cursor = 0;
+  return units.map(({ action, camera, endSecond }, index) => {
+    remaining -= minimum[index];
+    const startSecond = cursor;
+    const boundary = Math.round((endSecond - first) / span * duration);
+    cursor = Math.min(duration - remaining, Math.max(cursor + minimum[index], boundary));
+    return { action, camera, startSecond, endSecond: cursor };
+  });
 }
 
 function localDesign(scene: Scene, segment: Segment, first: boolean, last: boolean, style: string) {
@@ -224,12 +307,12 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
     if (previous?.id === turn.id) previous.content += turn.content;
     else lines.push({ ...turn });
   }
-  const motionBeats = cameraBeats(units, duration);
+  const motionBeats = timeMotionBeats(units, duration).map(beat => ({
+    ...beat, action: clean(beat.action), camera: clean(beat.camera),
+  }));
   const promptBeats = motionBeats.map(beat => ({
     ...beat,
     action: restoreActionSubject(visibleAction(beat.action, lines), scene.characters, scene.action),
-    camera: beat.camera === scene.camera && beat.camera.length > 40
-      ? beat.camera.split(/[，,；;。]/u)[0] : beat.camera,
   }));
   const sfx = design?.sfxCues.flatMap(cue => {
     if (cue.startSecond >= to || cue.endSecond <= from) return [];
@@ -244,10 +327,9 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
   const openingAction = visibleAction(opening.action, lines).split(/[；;。]|随后|然后|\bthen\b/iu)[0];
   const poses = openingAction.split("，");
   const firstPose = poses.slice(0, poses[0].length < 7 ? 2 : 1).join("，");
-  const body = start?.body || (first && scene.shotCues?.opening) || (scene.characters.length === 1
+  const body = separateDirection(start?.body || (first && scene.shotCues?.opening) || "").action || (scene.characters.length === 1
     ? firstPose.replace(/^[他她]/u, scene.characters[0]) : firstPose);
-  const styleName = getCustomProjectArtStyleDescription(style) || getProjectArtStyleLabel(style, english ? "en" : "zh");
-  const heading = [styleName, scene.location].filter(Boolean).join(english ? ", " : "，");
+  const heading = videoPromptHeading(style, scene.location, english ? "en" : "zh");
   const photo = design?.photography;
   const stillFraming = framing.replace(/^(?:镜头)?(?:轻推至|缓推至|推近|下移至|切至|切到|切回|从)/u, "").replace(/(?:起幅|特写起|略推)$/u,
     ending => ending === "特写起" ? "特写" : "");
@@ -267,8 +349,8 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
     duration, lines, motionBeats, characters, props, slots, sfx, vfx,
     camera: framing,
     description: motionBeats.map(b => b.action).join(sep),
-    start: start ?? { body },
-    end: last ? scene.continuity?.endState ?? { body: scene.endState } : { body: motionBeats.at(-1)!.action },
+    start: { ...start, body },
+    end: last ? scene.continuity?.endState ?? { body: separateDirection(scene.endState).action || motionBeats.at(-1)!.action } : { body: motionBeats.at(-1)!.action },
     imagePrompt: visual,
     videoPrompt: initialVideoPrompt({
       durationSeconds: duration, locale: english ? "en" : "zh",
@@ -280,9 +362,8 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
 export function planStoryShots(story: StoryPackage, limits: ShotRange) {
   const range = shotRange(limits);
   const { scenes } = story.firstEpisode;
-  const groups = scenes.map(scene => groupScene(sceneUnits(scene, range.maxDurationSeconds), range));
-  const seconds = scenes.reduce((n, scene) => n + scene.durationSeconds, 0);
-  allocate(groups.flat(), seconds, range);
+  const plans = scenes.map(scene => sceneUnits(scene, range.maxDurationSeconds));
+  const groups = planSegments(plans, range);
   return groups.map((segments, i) => segments.map((segment, j) =>
     localDesign(scenes[i], segment, j === 0, j === segments.length - 1, story.format.artStyle)));
 }

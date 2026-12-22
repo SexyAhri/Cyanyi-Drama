@@ -1,4 +1,4 @@
-import { compileScriptEpisode, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
+import { compileScriptEpisode, previousScriptEpisodeSchema, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
 import { planScriptRepair, trackScriptDraft } from "./script-recovery";
 import { normalizeOriginalEpisode } from "./original-episode-contract";
 import { createHash, randomUUID } from "node:crypto";
@@ -34,9 +34,10 @@ const formats = {
   v5: z.object({ episode: legacyEpisode.extend({
     scenes: z.array(legacyEpisode.shape.scenes.element.omit({ imageReferenceSlots: true, videoPrompt: true })).min(1),
   }) }),
-  v6: z.object({ episode: scriptEpisodeSchema }),
+  v6: z.object({ episode: previousScriptEpisodeSchema }),
+  v7: z.object({ episode: scriptEpisodeSchema }),
 };
-const EpisodeSchema = formats.v6;
+const EpisodeSchema = formats.v7;
 
 export async function generateOriginalEpisode(
   input: {
@@ -166,7 +167,7 @@ export async function generateOriginalEpisode(
     productionConstraints: frozenConstraints,
     targetDurationSeconds,
   };
-  const versions = (["v6", "v5", "v4"] as const).map(version => ({ version, key: fingerprint(version) }));
+  const versions = (["v7", "v6", "v5", "v4"] as const).map(version => ({ version, key: fingerprint(version) }));
   async function findArtifact(type: string) {
     for (const identity of versions) {
       const data = await hooks.loadArtifact(type, identity.key);
@@ -222,7 +223,7 @@ export async function generateOriginalEpisode(
     validateConstraints(candidate).map(issue => ({ ...issue, path: issue.path.replace(/^firstEpisode/, "episode") }));
   const saved = hooks.reusePreviousResults === false ? undefined : await findArtifact("original.episode");
   const parsed = StoryPackageFirstEpisodeSchema.shape.firstEpisode.safeParse((saved?.data as { episode?: unknown })?.episode);
-  const restored = parsed.success && saved?.version !== "v6"
+  const restored = parsed.success && (saved?.version === "v4" || saved?.version === "v5")
     ? normalizeOriginalEpisode(parsed.data, story, input.locale)
     : parsed.data;
   const cached = restored && restored.targetDurationSeconds === targetDurationSeconds &&

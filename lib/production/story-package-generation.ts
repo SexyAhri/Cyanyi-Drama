@@ -116,7 +116,7 @@ export async function generateAndSaveStoryPackage(input: {
             ? " The structured response is streaming…"
             : " 模型正在流式生成本节…"),
       });
-      const phasePrompt = (task: string) => renderPrompt({
+      const phasePrompt = (task: string, schema: z.ZodType = phase.schema) => renderPrompt({
         id: PROMPT_IDS.STORY_PACKAGE_GENERATION,
         locale: input.locale,
         variables: {
@@ -131,13 +131,13 @@ export async function generateAndSaveStoryPackage(input: {
             input.locale === "en"
               ? "Required JSON Schema for this phase (follow every field name and type exactly):"
               : "本阶段必须严格遵循以下 JSON Schema 的字段名和类型：",
-            JSON.stringify(z.toJSONSchema(phase.schema), null, 2),
+            JSON.stringify(z.toJSONSchema(schema), null, 2),
           ].join("\n\n"),
         },
       });
-      const phaseKey = (prompt: ReturnType<typeof renderPrompt>) => workflowCacheFingerprint({
+      const phaseKey = (prompt: ReturnType<typeof renderPrompt>, schema: z.ZodType = phase.schema) => workflowCacheFingerprint({
         source: { projectId: project.id, setup, phase: phase.title },
-        prompt: { text: prompt.text, systemText: prompt.systemText, schema: z.toJSONSchema(phase.schema) },
+        prompt: { text: prompt.text, systemText: prompt.systemText, schema: z.toJSONSchema(schema) },
         promptVersion: `story-package-phases-v3:${prompt.versionHash}`,
         channelId: input.channelId, model: input.model,
         agentConfiguration: currentProductionConfiguration()?.snapshot,
@@ -152,12 +152,15 @@ export async function generateAndSaveStoryPackage(input: {
       const prompt = phasePrompt(task);
       const fingerprint = phaseKey(prompt);
       const request = requestFor(fingerprint);
+      let previousKey: string | undefined;
       if (input.hooks && input.hooks.reusePreviousResults !== false) {
         // Earlier designs used either dialogue cues or full spoken text. Only reuse an
         // exact match for one of those prompts and inputs after current validation.
         for (const savedTask of new Set([task, phase.task, phase.previousTask])) {
           if (!savedTask) continue;
-          const key = savedTask === task ? fingerprint : phaseKey(phasePrompt(savedTask));
+          const schema = savedTask === phase.previousTask ? phase.previousSchema : undefined;
+          const key = savedTask === task ? fingerprint : phaseKey(phasePrompt(savedTask, schema), schema);
+          if (schema) previousKey = key;
           const cached = await input.hooks.loadArtifact("story-package.phase", key);
           const parsed = z.object({ data: phase.schema, trace: z.unknown() }).safeParse(cached);
           if (!parsed.success || phase.validate?.(parsed.data.data)?.length) continue;
@@ -172,7 +175,8 @@ export async function generateAndSaveStoryPackage(input: {
       }
       if (cacheOnly) return undefined;
       const savedDraft = phase.script && input.hooks && input.hooks.reusePreviousResults !== false
-        ? await input.hooks.loadArtifact("story-package.episode.draft", fingerprint) : null;
+        ? await input.hooks.loadArtifact("story-package.episode.draft", fingerprint)
+          ?? (previousKey && await input.hooks.loadArtifact("story-package.episode.draft", previousKey)) : null;
       const repair = phase.script && savedDraft ? planScriptRepair(
         (savedDraft as { data?: unknown }).data, { sceneCount: phase.script.sceneCount },
       ) : undefined;

@@ -5,6 +5,13 @@ import { StoryProductionConstraintsSchema } from "./story-quality-contract";
 
 const text = z.string().trim().min(1);
 
+export const shotCueSchema = z.object({
+  action: text,
+  camera: text,
+  cutBefore: z.boolean().optional(),
+  lineNumber: z.number().int().positive().optional(),
+});
+
 const imagePrompt = z
   .string()
   .trim()
@@ -214,7 +221,7 @@ export const StoryPackageSchema = z.object({
           videoPrompt: text,
           shotCues: z.object({
             opening: text,
-            beats: z.array(z.object({ action: text, camera: text })).min(1),
+            beats: z.array(shotCueSchema).min(1),
           }).optional(),
           productionDesign: PanelProductionDesignSchema.optional(),
         }),

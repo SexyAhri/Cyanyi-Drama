@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialVideoPrompt, restoreActionSubject } from "./initial-video-prompt";
+import { initialVideoPrompt, restoreActionSubject, shortCamera, videoPromptHeading } from "./initial-video-prompt";
 
 const scene = {
   locale: "zh" as const,
@@ -33,22 +33,40 @@ describe("initial video prompt after shot allocation", () => {
     })).toBe("Projection room\n0–2.5s Medium shot, Lin advances the reel by one frame.\n2.5–7s Slow tilt down, Zhou steadies the reel.");
   });
 
-  it("keeps short shots continuous and strips stale time labels from earlier drafts", () => {
+  it("keeps a three second insert on one concise timed line", () => {
+    expect(initialVideoPrompt({
+      ...scene, durationSeconds: 3, heading: [videoPromptHeading("beautiful-chinese-3d", "渡口", "zh")],
+      beats: [{ ...scene.beats[2], startSecond: 0, endSecond: 3 }],
+    })).toBe("唯美国风 3D，渡口\n0–3秒　手部特写 · 固定，沈青右手握住剑柄，剑仍在鞘中。");
+    expect(shortCamera("递物口特写，切林晚手部收伞，手持跟拍")).toBe("递物口特写 · 手持跟拍");
+    expect(shortCamera("中近景，手持轻跟")).toBe("中近景 · 手持轻跟");
+    expect(shortCamera("Medium shot, slow tilt down")).toBe("Medium shot · slow tilt down");
+    expect(shortCamera("Wide shot, locked-off camera")).toBe("Wide shot · locked-off camera");
+    expect(videoPromptHeading(undefined, "Dock", "en")).toBe("Dock");
+    expect(videoPromptHeading("beautiful-chinese-3d", null, "en")).toBe("Beautiful Chinese 3D");
+  });
+
+  it("uses the actual short shot boundaries instead of times copied from an earlier draft", () => {
     const text = initialVideoPrompt({
       ...scene, durationSeconds: 4, narrative: "0–7秒　蒋三侧头。\n7–11秒　沈青握住剑柄。",
       beats: [{ ...scene.beats[0], endSecond: 2 }, { ...scene.beats[2], startSecond: 2, endSecond: 4 }],
     });
-    expect(text).toBe("写实江湖武侠，渡口，阴天散射光\n蒋三侧头。 沈青握住剑柄。");
+    expect(text).toBe("写实江湖武侠，渡口，阴天散射光\n0–2秒　中景 · 缓慢推进，蒋三闻声侧头，眉头收紧。\n2–4秒　手部特写 · 固定，沈青右手握住剑柄，剑仍在鞘中。");
   });
 
-  it("never invents a missing interval or repeats a pose to fill a timeline", () => {
+  it("labels the whole shot once when the source has gaps, overlaps or no timings", () => {
     for (const beats of [
-      [scene.beats[0], scene.beats[2]],
-      [{ ...scene.beats[0], endSecond: 11 }],
-      [scene.beats[0], { ...scene.beats[0], startSecond: 4, endSecond: 11 }],
+      [], [scene.beats[0], scene.beats[2]],
       [{ ...scene.beats[0], endSecond: 8 }, scene.beats[2]],
       [scene.beats[0], scene.beats[1]],
-    ]) expect(initialVideoPrompt({ ...scene, beats })).toBe("写实江湖武侠，渡口，阴天散射光\n" + scene.narrative);
+    ]) expect(initialVideoPrompt({ ...scene, beats })).toBe("写实江湖武侠，渡口，阴天散射光\n0–11秒　" + scene.narrative);
+    expect(initialVideoPrompt({ ...scene, beats: [], narrative: "" })).not.toContain("秒");
+  });
+
+  it("never repeats a pose to fill a timeline", () => {
+    const beats = [scene.beats[0], { ...scene.beats[0], startSecond: 4, endSecond: 11 }];
+    expect(initialVideoPrompt({ ...scene, beats })).toBe("写实江湖武侠，渡口，阴天散射光\n0–11秒　中景 · 缓慢推进，蒋三闻声侧头，眉头收紧。");
+    expect(beats[0].endSecond).toBe(4);
   });
 
   it("groups fast cues while preserving every gesture, effect and authored interval", () => {

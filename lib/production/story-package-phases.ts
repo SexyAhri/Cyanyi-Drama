@@ -10,13 +10,14 @@ import {
 import { renderStoryPackageAssets } from "./story-package-document";
 import { buildSceneReferenceSlots, sceneCastWithSpeakers, validateSceneReferenceAnnotations } from "./story-scene-references";
 import { canonicalSceneDialogue, validateStoryProductionConstraints, type StoryProductionConstraints } from "./story-quality-contract";
-import { compileScriptEpisode, normalizeScriptEpisodeResponse, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
+import { compileScriptEpisode, normalizeScriptEpisodeResponse, previousScriptEpisodeSchema, previousScriptInstructions, scriptEpisodeInstructions, scriptEpisodeSchema } from "./script-scene";
 
 export type StoryPhase<T> = {
   title: string;
   status: string;
   task: string;
   previousTask?: string;
+  previousSchema?: z.ZodType;
   schema: z.ZodType<T>;
   validate?: (value: T) => StructuredValidationIssue[];
   normalizeRaw?: (value: unknown) => unknown;
@@ -212,6 +213,9 @@ export async function generateStoryPackageFirstEpisode(input: FirstEpisodeOption
   const en = input.locale === "en";
   const count = input.constraints?.sceneCount;
   const compile = (episode: z.infer<typeof scriptEpisodeSchema>) => compileScriptEpisode(episode, input);
+  const brief = en
+    ? `Write firstEpisode from the first outline, aiming for ${input.targetSeconds} seconds. ${count ? `Write exactly ${count} dramatic scenes.` : "Follow the natural scene boundaries."} Include a concrete opening, action, dialogue and a payoff. Only list registered key props in props.`
+    : `只写 firstEpisode，沿用首集大纲，目标 ${input.targetSeconds} 秒。${count ? `恰好 ${count} 个连续戏剧场次。` : "按剧情自然分场。"}开场有具体行动，台词贴合人物，本集有实际进展。只有已单独建档的关键道具才列入 props，日常物品写进动作。`;
   const draft = await input.request({
     title: en ? "Episode one dramatic draft" : "第一集故事正文",
     status: en ? "Writing the first episode…" : "正在写第一集故事正文…",
@@ -219,12 +223,9 @@ export async function generateStoryPackageFirstEpisode(input: FirstEpisodeOption
     schema: z.object({ firstEpisode: scriptEpisodeSchema }),
     normalizeRaw: normalizeScriptEpisodeResponse,
     script: { sceneCount: count, targetSeconds: input.targetSeconds },
-    task: [
-      en
-        ? `Write firstEpisode from the first outline, aiming for ${input.targetSeconds} seconds. ${count ? `Write exactly ${count} dramatic scenes.` : "Follow the natural scene boundaries."} Include a concrete opening, action, dialogue and a payoff. Only list registered key props in props.`
-        : `只写 firstEpisode，沿用首集大纲，目标 ${input.targetSeconds} 秒。${count ? `恰好 ${count} 个连续戏剧场次。` : "按剧情自然分场。"}开场有具体行动，台词贴合人物，本集有实际进展。只有已单独建档的关键道具才列入 props，日常物品写进动作。`,
-      scriptEpisodeInstructions(input.locale),
-    ].join("\n"),
+    task: [brief, scriptEpisodeInstructions(input.locale)].join("\n"),
+    previousTask: [brief, previousScriptInstructions(input.locale)].join("\n"),
+    previousSchema: z.object({ firstEpisode: previousScriptEpisodeSchema }),
     validate: ({ firstEpisode }) => validateStoryProductionConstraints(
       { ...input.assets, firstEpisode: compile(firstEpisode) }, input.constraints ?? {},
     ),
