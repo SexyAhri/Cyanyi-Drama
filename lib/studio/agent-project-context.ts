@@ -2,16 +2,33 @@ import {
   listNovelCharacters,
   listNovelLocations,
 } from "@/lib/novel/domain-store";
+import { STORYBOARD_REVISION } from "@/lib/novel/storyboard-history";
 import { listProductionProps } from "@/lib/production/domain-store";
 import { parseAssetVisualProfile, isAssetVisualProfileComplete } from "@/lib/assets/visual-profile";
 import { buildAssetGenerationPrompt } from "@/lib/assets/generation-prompt";
 import { prisma } from "@/lib/server/prisma";
 import { canvasDocumentSchema } from "./canvas-document";
+import { prioritizeDirectorRow } from "./context-budget";
 import { Prisma } from "@prisma/client";
 import {
   DEFAULT_STUDIO_AGENT_CONTEXT_SCOPES,
   type StudioAgentContextScope,
 } from "./agent-context-policy";
+
+const voiceLimit = 100;
+const voiceFields = {
+  id: true,
+  lineIndex: true,
+  speaker: true,
+  content: true,
+  voiceProfilePrompt: true,
+  emotionPrompt: true,
+  voicePresetId: true,
+  audioAssetId: true,
+  matchedPanelId: true,
+  durationSeconds: true,
+  status: true,
+} as const;
 
 function readJson(value: string | null) {
   try {
@@ -26,6 +43,7 @@ export async function loadAgentProjectContext(input: {
   projectId: string;
   episodeId?: string;
   selectionId?: string;
+  selectionKind?: string;
   request: string;
   contextScopes?: readonly StudioAgentContextScope[];
   detailIds?: string[];
@@ -39,16 +57,32 @@ export async function loadAgentProjectContext(input: {
   const includeMaterials = scopes.has("project_materials");
   const includeEpisode = scopes.has("current_episode") && Boolean(input.episodeId);
   const includeAssets = scopes.has("character_assets");
-  const includeSelectedShot = scopes.has("selected_shot") && Boolean(input.selectionId || input.detailIds?.length);
-  const episodeIndexRows = scopes.has("current_episode") ? await prisma.episode.findMany({
-    where: { ...owned, ...(input.episodeId ? { id: input.episodeId } : {}) },
-    orderBy: { episodeNumber: "asc" }, take: input.episodeId ? 1 : 500, select: { id: true, name: true, episodeNumber: true,
-      activeSourceKind: true, _count: { select: { clips: true, voiceLines: true } },
-      clips: { where: { screenplay: null }, take: 1, select: { id: true } },
-      storyboard: { select: { _count: { select: { panels: true } } } } } }) : [];
-  const detailIds = includeSelectedShot
-    ? [...new Set([...(input.detailIds ?? []), ...(input.selectionId ? [input.selectionId] : [])])]
-    : [];
+  const includeSelectedShot = scopes.has("selected_shot");
+  const [episodeIndexRows, shotIndex] = await Promise.all([
+    scopes.has("current_episode") ? prisma.episode.findMany({
+      where: { ...owned, ...(input.episodeId ? { id: input.episodeId } : {}) },
+      orderBy: { episodeNumber: "asc" },
+      take: input.episodeId ? 1 : 500,
+      select: {
+        id: true, name: true, episodeNumber: true, activeSourceKind: true,
+        _count: { select: { clips: true, voiceLines: true } },
+        clips: { where: { screenplay: null }, take: 1, select: { id: true } },
+        storyboard: { select: { _count: { select: { panels: true } } } },
+      },
+    }) : [],
+    includeSelectedShot && includeEpisode ? prisma.storyboardPanel.findMany({
+      where: { storyboard: { episodeId: input.episodeId, episode: owned } },
+      orderBy: { panelIndex: "asc" }, take: 500, select: { id: true, panelIndex: true },
+    }) : [],
+  ]);
+  const detailIds = [...new Set([...(input.detailIds ?? []),
+    ...(includeSelectedShot && input.selectionId ? [input.selectionId] : [])])];
+  const selectedIndex = shotIndex.findIndex(item => item.id === input.selectionId);
+  // Continuity questions need the adjacent shots. The rest stay as a small on-demand index.
+  const panelIds = includeSelectedShot ? [
+    ...detailIds,
+    ...(selectedIndex < 0 ? [] : shotIndex.slice(Math.max(0, selectedIndex - 1), selectedIndex + 2).map(item => item.id)),
+  ] : [];
   const [
     episodes,
     characters,
@@ -84,7 +118,7 @@ export async function loadAgentProjectContext(input: {
             version: true,
             status: true,
             panels: {
-              where: { id: { in: detailIds } },
+              where: { id: { in: panelIds } },
               take: 100,
               orderBy: { panelIndex: "asc" },
               select: {
@@ -112,21 +146,9 @@ export async function loadAgentProjectContext(input: {
           },
         },
         voiceLines: {
-          take: 100,
+          take: voiceLimit,
           orderBy: { lineIndex: "asc" },
-          select: {
-            id: true,
-            lineIndex: true,
-            speaker: true,
-            content: true,
-            voiceProfilePrompt: true,
-            emotionPrompt: true,
-            voicePresetId: true,
-            audioAssetId: true,
-            matchedPanelId: true,
-            durationSeconds: true,
-            status: true,
-          },
+          select: voiceFields,
         },
         editorProject: {
           select: {
@@ -156,7 +178,7 @@ export async function loadAgentProjectContext(input: {
       },
     }) : Promise.resolve([]),
     includeMaterials ? prisma.productionDeliverable.findMany({
-      where: { projectId: input.projectId, userId: input.userId },
+      where: { projectId: input.projectId, userId: input.userId, deliverableType: { not: STORYBOARD_REVISION } },
       orderBy: { updatedAt: "desc" },
       take: 100,
       select: {
@@ -204,9 +226,23 @@ export async function loadAgentProjectContext(input: {
       },
     }) : Promise.resolve([]),
   ]);
-  const sourcePresence = episodeIndexRows.length ? await prisma.$queryRaw<Array<{ id: string; present: boolean }>>(Prisma.sql`
-    SELECT id, COALESCE(length(trim(novel_text)) > 0, false) AS present FROM episodes
-    WHERE id IN (${Prisma.join(episodeIndexRows.map(item => item.id))})`) : [];
+  const current = episodes[0];
+  if (current && includeSelectedShot && input.selectionKind === "voice_line") {
+    current.voiceLines = await prioritizeDirectorRow(current.voiceLines, input.selectionId, voiceLimit, id =>
+      prisma.voiceLine.findFirst({
+        where: { id, episodeId: current.id, episode: owned },
+        select: voiceFields,
+      }));
+  }
+  const sourcePresence = episodeIndexRows.length ? await prisma.$queryRaw<Array<{ id: string; present: boolean; previous: boolean; nodes: number }>>(Prisma.sql`
+    SELECT e.id, COALESCE(length(trim(e.novel_text)) > 0, false) AS present,
+      EXISTS (SELECT 1 FROM episodes prev WHERE prev.project_id = e.project_id
+        AND prev.episode_number = e.episode_number - 1 AND length(trim(prev.novel_text)) > 0) AS previous,
+      CASE WHEN ${includeSelectedShot} AND jsonb_typeof(c.document->'nodes') = 'array'
+        THEN jsonb_array_length(c.document->'nodes') ELSE 0 END AS nodes
+    FROM episodes e LEFT JOIN creative_canvases c ON c.episode_id = e.id
+    WHERE e.id IN (${Prisma.join(episodeIndexRows.map(item => item.id))})`) : [];
+  const presenceById = new Map(sourcePresence.map(row => [row.id, row]));
   const originalPlans = includeMaterials ? await prisma.$queryRaw<Array<{ id: string; title: string; episodeIds: string[]; outlines: unknown }>>(Prisma.sql`
     SELECT id, title, payload->'adoption'->'episodeIds' AS "episodeIds", payload->'storyPackage'->'episodeOutlines' AS outlines
     FROM production_deliverables WHERE project_id = ${input.projectId} AND user_id = ${input.userId}
@@ -325,7 +361,8 @@ export async function loadAgentProjectContext(input: {
       deliverableLimit: 100,
       detailTextLimit: 12000,
       episodeIndexLimit: 500,
-      episodeDetailLimit: 8,
+      episodeDetailLimit: 1,
+      voiceLineLimit: voiceLimit,
       otherAssetsHaveSummaries: true,
     },
     originalPlans,
@@ -333,14 +370,14 @@ export async function loadAgentProjectContext(input: {
       id: item.id,
       name: item.name,
       number: item.episodeNumber,
-      hasScript: sourcePresence.find(row => row.id === item.id)?.present ?? false,
+      hasScript: presenceById.get(item.id)?.present ?? false,
       hasStructuredScript: item._count.clips > 0 && item.clips.length === 0,
       sourceKind: item.activeSourceKind,
       canContinueOriginal: item.episodeNumber > 1 && originalPlans.some(plan => plan.episodeIds?.includes(item.id)) &&
-        Boolean(episodeIndexRows.some(previous => previous.episodeNumber === item.episodeNumber - 1 && sourcePresence.find(row => row.id === previous.id)?.present)),
+        Boolean(presenceById.get(item.id)?.previous),
       shotCount: item.storyboard?._count.panels ?? 0,
       voiceLineCount: item._count.voiceLines,
-      canvasNodeCount: 0,
+      canvasNodeCount: presenceById.get(item.id)?.nodes ?? 0,
     })),
     manuscripts: manuscripts.map(item => ({
       ...item,
@@ -405,7 +442,10 @@ export async function loadAgentProjectContext(input: {
               }
             : {}),
         })),
-        storyboard: item.storyboard,
+        storyboard: item.storyboard && {
+          ...item.storyboard,
+          panels: item.storyboard.panels.toSorted((a, b) => Number(b.id === input.selectionId) - Number(a.id === input.selectionId)),
+        },
         voiceLines: item.voiceLines,
         editor: item.editorProject
           ? {
@@ -439,12 +479,12 @@ export async function loadAgentProjectContext(input: {
           kind: "source_version",
           episodeId: item.id,
         })),
-        ...(item.storyboard?.panels.map((panel) => ({
+        ...shotIndex.map((panel) => ({
           id: panel.id,
           name: `${item.name} · 镜头 ${panel.panelIndex + 1}`,
           kind: "shot",
           episodeId: item.id,
-        })) ?? []),
+        })),
         ...item.voiceLines.map((line) => ({
           id: line.id,
           name: `${item.name} · ${line.speaker} · 台词 ${line.lineIndex + 1}`,

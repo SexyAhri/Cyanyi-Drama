@@ -72,13 +72,22 @@ export function StoryPackageReviewDialog({
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "采用失败");
       setAdopted(true);
-      toast.success(
-        t(
+      if (result.production === "pending") {
+        toast.warning(t(
+          result.warning || "首集正文和资产已保存，分镜暂未同步。重新打开第一集即可再次同步。",
+          "Episode 1 and its assets are saved. Reopen the episode to retry storyboard sync.",
+        ));
+      } else {
+        toast.success(t(
           "策划包已采用，剧集与资产已同步。已有正文保留，新正文可在版本中选择。",
-          "Package adopted. Episodes and assets are synced; existing scripts are preserved.",
-        ),
-      );
-      await onAdopted?.();
+          "Package adopted. Episodes and assets are synced. Existing scripts are preserved.",
+        ));
+      }
+      try {
+        await onAdopted?.();
+      } catch {
+        toast.warning(t("策划包已采用，页面更新失败。请刷新查看。", "Package adopted. Refresh the page to view the changes."));
+      }
     } catch (error) {
       toast.error(
         error instanceof Error

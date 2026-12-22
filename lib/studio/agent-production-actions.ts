@@ -7,7 +7,7 @@ import { createOrReuseWorkflowRun } from "@/lib/workflow/store";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { inspectStructuredScreenplay } from "@/lib/novel/screenplay-state";
-import { resolveStorySetup, resolveAdaptationOptions, type StudioProductionOptions } from "./production-input";
+import { resolveStorySetup, resolveAdaptationOptions, storySetupSchema, type StudioProductionOptions } from "./production-input";
 import {
   StoryPackageGenerationError,
   type StoryPackageGenerationProgress,
@@ -35,7 +35,7 @@ export function isProductionOperation(
 
 export const episodeFlows = {
   start_original_episode_generation: { type: "original-episode-generation", step: "generate_original_episode",
-    artifacts: ["original.episode", "original.visual_profiles", "original.completed", "prompt.trace"] },
+    artifacts: ["original.episode", "original.episode.draft", "original.completed", "prompt.trace"] },
   start_script_organization: {
     type: "story-to-script",
     step: "organize_production_script",
@@ -91,7 +91,9 @@ export async function startStudioProductionAction(input: {
   onProgress?: (progress: StoryPackageGenerationProgress) => void;
   assetKind?: "character" | "location" | "prop";
   options?: StudioProductionOptions;
+  fromApproval?: boolean;
 }) {
+  if (input.options?.discussionOnly) throw new Error("仅讨论模式不能启动制作任务");
   if (input.operation === "start_manuscript_analysis") return startManuscriptAnalysis({
     ...input, manuscriptId: input.targetId,
   });
@@ -109,8 +111,15 @@ export async function startStudioProductionAction(input: {
     });
     if (!project) throw new StoryPackageGenerationError("项目不存在", 404);
     await resolveEpisodeTextProvider(input);
-    const setup = resolveStorySetup({ options: input.options, request: input.request,
-      artStyle: project.config?.artStyle, description: project.description, projectName: project.name });
+    const setup = input.fromApproval && input.options?.storySetup
+      ? storySetupSchema.parse(input.options.storySetup)
+      : resolveStorySetup({ options: input.options, request: input.request,
+          artStyle: project.config?.artStyle, description: project.description, projectName: project.name });
+    if (input.fromApproval && project.config?.artStyle && setup.artStyle !== project.config.artStyle) {
+      throw new StoryPackageGenerationError(input.locale === "en"
+        ? "The project style changed. Review the setup and request a new approval."
+        : "项目画风已改变，请核对剧本设定后重新发起审批。", 409);
+    }
     const settings = await loadUserRuntimeSettings(input.userId);
     const result = await createOrReuseWorkflowRun({
       id: `workflow_${crypto.randomUUID()}`,
@@ -196,11 +205,6 @@ export async function startEpisodeProductionWorkflow(input: {
   const scriptStates = episode.clips.map(clip => inspectStructuredScreenplay(clip.screenplay));
   if (input.operation !== "start_original_episode_generation" && !episode.novelText?.trim())
     throw new Error("本集没有生产稿，请先保存剧本");
-  if (
-    input.operation === "start_storyboard_generation" &&
-    (!scriptStates.length || scriptStates.some(script => !script.structured))
-  )
-    throw new Error("请先完成本集的 AI 场次与资产整理");
   if (input.operation === "start_voice_design" && !episode.voiceLines.length)
     throw new Error("请先完成台词分析，再设计配音");
   if (input.operation === "start_voice_analysis" && !episode.storyboard)
@@ -219,24 +223,23 @@ export async function startEpisodeProductionWorkflow(input: {
   const flow = input.operation === "start_episode_preproduction" ? episodeFlows.start_script_organization : episodeFlows[input.operation];
   const structured = scriptStates.length > 0 && scriptStates.every(script => script.structured);
   const storyboardReady = Boolean(episode.storyboard?.panels.length);
-  if (combined && storyboardReady && episode.storyboard?.status === "director_review_required")
-    throw new Error("已有分镜草案与提示词，请先在分镜工作台检查并确认，无需再次生成");
   const mayHaveSpeech = !structured || scriptStates.some(script => script.speechExpected);
   const sequence = combined ? [
     ...(!structured ? [episodeFlows.start_script_organization] : []),
     ...(!storyboardReady ? [episodeFlows.start_storyboard_generation] : []),
     ...(!episode.voiceLines.length && storyboardReady && mayHaveSpeech ? [episodeFlows.start_voice_analysis] : []),
     ...((mayHaveSpeech && !episode.voiceLines.length) || episode.voiceLines.some(line => !line.voiceProfilePrompt || !line.emotionPrompt) ? [episodeFlows.start_voice_design] : []),
-  ] : [flow];
+  ] : input.operation === "start_storyboard_generation" && !structured
+    ? [episodeFlows.start_script_organization, flow]
+    : [flow];
   if (!sequence.length) throw new Error("本集前期制作已完成，可进入镜头与配音制作");
-  if (input.operation === "start_voice_design" && episode.storyboard?.status === "director_review_required")
-    throw new Error("请先在分镜工作台确认导演审核，再设计配音");
   const workflowInput = {
     channelId: input.channelId,
     model: input.model,
     locale: input.locale,
     ...(input.operation === "start_original_episode_generation" ? { instructions: input.request?.slice(0, 8000) ?? "" } : {}),
     fillMissingVoiceDesign: combined || input.options?.fillMissingVoiceDesign === true,
+    reviewStoryboard: input.options?.reviewStoryboard === true,
     ...(input.operation === "start_episode_adaptation"
       ? resolveAdaptationOptions(input.options, input.request)
       : {}),

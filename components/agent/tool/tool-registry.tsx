@@ -9,6 +9,7 @@ export type ToolRegistryItem = {
   label: string;
   description?: string;
   renderArgs?: (args: unknown) => ReactNode;
+  renderReview?: (args: unknown) => ReactNode;
   progressLabel?: string;
   renderProgress?: (progress: {
     text: string;

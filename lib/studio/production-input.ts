@@ -1,22 +1,46 @@
 import { z } from "zod";
 import { StoryProductionConstraintsSchema } from "@/lib/production/story-quality-contract";
 
+export const storyChoiceLimits = {
+  genres: 3,
+  audience: 2,
+  characters: 5,
+  eras: 2,
+  hooks: 5,
+  tone: 3,
+} as const;
+
+const choice = z.string().trim().min(1).max(80);
 export const storySetupSchema = z.object({
   storyIdea: z.string().trim().max(4000).default(""),
-  genres: z.array(z.string().trim().min(1).max(80)).max(2).default([]),
-  audience: z.array(z.string().trim().min(1).max(80)).max(2).default([]),
-  characters: z.array(z.string().trim().min(1).max(80)).max(5).default([]),
-  eras: z.array(z.string().trim().min(1).max(80)).max(2).default([]),
-  hooks: z.array(z.string().trim().min(1).max(80)).max(3).default([]),
+  genres: z.array(choice).max(storyChoiceLimits.genres).default([]),
+  audience: z.array(choice).max(storyChoiceLimits.audience).default([]),
+  characters: z.array(choice).max(storyChoiceLimits.characters).default([]),
+  eras: z.array(choice).max(storyChoiceLimits.eras).default([]),
+  hooks: z.array(choice).max(storyChoiceLimits.hooks).default([]),
+  tone: z.array(choice).max(storyChoiceLimits.tone).optional(),
+  pacing: choice.optional(),
+  pointOfView: choice.optional(),
+  ending: choice.optional(),
+  creativeNotes: z.string().trim().max(1200).optional(),
   artStyle: z.string().trim().min(1).max(1010).default("realistic"),
   episodeCount: z.number().int().min(1).max(100).default(20),
   structure: z.string().trim().min(1).max(80).default("自动适配"),
-  productionConstraints: StoryProductionConstraintsSchema.optional(),
+  // Earlier adopted packages represent no constraints as {}. Keep the editor, history and approval in sync.
+  productionConstraints: StoryProductionConstraintsSchema
+    .transform(value => Object.keys(value).length ? value : undefined).optional(),
 });
 
 export type StorySetup = z.infer<typeof storySetupSchema>;
+export const storyPackageRequest = {
+  "zh-CN": "请根据附上的剧本设定生成并保存完整策划包和第一集正文。",
+  en: "Generate and save the full story package and episode one from the attached setup.",
+} as const;
+
 export const studioProductionOptionsSchema = z.object({
+  discussionOnly: z.boolean().optional(),
   fillMissingVoiceDesign: z.boolean().optional(),
+  reviewStoryboard: z.boolean().optional(),
   storySetup: storySetupSchema.nullable().optional(),
   adaptationMode: z
     .enum(["faithful", "polish", "drama", "custom"])
@@ -54,11 +78,14 @@ export function resolveStorySetup(input: {
   projectName: string;
   conversation?: Array<{ role: "user" | "assistant"; content: string }>;
 }): StorySetup {
-  const request = input.request?.trim() ?? "";
+  const isPresetRequest = (text: string) => Boolean(input.options?.storySetup) &&
+    Object.values(storyPackageRequest).some(value => value === text);
+  const rawRequest = input.request?.trim() ?? "";
+  const request = isPresetRequest(rawRequest) ? "" : rawRequest;
   const userTurns = (input.conversation ?? [])
     .filter((turn) => turn.role === "user")
     .map((turn) => turn.content.trim())
-    .filter(Boolean);
+    .filter(text => text && !isPresetRequest(text));
   // Assistant proposals are not user-approved canon. Freeze only user-authored material.
   const parts = [
     ...new Set(

@@ -31,7 +31,7 @@ export async function POST(request: Request, context: Context) {
             content: typeof body.content === "string" ? body.content : "",
             context: readStudioContext(body),
             modelSelection: readStudioAgentModel(metadata),
-            productionOptions: studioProductionOptionsSchema.safeParse(metadata.productionOptions).data,
+            productionOptions: readProductionOptions(metadata),
             conversation: readConversation(metadata.conversation),
             locale:
               body.locale === "en" || metadata.locale === "en" ? "en" : "zh-CN",
@@ -43,14 +43,31 @@ export async function POST(request: Request, context: Context) {
       sessionId,
     );
   } catch (error) {
+    const en = body.locale === "en" || metadata.locale === "en";
+    const message = error instanceof Error ? error.message : "";
+    const upstream = message.match(/^STRUCTURED_PROVIDER_FAILED:(\d{3}):/);
+    const unavailable = upstream || /fetch failed|ECONNRESET|ETIMEDOUT|aborted|timed? ?out/i.test(message);
+    const providerStatus = upstream ? " (HTTP " + upstream[1] + ")" : "";
     return attachSessionCookie(
       Response.json(
-        { message: error instanceof Error ? error.message : "Agent 请求失败" },
-        { status: error instanceof StudioAgentError ? error.status : 500 },
+        { message: unavailable
+          ? (en ? "The text model request failed" : "文本模型请求失败") + providerStatus
+          : message || (en ? "Director request failed" : "导演助手请求失败") },
+        { status: error instanceof StudioAgentError ? error.status : unavailable ? 502 : 500 },
       ),
       sessionId,
     );
   }
+}
+
+function readProductionOptions(metadata: Record<string, unknown>) {
+  const result = studioProductionOptionsSchema.optional().safeParse(metadata.productionOptions);
+  if (!result.success) {
+    throw new StudioAgentError(metadata.locale === "en"
+      ? "Invalid production options. Review the attached setup before resending."
+      : "制作选项无效，请检查所附的剧本设定再发送。", 400);
+  }
+  return result.data;
 }
 
 function readStudioContext(body: Record<string, unknown>) {

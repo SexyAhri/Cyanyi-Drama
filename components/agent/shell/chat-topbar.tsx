@@ -73,7 +73,7 @@ export function ChatTopbar({
         >
           <Settings />
         </Button>
-        <ThemeToggle label={copy.switchTheme} />
+        <ThemeToggle label={copy.switchTheme} locale={locale} />
       </div>
     </header>
   );

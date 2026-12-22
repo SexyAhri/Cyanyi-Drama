@@ -274,6 +274,23 @@ describe("studio inspector view model", () => {
     ).toContain("不是应用超时");
   });
 
+  it("distinguishes refused connections from interrupted or empty responses", () => {
+    const message = "STRUCTURED_PROVIDER_TRANSPORT_FAILED:stage=request;attempts=1;timeoutMs=600000;elapsedMs=2132;reason=fetch failed;causeCode=ECONNREFUSED;partialBytes=0";
+    const error = { message: `全剧设定与分卷规划：${message}` };
+    expect(operationErrorMessage(error, "zh-CN")).toBe(
+      "模型服务拒绝了连接。请检查渠道地址、端口和服务运行状态后重试。",
+    );
+    expect(operationErrorMessage(error, "en")).toContain("connection was refused");
+    const item = {
+      kind: "workflow-step", step: { error },
+    } as unknown as OperationItem;
+    expect(operationCauseKey(item)).toBe("network");
+    expect(operationErrorMessage({ message: message.replace("ECONNREFUSED", "ENOTFOUND") }, "zh-CN"))
+      .toContain("无法连接模型服务");
+    expect(operationErrorMessage({ message: message.replace("request", "response_payload") }, "zh-CN"))
+      .toContain("模型返回了空内容");
+  });
+
   it("turns provider failures into actionable localized recovery steps", () => {
     expect(operationErrorMessage({ message: "STRUCTURED_PROVIDER_FAILED:429:rate limit" }, "zh-CN"))
       .toContain("等待限流窗口");
@@ -285,6 +302,77 @@ describe("studio inspector view model", () => {
       .toContain("重试会复用已保存的模型结果");
     expect(operationErrorMessage({ failureStage: "generation", message: "provider rejected input" }, "en"))
       .toContain("Model generation failed");
+  });
+
+  it("uses the scene design phase, not the local index, and keeps script text out of errors", () => {
+    const error = {
+      message:
+        "STRUCTURED_SEMANTIC_INVALID:phase: 场次视听设计 5;firstEpisode.scenes.0.productionDesign.startState.body: [scene_start_state_changed] Preserve the frozen continuity.startState.body;productionDesign.startState.body: [frozen_start_state_changed] Preserve the approved starting fact exactly: 剧本原文",
+    };
+    expect(operationErrorMessage(error, "zh-CN")).toBe(
+      "第 5 场的首帧设计与剧本中的开场状态不一致。",
+    );
+    expect(operationErrorMessage(error, "en")).toBe(
+      "The first frame for scene 5 does not match the opening described in the script.",
+    );
+    const step = {
+      id: "step-5", key: "generate_story_package", type: "generate_story_package",
+      index: 0, status: "failed", attempt: 1, maxAttempts: 1, retryable: true, error,
+    };
+    const item: OperationItem = {
+      id: step.id,
+      kind: "workflow-step",
+      updatedAt: "",
+      workflow: {
+        id: "run-1", workflowType: "story-package-generation", status: "failed",
+        projectId: "project", traceId: "trace", spanId: "span", createdAt: "", updatedAt: "",
+        steps: [step],
+      },
+      step,
+    };
+    expect(filterOperationItems([item], { cause: "output_validation" })).toEqual([item]);
+  });
+
+  it("explains missing speakers with a scene number and only the recognizable cast name", () => {
+    const message = "STRUCTURED_SEMANTIC_INVALID:phase: 第一集故事正文;firstEpisode.scenes.6.dialogue.0.speaker: [draft_speaker_not_present] 外门采买管事 must be present in this scene's characters.;private details";
+    expect(operationErrorMessage({ message }, "zh-CN")).toBe("第 7 场的出场名单漏了说话人「外门采买管事」。");
+    expect(operationErrorMessage({ message }, "en")).toBe("The cast list for scene 7 is missing the speaker “外门采买管事”.");
+    expect(operationErrorMessage({ message: message.replace("外门采买管事", "internal:secret") }, "zh-CN"))
+      .toBe("第 7 场的出场名单漏了说话人。");
+    for (const code of ["SEMANTIC_INVALID:episode.scenes.6.dialogue.0.speaker: [unknown_dialogue_speaker]", "SCHEMA_INVALID:firstEpisode.scenes.6.dialogue.0.speaker: Invalid option: expected one of"]) {
+      expect(operationErrorMessage({ message: `STRUCTURED_${code} secret` }, "zh-CN"))
+        .toBe("第 7 场的说话人不在角色名册中。");
+    }
+    expect(operationErrorMessage({ message: "STRUCTURED_SEMANTIC_INVALID:characters: [story_constraint_mismatch] characterCount: expected 2, received 3. secret" }, "zh-CN"))
+      .toBe("角色数量与设定不一致，要求 2，实际生成 3。");
+  });
+
+  it("localizes stored output failures across locales and episode formats", () => {
+    const speaker = { message: "STRUCTURED_SCHEMA_INVALID:episode.scenes.1.dialogue.0.speaker: Too small: expected string to have >=1 characters" };
+    expect(operationErrorMessage(speaker, "zh-CN")).toBe("第 2 场第 1 句台词缺少说话人。");
+    expect(operationErrorMessage(speaker, "en")).toBe("Line 1 in scene 2 is missing a speaker.");
+    expect(operationErrorMessage({ message: "STRUCTURED_SCHEMA_INVALID:firstEpisode.scenes.2.location: Too small" }, "zh-CN"))
+      .toBe("第 3 场缺少地点。");
+    expect(operationErrorMessage({
+      code: "STRUCTURED_SEMANTIC_INVALID",
+      message: "phase: Scene design 3;productionDesign.startState.hands: [frozen_start_state_changed] script text",
+    }, "zh-CN")).toBe("第 3 场的首帧设计与剧本中的开场状态不一致。");
+    expect(operationErrorMessage({
+      message: "STRUCTURED_SEMANTIC_INVALID:episode.scenes.1.productionDesign.startState.body: [scene_start_state_changed] script text",
+    }, "zh-CN")).toBe("第 2 场的首帧设计与剧本中的开场状态不一致。");
+    expect(operationErrorMessage({
+      message: "STRUCTURED_SCHEMA_INVALID:phase: Scene design 6;productionDesign.motionBeats: raw details",
+    }, "zh-CN")).toBe("第 6 场的生成结果格式有误，无法读取。");
+    expect(operationErrorMessage({
+      failureStage: "generation",
+      message: "SCREENPLAY_CONVERT_PARTIAL_FAILED:STRUCTURED_SEMANTIC_INVALID:field: [unknown] script text",
+    }, "zh-CN")).toBe("生成内容不符合本次创作要求。");
+    expect(operationErrorMessage({
+      message: "STRUCTURED_SEMANTIC_INVALID:firstEpisode.scenes.0.dialogue.0: [dialogue_prompt_missing_or_reordered] script text",
+    }, "zh-CN")).toBe("第 1 场的台词有遗漏或顺序与剧本不一致。");
+    expect(operationErrorMessage({ code: "STRUCTURED_JSON_INVALID" }, "en")).toBe(
+      "The generated result could not be read.",
+    );
   });
 
   it("explains media budget overrun and missing price blockers", () => {

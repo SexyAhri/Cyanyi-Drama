@@ -15,6 +15,7 @@ type NativeSelectProps = Omit<
   "size" | "multiple"
 > & {
   size?: "sm" | "default";
+  contentClassName?: string;
 };
 
 type Choice = { value: string; label: React.ReactNode; disabled: boolean };
@@ -53,6 +54,7 @@ function getChoices(
 
 function NativeSelect({
   className,
+  contentClassName,
   style,
   size = "default",
   children,
@@ -111,7 +113,7 @@ function NativeSelect({
         <SelectContent
           align="start"
           alignItemWithTrigger={false}
-          className="min-w-0"
+          className={cn("min-w-0", contentClassName)}
         >
           {choices.map((choice) => (
             <SelectItem

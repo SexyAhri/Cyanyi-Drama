@@ -6,7 +6,7 @@ export const directorAssistantCopy = {
     description: "读取项目资料，提供创作建议并推进制作。",
     ask: "检查项目、讨论修改建议，或提出制作操作…",
     askAsset: "检查资产设定、参考图与使用情况，或给出修改建议…",
-    assetHint: "助手可提供修改建议；资产设定请在资产编辑中修改。",
+    assetHint: "修改资产设定请到资产编辑页，助手可以帮你起草。",
     send: "发送",
     selected: "当前选择",
     noSelection: "未选中对象",
@@ -73,13 +73,16 @@ export const directorAssistantCopy = {
 export function getDirectorComposerCopy(
   context: StudioAgentContext,
   locale: StudioLocale,
+  discussionOnly = false,
 ) {
   const text = directorAssistantCopy[locale];
   const assetSelected = ["character", "location", "prop"].includes(
     context.selection?.kind ?? "",
   );
   return {
-    placeholder: assetSelected ? text.askAsset : text.ask,
+    placeholder: assetSelected ? text.askAsset : discussionOnly
+      ? locale === "en" ? "What would you like to explore or improve?" : "想推敲哪段剧情、人物或镜头？"
+      : text.ask,
     hint: assetSelected ? text.assetHint : null,
   };
 }
@@ -90,7 +93,6 @@ export function getDirectorSuggestions(
 ) {
   const t = (zh: string, en: string) => (locale === "en" ? en : zh);
   if (
-    context.view === "canvas" &&
     ["character", "location", "prop"].includes(context.selection?.kind ?? "")
   )
     return [
@@ -140,10 +142,43 @@ export function getDirectorSuggestions(
         ),
       },
     ];
+  if (context.view === "canvas") return [
+    { title: t("梳理画布", "Review canvas"), prompt: t("按当前画布中能读取的节点梳理制作顺序，指出需要补齐的引用。", "Review the available canvas nodes and missing references in production order.") },
+    { title: t("检查一致性", "Check consistency"), prompt: t("对照已保存的人物设定、画风和镜头，找出需要统一的地方。", "Compare the saved characters, visual style and available shots for consistency.") },
+    { title: t("下一步怎么拍", "Plan the next shot"), prompt: t("根据本集已有内容，给我一版可执行的拍摄顺序和第一镜的构图。", "Use the available episode material to suggest a shooting order and opening composition.") },
+  ];
+  if (!context.episodeId && !context.selection && context.stageId !== "writing") return [
+    { title: t("梳理全剧进度", "Series progress"), prompt: t("根据项目内可见的集数、制作资料和任务，按优先级列出接下来要处理的事。", "Review available episodes, production records and tasks. Prioritize the next steps for the series.") },
+    { title: t("检查跨集一致性", "Continuity across episodes"), prompt: t("对照可见的分集资料和人物设定，找出跨集衔接中需要核对的地方，标明缺失的资料。", "Compare available episode outlines and character details. Flag continuity issues and gaps in the records.") },
+    { title: t("统一全剧画风", "Series visual direction"), prompt: t("从项目画风和已有角色、场景出发，整理一版可跨集复用的色彩、灯光和服化道建议。", "Use the project style and available cast and settings to suggest consistent colour, lighting, costume and prop choices.") },
+  ];
+  if (context.stageId === "writing") {
+    const scene = context.selection?.kind === "clip";
+    return [
+      {
+        title: scene ? t("推敲这场戏", "Shape this scene") : t("试写两种开场", "Try two openings"),
+        prompt: scene
+          ? t("对照当前场次，找出人物目的和冲突升级的转折。试写一版更有张力的动作和对白，先放在对话里。", "Identify the objective and turning point of this scene. Draft more tense action and dialogue in the chat.")
+          : t("结合已有正文或剧本设定，试写两种不同的开场。各用一段动作和对白，说明哪种更能留住观众。", "Draft two different openings using the script or setup. Give action and dialogue for each and explain which holds attention better."),
+      },
+      { title: t("理清人物动机", "Trace motivations"), prompt: t("主角最想得到什么？谁会阻止，代价是什么？用一场戏让两个人的动机正面相撞。", "What does the lead want, who resists and at what cost? Draft a scene where their motives collide.") },
+      { title: t("打磨结尾悬念", "Sharpen the ending"), prompt: t("根据目前的冲突设计一个由人物选择引发的结尾悬念，再给一个更克制的备选。", "Design an ending hook driven by a character decision and suggest a subtler alternative.") },
+    ];
+  }
+  if (context.stageId === "assets") return [
+    { title: t("找出缺图资产", "Find missing visuals"), prompt: t("按本集的出场情况，列出尚缺可用图片的角色、场景、道具，并说明检查范围。", "List characters, locations and props missing usable images, in appearance order. State the available coverage.") },
+    { title: t("统一角色造型", "Align character looks"), prompt: t("结合项目画风，比较主要角色的外观、衣着和辨识度，给出可直接使用的造型描述。", "Compare the main cast’s clothes and silhouettes against the project style. Draft distinct visual descriptions.") },
+    { title: t("整理场景和道具", "Plan environments and props"), prompt: t("列出可跨镜头复用的场景与关键道具，指出哪些状态变化需要另做一版。", "Identify recurring locations and props. Which state changes require a new version?") },
+  ];
+  if (context.stageId === "delivery") return [
+    { title: t("导出前检查", "Preflight the cut"), prompt: t("按当前保存的时间线、镜头和声音状态，列出导出前需要处理的缺口，区分阻塞项和可选改进。", "Check the saved timeline, shot and audio records for export blockers and optional improvements.") },
+    { title: t("检查剪辑节奏", "Review edit pacing"), prompt: t("按已有镜头时长和剧情转折，建议哪里可以缩短，哪里值得留白。请标出对应镜号。", "Use recorded shot lengths and story turns to suggest cuts and pauses by shot number.") },
+    { title: t("核对字幕和声音", "Check subtitles and audio"), prompt: t("对照台词、字幕时间和配音记录，找出可能错位或遗漏的地方。", "Cross-check dialogue, subtitle times and voice records for gaps or timing issues.") },
+  ];
   if (context.stageId === "storyboard" || context.stageId === "shots")
     return [
       {
-        title: t("镜头建议", "Shot direction"),
+        title: context.stageId === "storyboard" ? t("调整景别与构图", "Framing and composition") : t("镜头动作与表演", "Movement and performance"),
         prompt: t(
           "根据当前镜头与已有制作状态，给出构图、镜头运动和人物表演建议。",
           "Suggest composition, camera movement, and performance for the current shot, using the available production state.",
@@ -157,11 +192,10 @@ export function getDirectorSuggestions(
         ),
       },
       {
-        title: t("失败原因", "Review failures"),
-        prompt: t(
-          "列出当前阶段失败的任务，说明可见错误原因与下一步处理建议。",
-          "List failed tasks in this stage and explain the visible errors and next steps.",
-        ),
+        title: context.selection?.metadata?.mediaKind === "image" ? t("打磨首帧提示词", "First frame prompt") : t("打磨视频提示词", "Video prompt"),
+        prompt: context.selection?.metadata?.mediaKind === "image"
+          ? t("按当前镜头起始状态写一版首帧图片提示词，明确人物位置、视线和光线。", "Draft a first-frame prompt from the shot’s start state with positions, eyelines and light.")
+          : t("将当前镜头的动作拆成有时间顺序的提示词，保持人物、场景与首尾状态一致。", "Draft a time-ordered motion prompt preserving characters, setting and start and end states."),
       },
     ];
   if (context.stageId === "audio")

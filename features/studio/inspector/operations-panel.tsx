@@ -50,9 +50,12 @@ import type { StudioLocale, WorkspaceSnapshot } from "../types";
 import {
   mediaTaskOperationLabel,
   mediaTaskExecutionPhaseLabel,
+  workflowStepLabel,
   workflowStepOperationLabel,
 } from "../workflow-labels";
 import { StatusIndicator } from "../components/status-indicator";
+import { FirstEpisodeDraftDialog } from "./first-episode-draft-dialog";
+import { StoryProgressDialog } from "../writing/story-progress";
 import { RegenerationDialog } from "@/features/production-configuration/regeneration-dialog";
 import {
   BulkRegenerationDialog,
@@ -89,6 +92,8 @@ const copy = {
     delete: "删除",
     deleteDescription:
       "将永久删除这条运行记录、Trace、步骤和重试历史，且无法撤销。已经写入项目的制作数据不会删除。",
+    deleteStoryPackage:
+      "删除后无法再复用已完成阶段或取回未采用的第一集草稿。已写入项目的内容会保留。此操作无法撤销。",
     deleteSuccess: "运行记录已删除",
     deleteTitle: "删除运行记录？",
     empty: "当前剧集还没有运行记录",
@@ -108,8 +113,8 @@ const copy = {
     inspect: "查看 Trace",
     pause: "暂停",
     resume: "恢复",
-    retryTask: "重试此请求（沿用已保存设置）",
-    retryWorkflow: "继续完成（复用成功检查点和原配置）",
+    retrySaved: "按原配置重试",
+    retryStory: "沿用这次的创意、模型和设定。已保存且仍适用的阶段会直接复用，从缺失的部分继续生成。",
     retryRun: "重试整条工作流",
     retryTitle: "确认重试范围",
     retryRequestScope: "将重试这 1 个请求，并沿用冻结的输入、模型和配置快照。",
@@ -147,6 +152,8 @@ const copy = {
     delete: "Delete",
     deleteDescription:
       "This permanently deletes the task record and its related data.",
+    deleteStoryPackage:
+      "Deleting this run permanently removes saved stages and any unadopted episode 1 draft. Content already saved to the project stays intact.",
     deleteSuccess: "Run record deleted",
     deleteTitle: "Delete run record?",
     empty: "No runs for this episode",
@@ -168,8 +175,8 @@ const copy = {
     inspect: "Inspect trace",
     pause: "Pause",
     resume: "Resume",
-    retryTask: "Retry this request (saved settings)",
-    retryWorkflow: "Continue from checkpoints (original settings)",
+    retrySaved: "Retry with saved settings",
+    retryStory: "Keep the original idea, model and settings. Reuse matching saved stages and generate the missing parts.",
     retryRun: "Retry entire workflow",
     retryTitle: "Confirm retry scope",
     retryRequestScope:
@@ -612,10 +619,10 @@ export function OperationsPanel({
           />
           {text.selectRetryable}
         </label>
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">
-            {text.selectedCount}: {selectedRetryableItems.length}
-          </span>
+        <span className="text-xs whitespace-nowrap text-muted-foreground">
+          {text.selectedCount}: {selectedRetryableItems.length}
+        </span>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Button
             disabled={!selectedRetryableItems.length || Boolean(busyId)}
             onClick={() => void previewBulkContinue()}
@@ -818,7 +825,10 @@ export function OperationsPanel({
           <AlertDialogHeader>
             <AlertDialogTitle>{text.deleteTitle}</AlertDialogTitle>
             <AlertDialogDescription>
-              {text.deleteDescription}
+              {deleteItem?.kind === "workflow-step" &&
+              deleteItem.workflow.workflowType === "story-package-generation"
+                ? text.deleteStoryPackage
+                : text.deleteDescription}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -855,6 +865,8 @@ export function OperationsPanel({
                   : retryRequest.preview?.resumesProviderTask
                     ? text.retryProviderScope
                   : text.retryRequestScope
+                : retryRequest?.item.kind === "workflow-step" && retryRequest.item.workflow.workflowType === "story-package-generation"
+                  ? text.retryStory
                 : retryRequest?.scope === "run"
                   ? text.retryRunScope
                   : text.retryStepScope}
@@ -930,9 +942,13 @@ export function OperationsPanel({
                     {text.retryStepCount}: {retrySteps.length}
                   </p>
                   <ul className="list-inside list-disc space-y-0.5">
-                    {retrySteps.map((key) => (
-                      <li key={key}>{key}</li>
-                    ))}
+                    {retrySteps.map((key) => {
+                      const item = retryRequest.item;
+                      const step = item.kind === "workflow-step"
+                        ? item.workflow.steps.find((step) => step.key === key)
+                        : undefined;
+                      return <li key={key}>{workflowStepLabel(locale, step?.type || key)}</li>;
+                    })}
                   </ul>
                 </>
               )}
@@ -1127,7 +1143,7 @@ function OperationRow({
           </div>
           {errorMessage ? (
             <p
-              className="mt-1 line-clamp-2 text-[10px] leading-4 text-destructive"
+              className="mt-1 line-clamp-4 text-xs leading-4 wrap-anywhere text-destructive"
               title={errorMessage}
             >
               {errorMessage}
@@ -1146,6 +1162,37 @@ function OperationRow({
         </div>
       </div>
       <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
+        {item.kind === "workflow-step" &&
+        ((item.workflow.workflowType === "story-package-generation" && item.step.type === "generate_story_package") ||
+          (item.workflow.workflowType === "original-episode-generation" && item.step.type === "generate_original_episode")) &&
+        item.workflow.storyPhaseCount ? (
+          <StoryProgressDialog run={item.workflow} locale={locale} />
+        ) : item.kind === "workflow-step" &&
+        item.workflow.workflowType === "story-package-generation" &&
+        item.workflow.status === "failed" &&
+        item.step.status === "failed" &&
+        item.step.type === "generate_story_package" &&
+        item.workflow.hasFirstEpisodeDraft ? (
+          <FirstEpisodeDraftDialog
+            disabled={busy}
+            locale={locale}
+            projectId={item.workflow.projectId}
+            runId={item.workflow.id}
+          />
+        ) : null}
+        {canRetry ? (
+          <Button
+            className="mr-auto px-2 text-xs"
+            disabled={busy}
+            onClick={() => onAction("retry")}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <RotateCcw className="size-3.5" />
+            {text.retrySaved}
+          </Button>
+        ) : null}
         {(
           item.kind === "task"
             ? ["succeeded", "failed", "canceled"].includes(status)
@@ -1166,14 +1213,6 @@ function OperationRow({
             icon={Ban}
             label={text.cancel}
             onClick={() => onAction("cancel")}
-          />
-        ) : null}
-        {item.kind === "task" && canRetry ? (
-          <Action
-            disabled={busy}
-            icon={RotateCcw}
-            label={text.retryTask}
-            onClick={() => onAction("retry")}
           />
         ) : null}
         {item.kind === "workflow-step" &&
@@ -1204,14 +1243,6 @@ function OperationRow({
             icon={Ban}
             label={text.cancel}
             onClick={() => onAction("cancel")}
-          />
-        ) : null}
-        {item.kind === "workflow-step" && canRetry ? (
-          <Action
-            disabled={busy}
-            icon={RotateCcw}
-            label={text.retryWorkflow}
-            onClick={() => onAction("retry")}
           />
         ) : null}
         {isWorkflowRunRetryActionItem(item) ? (

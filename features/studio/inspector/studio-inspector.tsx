@@ -1,9 +1,11 @@
 "use client";
 
-import { Clapperboard, ListChecks, WalletCards } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Clapperboard, ListChecks, Maximize2, Minimize2, WalletCards, X } from "lucide-react";
+import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { DirectorSetup } from "./use-director-setup";
 
 import type {
   StudioAgentContext,
@@ -22,9 +24,15 @@ const copy = {
   en: { agent: "Director", costs: "Costs", operations: "Tasks" },
 } as const;
 
-type InspectorTab = "agent" | "operations" | "costs";
+export type InspectorTab = "agent" | "operations" | "costs";
 
 export function StudioInspector({
+  activeTab,
+  expanded,
+  onTabChange,
+  onExpand,
+  onClose,
+  director,
   analysisModelId,
   context,
   locale,
@@ -38,6 +46,12 @@ export function StudioInspector({
   beforeSend,
   focusOperationId,
 }: {
+  activeTab: InspectorTab;
+  expanded: boolean;
+  onTabChange: (tab: InspectorTab) => void;
+  onExpand: () => void;
+  onClose: () => void;
+  director: DirectorSetup;
   analysisModelId: string;
   context: StudioAgentContext;
   locale: StudioLocale;
@@ -52,41 +66,42 @@ export function StudioInspector({
   focusOperationId?: string;
 }) {
   const text = copy[locale];
-  const [activeTab, setActiveTab] = useState<InspectorTab>(focusOperationId ? "operations" : "agent");
   const [traceId, setTraceId] = useState("");
-  useEffect(() => {
-    if (focusOperationId) setActiveTab("operations");
-  }, [focusOperationId]);
+  const en = locale === "en";
+  const resize = expanded ? en ? "Restore width" : "恢复宽度" : en ? "Widen panel" : "加宽侧栏";
   return (
     <>
       <Tabs
         className="h-full min-h-0 min-w-0 gap-0 overflow-hidden bg-background"
-        onValueChange={(value) => setActiveTab(value as InspectorTab)}
+        onValueChange={(value) => onTabChange(value as InspectorTab)}
         value={activeTab}
       >
-        <TabsList
-          className="mx-3 my-0 grid h-11 w-auto shrink-0 grid-cols-3"
-          variant="line"
-        >
-          <TabsTrigger value="agent">
-            <Clapperboard className="size-3.5" />
-            {text.agent}
-          </TabsTrigger>
-          <TabsTrigger value="operations">
-            <ListChecks className="size-3.5" />
-            {text.operations}
-          </TabsTrigger>
-          <TabsTrigger value="costs">
-            <WalletCards className="size-3.5" />
-            {text.costs}
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex shrink-0 items-center gap-1 px-2 pt-1">
+          <TabsList className="mr-auto h-11 min-w-0 gap-0.5" variant="line">
+            <TabsTrigger value="agent" className="gap-1 px-2">
+              <Clapperboard className="size-3.5" />{text.agent}
+            </TabsTrigger>
+            <TabsTrigger value="operations" className="gap-1 px-2">
+              <ListChecks className="size-3.5" />{text.operations}
+            </TabsTrigger>
+            <TabsTrigger value="costs" className="gap-1 px-2">
+              <WalletCards className="size-3.5" />{text.costs}
+            </TabsTrigger>
+          </TabsList>
+          <Button type="button" className="hidden lg:inline-flex" aria-label={resize} title={resize}
+            size="icon-sm" variant="ghost" onClick={onExpand}>
+            {expanded ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+          <Button type="button" size="icon-sm" variant="ghost" onClick={onClose}
+            aria-label={en ? "Close panel" : "关闭侧栏"}><X /></Button>
+        </div>
         <TabsContent
           keepMounted
-          className="min-h-0 overflow-hidden border-t data-hidden:hidden"
+          className="min-h-0 overflow-hidden data-hidden:hidden"
           value="agent"
         >
           <AgentPanel
+            director={director}
             analysisModelId={analysisModelId}
             context={context}
             locale={locale}

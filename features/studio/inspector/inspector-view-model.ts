@@ -23,6 +23,9 @@ export type OperationItem =
 
 export type OperationFailureFilters = { cause?: string; model?: string; phase?: string };
 
+const structuredFailure = /STRUCTURED_(JSON|SCHEMA|SEMANTIC)_INVALID/i;
+const transportFailure = /STRUCTURED_PROVIDER_TRANSPORT_FAILED:stage=(request|response_body|response_payload);/;
+
 export function prioritizeFocusedOperation(items: OperationItem[], focusId?: string | null) {
   if (!focusId) return items;
   const index = items.findIndex((item) =>
@@ -40,6 +43,11 @@ export function operationCauseKey(item: OperationItem) {
   if (code.includes("dependency_blocked")) return "dependency";
   if (code.includes("billing") || code.includes("quota")) return "quota";
   const message = typeof error.message === "string" ? error.message : code;
+  if (structuredFailure.test(code) || structuredFailure.test(message))
+    return "output_validation";
+  const transport = message.match(transportFailure);
+  if (transport)
+    return transport[1] === "response_payload" ? "output_validation" : "network";
   return classifyProviderFailure(message) ?? "other";
 }
 
@@ -147,6 +155,90 @@ export function workflowAttemptLabel(
     : `Run attempt ${step.attempt}`;
 }
 
+function structuredFailureMessage(
+  message: string,
+  semantic: boolean,
+  locale: StudioLocale,
+) {
+  // A single-scene request validates a one-element array regardless of scene number.
+  const phase = message.match(/phase:\s*(?:场次视听设计|Scene design)\s+(\d+)\b/i);
+  const path = message.match(/(?:firstEpisode|episode)\.scenes\.(\d+)\b/);
+  const scene = phase ? Number(phase[1]) : path ? Number(path[1]) + 1 : undefined;
+  const zh = locale === "zh-CN";
+  const prefix = scene ? `第 ${scene} 场的` : "";
+  const suffix = scene ? ` for scene ${scene}` : "";
+  if (!semantic && /\.dialogue\.\d+\.speaker:\s*Invalid option\b/i.test(message))
+    return zh
+      ? `${prefix}说话人不在角色名册中。`
+      : `A speaker${suffix} is missing from the character registry.`;
+  if (!semantic && path) {
+    const field = message.slice(path.index! + path[0].length);
+    const line = field.match(/^\.dialogue\.(\d+)\.(speaker|line):/);
+    if (line) {
+      const number = Number(line[1]) + 1;
+      return zh
+        ? `第 ${scene} 场第 ${number} 句台词缺少${line[2] === "speaker" ? "说话人" : "内容"}。`
+        : `Line ${number} in scene ${scene} is missing ${line[2] === "speaker" ? "a speaker" : "dialogue text"}.`;
+    }
+    if (field.startsWith(".location:"))
+      return zh ? `第 ${scene} 场缺少地点。` : `Scene ${scene} is missing a location.`;
+    if (field.startsWith(".action:"))
+      return zh ? `第 ${scene} 场缺少动作描述。` : `Scene ${scene} is missing an action description.`;
+  }
+  if (!semantic)
+    return zh
+      ? `${prefix}生成结果格式有误，无法读取。`
+      : `The generated result${suffix} could not be read.`;
+  const issue = message.match(/\[([a-z_]+)\]/)?.[1];
+  switch (issue) {
+    case "draft_speaker_not_present": {
+      // Legacy errors include the exact roster name. Never print other provider details.
+      const name = message.match(/\[draft_speaker_not_present\]\s+([\p{L}\p{M}\p{N} ·・'’.-]{1,48}) must be present in this scene's characters\./u)?.[1]?.trim();
+      return zh
+        ? `${prefix}出场名单漏了说话人${name ? `「${name}」` : ""}。`
+        : `The cast list${suffix} is missing ${name ? `the speaker “${name}”` : "a speaker"}.`;
+    }
+    case "unknown_dialogue_speaker":
+      return zh
+        ? `${prefix}说话人不在角色名册中。`
+        : `A speaker${suffix} is missing from the character registry.`;
+    case "draft_scene_number_invalid":
+      return zh ? `${prefix}场次编号不连续。` : `The scene number${suffix} is out of order.`;
+    case "story_constraint_mismatch": {
+      const count = message.match(/(characterCount|locationCount|sceneCount): expected (\d+), received (\d+)/);
+      if (!count) return zh ? "生成数量与设定不一致。" : "The generated counts do not match the requested limits.";
+      const [, key, expected, actual] = count;
+      const unit = key === "characterCount" ? (zh ? "角色" : "characters")
+        : key === "locationCount" ? (zh ? "地点" : "locations")
+        : (zh ? "场次" : "scenes");
+      return zh
+        ? `${unit}数量与设定不一致，要求 ${expected}，实际生成 ${actual}。`
+        : `Requested ${unit} count was ${expected}. Got ${actual}.`;
+    }
+    case "scene_start_state_changed":
+    case "frozen_start_state_changed":
+      return zh
+        ? `${prefix}首帧设计与剧本中的开场状态不一致。`
+        : `The first frame${suffix} does not match the opening described in the script.`;
+    case "image_prompt_multiple_moments":
+      return zh
+        ? `${prefix}首帧设计包含多个时刻的动作。`
+        : `The first frame${suffix} describes more than one moment.`;
+    case "dialogue_prompt_missing_or_reordered":
+      return zh
+        ? `${prefix}台词有遗漏或顺序与剧本不一致。`
+        : `Dialogue${suffix} is missing or out of order.`;
+    case "dialogue_prompt_speaker_missing":
+      return zh
+        ? `${prefix}部分台词没有标明正确的说话人。`
+        : `Some lines${suffix} lack the correct speaker.`;
+    default:
+      return zh
+        ? `${prefix}生成内容不符合本次创作要求。`
+        : `The generated content${suffix} does not meet the creative requirements.`;
+  }
+}
+
 export function operationErrorMessage(
   error: Record<string, unknown> | undefined,
   locale: StudioLocale,
@@ -190,32 +282,37 @@ export function operationErrorMessage(
     const heading = message || (locale === "zh-CN" ? "工作流等待前置步骤" : "Workflow is waiting on prerequisites");
     return dependencyMessage ? `${heading} ${dependencyMessage}` : heading;
   }
+  const invalidOutput = message.match(structuredFailure) ??
+    (typeof error?.code === "string" && error.code.match(structuredFailure));
+  if (invalidOutput)
+    return structuredFailureMessage(message, invalidOutput[1].toUpperCase() === "SEMANTIC", locale);
   if (!message) return "";
   if (error?.failureStage === "result_storage")
     return locale === "zh-CN"
       ? `模型已完成，结果下载或保存失败；重试会复用已保存的模型结果。${message}`
       : `Generation completed, but downloading or saving the result failed; retry will reuse the saved model output. ${message}`;
+  switch (message.match(transportFailure)?.[1]) {
+    case "request":
+      if (/;causeCode=ECONNREFUSED\b/.test(message))
+        return locale === "zh-CN"
+          ? "模型服务拒绝了连接。请检查渠道地址、端口和服务运行状态后重试。"
+          : "The connection was refused. Check the channel URL, port and service status before retrying.";
+      return locale === "zh-CN"
+        ? "无法连接模型服务。请检查网络和渠道地址后重试。"
+        : "Could not reach the model service. Check your network and channel URL before retrying.";
+    case "response_body":
+      return locale === "zh-CN"
+        ? "接收模型回复时连接中断，不是应用超时。请检查网络和渠道状态后重试。"
+        : "The connection dropped while receiving the model response. Check your network and channel status before retrying.";
+    case "response_payload":
+      return locale === "zh-CN"
+        ? "模型返回了空内容。请检查渠道是否支持当前模型后重试。"
+        : "The model returned an empty response. Check channel support for this model before retrying.";
+  }
   if (error?.failureStage === "generation")
     return locale === "zh-CN"
       ? `模型生成失败：${message}`
       : `Model generation failed: ${message}`;
-  const transport = message.match(
-    /STRUCTURED_PROVIDER_TRANSPORT_FAILED:stage=([^;]+);attempts=(\d+);timeoutMs=(\d+);elapsedMs=(\d+);reason=([^;]+);causeCode=([^;]+)/,
-  );
-  if (transport) {
-    const stage = providerStageLabel(transport[1], locale);
-    const elapsedSeconds = Math.max(
-      1,
-      Math.round(Number(transport[4]) / 1_000),
-    );
-    const timeoutSeconds = Math.round(Number(transport[3]) / 1_000);
-    const detail = [transport[5], transport[6]]
-      .filter((value) => value && value !== "unknown")
-      .join(" / ");
-    return locale === "zh-CN"
-      ? `模型已连接，但${stage}被上游提前关闭；内部重连 ${transport[2]} 次仍失败。本次约 ${elapsedSeconds} 秒，应用超时上限 ${timeoutSeconds} 秒，因此不是应用超时。${detail ? `底层原因：${detail}` : ""}`
-      : `The model connected, but the upstream closed the ${stage}. ${transport[2]} internal reconnects failed after about ${elapsedSeconds}s; the app timeout is ${timeoutSeconds}s, so this was not an app timeout.${detail ? ` Cause: ${detail}` : ""}`;
-  }
   const timeout = message.match(
     /STRUCTURED_PROVIDER_TIMEOUT:(?:stage=([^;]+);)?timeoutMs=(\d+)(?:;elapsedMs=(\d+))?(?:;reason=([^;]+))?/,
   );

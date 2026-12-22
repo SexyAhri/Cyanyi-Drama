@@ -211,6 +211,7 @@ export function ToolCard({
           </>
         ) : null}
 
+        {registryItem?.renderReview?.(toolCall.args)}
         {!hideInternalDetails && registryItem?.showArgs !== false ? (
           <ToolDataSection
             defaultOpen

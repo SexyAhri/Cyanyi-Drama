@@ -5,6 +5,23 @@ import {
 } from "./agent-operation-policy";
 
 describe("published Studio Agent operation policy", () => {
+  it("limits discussion to permitted reads for every operation, including future tools", () => {
+    const candidates = {
+      read_project_object: [{ id: "shot" }],
+      start_story_package_generation: [{ id: "project" }],
+      update_canvas_prompt: [{ id: "node" }],
+      future_write: [{ id: "target" }],
+    };
+    const filtered = filterStudioAgentOperationCandidates(candidates, [], true);
+    expect(filtered.read_project_object).toEqual(candidates.read_project_object);
+    expect(filtered.start_story_package_generation).toEqual([]);
+    expect(filtered.update_canvas_prompt).toEqual([]);
+    expect(filtered.future_write).toEqual([]);
+    expect(isStudioAgentOperationEnabled("retry_workflow", [], true)).toBe(false);
+    expect(filterStudioAgentOperationCandidates(candidates, ["read_project_object"], true).read_project_object).toEqual([]);
+    expect(candidates.future_write).toHaveLength(1);
+  });
+
   it("removes disabled operations from model-visible candidates", () => {
     const candidates = {
       read_project_object: [{ id: "source" }],

@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { isSerialStorySetup, resolveStorySetup, storySetupSchema } from "./production-input";
+import { isSerialStorySetup, resolveStorySetup, storyPackageRequest, storySetupSchema, studioProductionOptionsSchema } from "./production-input";
 
 describe("story setup carried into production", () => {
+  it.each(["zh-CN", "en"] as const)("excludes the generation shortcut from the actual brief (%s)", locale => {
+    const storySetup = storySetupSchema.parse({
+      storyIdea: "独立修复师", genres: ["历史传奇", "职场行业", "地方志"], artStyle: "american-comic",
+      tone: ["清冷诗意"], pacing: "张弛交替", pointOfView: "旁观者", ending: "开放结局", creativeNotes: "保留旧船",
+      productionConstraints: { sceneCount: 7, propPolicy: "inline" },
+    });
+    const resolved = resolveStorySetup({ options: { storySetup }, request: storyPackageRequest[locale],
+      projectName: "旧船记", artStyle: "chinese-ink",
+      conversation: [{ role: "user", content: storyPackageRequest[locale] }] });
+    expect(resolved).toEqual({ ...storySetup, artStyle: "chinese-ink" });
+    expect(studioProductionOptionsSchema.safeParse({ discussionOnly: "false", storySetup }).success).toBe(false);
+  });
+
   it("freezes user premises and later changes without adopting assistant inventions", () => {
     const setup = resolveStorySetup({ projectName: "山村", request: "生成一百集的大纲，先别完结", artStyle: "realistic",
       options: { storySetup: storySetupSchema.parse({ storyIdea: "东北种田", episodeCount: 20 }) },

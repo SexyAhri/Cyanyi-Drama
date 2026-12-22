@@ -78,6 +78,9 @@ export type ShellCopy = {
   settingsChannelLoadError: string;
   settingsChannelRequiredFields: string;
   settingsChannelApiKeyRequired: string;
+  settingsChannelUnsafeUrl: string;
+  settingsChannelRekey: string;
+  settingsChannelKeyCount: (count: number) => string;
   settingsChannelSaveError: string;
   settingsChannelSaveSuccess: string;
   settingsChannelDeleteError: string;
@@ -276,6 +279,11 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsChannelLoadError: "Failed to load channels.",
     settingsChannelRequiredFields: "Channel name and endpoint are required.",
     settingsChannelApiKeyRequired: "A new channel requires at least one API key.",
+    settingsChannelUnsafeUrl: process.env.NODE_ENV === "production"
+      ? "Use an HTTPS URL without credentials, query parameters or fragments."
+      : "Use HTTPS or local loopback HTTP. Omit credentials, query parameters and fragments.",
+    settingsChannelRekey: "The address changed. Enter a key for this address before fetching models or saving.",
+    settingsChannelKeyCount: (count) => `${count} keys configured. Leave blank to keep them.`,
     settingsChannelSaveError: "Failed to save channel.",
     settingsChannelSaveSuccess: "Channel saved.",
     settingsChannelDeleteError: "Failed to delete channel.",
@@ -478,6 +486,11 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsChannelLoadError: "渠道加载失败。",
     settingsChannelRequiredFields: "请填写渠道名称和接口地址。",
     settingsChannelApiKeyRequired: "新建渠道时至少需要一个 API Key。",
+    settingsChannelUnsafeUrl: process.env.NODE_ENV === "production"
+      ? "请使用 HTTPS 地址，不要包含账号、密码、查询参数或片段。"
+      : "请使用 HTTPS 或本机回环 HTTP 地址，不要包含账号、密码、查询参数或片段。",
+    settingsChannelRekey: "地址已变更，拉取模型或保存前请填写新地址的密钥。",
+    settingsChannelKeyCount: (count) => `已配置 ${count} 个密钥，留空表示保留`,
     settingsChannelSaveError: "渠道保存失败。",
     settingsChannelSaveSuccess: "渠道已保存。",
     settingsChannelDeleteError: "渠道删除失败。",

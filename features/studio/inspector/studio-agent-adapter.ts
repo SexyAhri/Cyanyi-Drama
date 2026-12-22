@@ -34,7 +34,8 @@ export function createStudioAgentAdapter(projectId: string): AgentAdapter {
   const endpoint = `/api/projects/${encodeURIComponent(projectId)}/agent`;
   return {
     sendMessage(input: AgentAdapterSendInput) {
-      return postStudioAgent(endpoint, input);
+      // The bounded turns in metadata are sufficient. Never resend full history or old approval tokens.
+      return postStudioAgent(endpoint, { content: input.content, metadata: input.metadata });
     },
     resolveApproval(input: AgentAdapterApprovalInput) {
       return postStudioAgent(endpoint, input);

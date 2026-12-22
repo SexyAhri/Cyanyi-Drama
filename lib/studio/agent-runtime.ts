@@ -1,5 +1,6 @@
 import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
-import type { StudioProductionOptions } from "./production-input";
+import type { StorySetup, StudioProductionOptions } from "./production-input";
+import { ZodError } from "zod";
 import type {
   AgentEvent,
   AgentMessage,
@@ -45,7 +46,7 @@ import {
 import { getWorkflowRun, listWorkflowRuns } from "@/lib/workflow/store";
 import { loadAgentAssetContext } from "./agent-asset-context";
 import { loadAgentProjectContext } from "./agent-project-context";
-import { serializeBudgetedContext } from "./context-budget";
+import { prioritizeDirectorRow, recentDirectorTurns, serializeBudgetedContext } from "./context-budget";
 import {
   applyStudioAgentContextScopes,
   DEFAULT_STUDIO_AGENT_CONTEXT_SCOPES,
@@ -171,7 +172,24 @@ export async function runStudioAgent(input: {
     configuration.agents[PROMPT_IDS.STUDIO_WORKFLOW_AGENT]?.contextScopes ??
     DEFAULT_STUDIO_AGENT_CONTEXT_SCOPES;
   const state = await loadAgentState({ ...input, contextScopes });
-  return runStudioAgentEvents(input, state, configuration);
+  // No events are available until the model has decided. Resolve before committing streaming headers
+  // so transport and validation failures reach the composer as an ordinary, retryable response.
+  const decision = await decideStudioAgentAction(input, state, configuration);
+  let storySetup: StorySetup | undefined;
+  if (decision.operation === "start_story_package_generation" && !input.productionOptions?.discussionOnly) {
+    try {
+      storySetup = resolveStorySetup({
+        options: input.productionOptions, request: input.content, conversation: input.conversation,
+        projectName: state.project.name, artStyle: state.project.config?.artStyle,
+      });
+    } catch (error) {
+      if (!(error instanceof ZodError)) throw error;
+      throw new StudioAgentError(input.locale === "en"
+        ? "Check the story setup. Each request can plan 1–100 episodes."
+        : "请检查剧本设定，每次可规划 1–100 集。", 400);
+    }
+  }
+  return runStudioAgentEvents(input, state, decision, storySetup);
 }
 
 export async function previewStudioAgent(input: {
@@ -228,8 +246,8 @@ export async function previewStudioAgent(input: {
 async function* runStudioAgentEvents(
   input: {
     productionOptions?: StudioProductionOptions;
-  conversation?: Array<{ role: "user" | "assistant"; content: string }>;
-  content: string;
+    conversation?: Array<{ role: "user" | "assistant"; content: string }>;
+    content: string;
     context: StudioAgentContext;
     locale: StudioAgentLocale;
     modelSelection?: StudioAgentModelSelection;
@@ -237,10 +255,10 @@ async function* runStudioAgentEvents(
     userId: string;
   },
   state: AgentState,
-  configuration: ProductionConfigurationSnapshot,
+  decision: StudioAgentDecision,
+  storySetup?: StorySetup,
 ): AsyncIterable<AgentEvent> {
-  const decision = await decideStudioAgentAction(input, state, configuration);
-  if (!decision.operation) {
+  if (!decision.operation || input.productionOptions?.discussionOnly) {
     yield messageEvent(decision.reply);
     return;
   }
@@ -308,12 +326,8 @@ async function* runStudioAgentEvents(
             failureContext: screenplayFailureContext,
             model: decision.modelSelection?.model,
             request: input.content.trim().slice(0, 8_000),
-            productionOptions: decision.operation === "start_story_package_generation"
-              ? { ...input.productionOptions, storySetup: resolveStorySetup({
-                  options: input.productionOptions, request: input.content,
-                  conversation: input.conversation, projectName: state.project.name,
-                  artStyle: state.project.config?.artStyle,
-                }) }
+            productionOptions: storySetup
+              ? { ...input.productionOptions, storySetup }
               : input.productionOptions,
           }
         : {}),
@@ -374,6 +388,7 @@ async function* runStudioAgentEvents(
         ? {
             production: {
               target: "name" in target ? target.name : target.id,
+              ...(storySetup ? { storySetup } : {}),
               operation: operationLabel(decision.operation),
               model: decision.modelSelection?.model,
               note:
@@ -388,10 +403,10 @@ async function* runStudioAgentEvents(
                     : decision.operation === "start_script_organization"
                       ? "整理当前生产稿，将重新保存场次与资产关联"
                       : decision.operation === "start_storyboard_generation"
-                        ? "根据结构化剧本生成分镜；重跑会更新现有分镜"
+                        ? "按已保存的剧本生成分镜，缺少场次时先整理并登记资产。重跑会更新现有分镜。"
                         : decision.operation === "start_asset_visual_design"
                           ? "生成并保存资产视觉设定；已有设定会更新"
-                          : decision.operation === "start_episode_preproduction" ? "补齐本集缺失的整理、分镜与配音设计；已有结果保留，导演审核有问题时阻塞" : "分析并保存台词或配音设计；重跑会更新现有结果",
+                          : decision.operation === "start_episode_preproduction" ? "补齐本集缺少的场次、分镜和配音设计，保留已有结果。" : "分析并保存台词或配音设计，重跑会更新现有结果。",
             },
           }
         : {}),
@@ -578,6 +593,20 @@ export class StudioAgentError extends Error {
   }
 }
 
+const clipLimit = 200;
+
+async function loadDirectorClips(userId: string, projectId: string, episodeId: string, selectedId?: string) {
+  const where = { projectId, project: { userId }, episodeId };
+  const select = {
+    clipIndex: true, episodeId: true, id: true, screenplay: true, status: true, summary: true,
+  } as const;
+  const rows = await prisma.storyClip.findMany({
+    where, select, orderBy: { clipIndex: "asc" }, take: clipLimit,
+  });
+  return prioritizeDirectorRow(rows, selectedId, clipLimit, id =>
+    prisma.storyClip.findFirst({ where: { ...where, id }, select }));
+}
+
 async function loadAgentState(input: {
   content?: string;
   context: StudioAgentContext;
@@ -625,52 +654,40 @@ async function loadAgentState(input: {
   if (input.context.episodeId && !episode)
     throw new StudioAgentError("剧集不存在", 404);
 
+  const currentEpisode = input.contextScopes.includes("current_episode") ? episode : undefined;
+  const selection = input.contextScopes.includes("selected_shot") ? input.context.selection : undefined;
   const [workflows, tasks, clips, assetContext, projectContext] =
     await Promise.all([
-      input.contextScopes.includes("current_episode") && episode
-        ? listWorkflowRuns(input.userId, input.projectId, 100, episode.id)
+      currentEpisode
+        ? listWorkflowRuns(input.userId, input.projectId, 100, currentEpisode.id)
         : Promise.resolve([]),
-      input.contextScopes.includes("current_episode") && episode
+      currentEpisode
         ? createDatabaseMediaTaskStore(input.userId).list({
-        projectId: input.projectId,
-        episodeId: episode.id,
-        limit: 100,
-      })
+            projectId: input.projectId,
+            episodeId: currentEpisode.id,
+            limit: 100,
+          })
         : Promise.resolve([]),
-      input.contextScopes.includes("current_episode") && episode
-        ? prisma.storyClip.findMany({
-        where: {
-          projectId: input.projectId,
-          project: { userId: input.userId },
-          ...(episode ? { episodeId: episode.id } : {}),
-        },
-        orderBy: { clipIndex: "asc" },
-        take: 200,
-        select: {
-          clipIndex: true,
-          episodeId: true,
-          id: true,
-          screenplay: true,
-          status: true,
-          summary: true,
-        },
-      })
+      currentEpisode
+        ? loadDirectorClips(
+            input.userId, input.projectId, currentEpisode.id,
+            selection?.kind === "clip" ? selection.id : undefined,
+          )
         : Promise.resolve([]),
       input.contextScopes.includes("character_assets")
         ? loadAgentAssetContext({
-        userId: input.userId,
-        projectId: input.projectId,
-        selection: input.contextScopes.includes("selected_shot")
-          ? input.context.selection
-          : undefined,
-        artStyle: project.config?.artStyle,
-      })
+            userId: input.userId,
+            projectId: input.projectId,
+            selection,
+            artStyle: project.config?.artStyle,
+          })
         : Promise.resolve(null),
       loadAgentProjectContext({
         userId: input.userId,
         projectId: input.projectId,
         episodeId: episode?.id,
-        selectionId: input.context.selection?.id,
+        selectionId: selection?.id,
+        selectionKind: selection?.kind,
         request: input.content ?? "",
         contextScopes: input.contextScopes,
         artStyle: project.config?.artStyle,
@@ -885,8 +902,6 @@ function findOperationTarget(
       (episode) =>
         episode.id === id &&
         episode.hasScript &&
-        (operation !== "start_storyboard_generation" ||
-          episode.hasStructuredScript) &&
         (operation !== "start_voice_design" || episode.voiceLineCount > 0),
     );
   }
@@ -944,8 +959,8 @@ export function selectScreenplayRevisionClip<
 async function decideStudioAgentAction(
   input: {
     productionOptions?: StudioProductionOptions;
-  conversation?: Array<{ role: "user" | "assistant"; content: string }>;
-  content: string;
+    conversation?: Array<{ role: "user" | "assistant"; content: string }>;
+    content: string;
     locale: StudioAgentLocale;
     modelSelection?: StudioAgentModelSelection;
     userId: string;
@@ -955,10 +970,17 @@ async function decideStudioAgentAction(
 ): Promise<StudioAgentDecision> {
   const configuredAgent = configuration.agents[PROMPT_IDS.STUDIO_WORKFLOW_AGENT];
   const disabled = configuredAgent?.disabledOperations ?? [];
+  const discussionOnly = input.productionOptions?.discussionOnly === true;
   const temperature = configuredAgent?.temperature ?? 0.55;
   const provider = await resolveStudioAgentProvider({ ...input,
     modelSelection: configuredAgent?.channelId && configuredAgent.model ? { channelId: configuredAgent.channelId, model: configuredAgent.model } : input.modelSelection }, state);
   if (!provider) {
+    if (discussionOnly) {
+      const unavailable = input.locale === "en"
+        ? "Select a text model to discuss creative changes."
+        : "选择可用的文本模型后，可以继续讨论创作细节。";
+      return { reply: buildContextSummary(state, input.locale) + "\n\n" + unavailable, operation: null, targetId: null };
+    }
     const decision = deterministicStudioAgentDecision(input, state);
     return decision.operation && !isStudioAgentOperationEnabled(decision.operation, disabled) ? { ...decision, operation: null, targetId: null } : decision;
   }
@@ -973,7 +995,7 @@ async function decideStudioAgentAction(
   >;
   let testRun: StudioAgentDecision["testRun"];
   for (let retrieval = 0; ; retrieval++) {
-    const candidates = filterStudioAgentOperationCandidates(buildOperationCandidates(state), disabled);
+    const candidates = filterStudioAgentOperationCandidates(buildOperationCandidates(state), disabled, discussionOnly);
     candidates.read_project_object = candidates.read_project_object.filter(
       (item) => !retrievedIds.includes(item.id),
     );
@@ -982,7 +1004,10 @@ async function decideStudioAgentAction(
       id: PROMPT_IDS.STUDIO_WORKFLOW_AGENT,
       locale: input.locale === "en" ? "en" : "zh",
       variables: {
-        state_json: serializeBudgetedContext({ ...buildModelState(state, input.content), conversation: input.conversation ?? [], productionOptions: input.productionOptions }),
+        state_json: serializeBudgetedContext(buildModelState(state, input.content), 32_000, {
+          conversation: recentDirectorTurns(input.conversation),
+          productionOptions: input.productionOptions,
+        }),
         operation_candidates_json: serializeBudgetedContext(candidates, 12_000),
         user_request: input.content.trim(),
       },
@@ -1056,6 +1081,12 @@ async function decideStudioAgentAction(
       },
       validation: { passed: true, schema: "studioWorkflowAgentSchema" },
     };
+    if (discussionOnly && result.data.operation && result.data.operation !== "read_project_object") {
+      const notice = input.locale === "en"
+        ? "Discussion only. No change or production request was submitted."
+        : "当前仅讨论，没有提交修改或制作任务。";
+      return { reply: result.data.reply + "\n\n" + notice, operation: null, targetId: null, testRun };
+    }
     if (result.data.operation && !isStudioAgentOperationEnabled(result.data.operation, disabled)) return { reply: input.locale === "en" ? "This operation is disabled in the published Agent settings." : "当前已发布的 Agent 设置已停用该操作。", operation: null, targetId: null, modelSelection: { channelId: result.trace.channelId ?? provider.channelId, model: result.trace.model }, testRun };
     if (result.data.operation !== "read_project_object") break;
     const targetId = result.data.targetId;
@@ -1073,9 +1104,11 @@ async function decideStudioAgentAction(
       projectId: state.project.id,
       episodeId: state.episode?.id,
       selectionId: state.context.selection?.id,
+      selectionKind: state.context.selection?.kind,
       request: input.content,
       artStyle: state.project.config?.artStyle,
       detailIds: retrievedIds,
+      contextScopes: state.contextScopes,
     });
     state.projectContext = applyStudioAgentContextScopes(
       { ...state, projectContext: expandedContext },
@@ -1368,7 +1401,7 @@ function buildOperationCandidates(
 function buildModelState(state: AgentState, request: string) {
   const node = state.canvas?.selectedNode;
   const focused =
-    Boolean(node || state.asset) &&
+    Boolean(node || state.asset || state.context.selection) &&
     !/(整集|整个|项目|其他剧集|上一集|下一集|全部|所有|全局|制作进度|阶段进度|失败任务|工作流|all (?:tasks|shots|nodes)|whole (?:episode|project)|production (?:status|progress)|workflow)/i.test(
       request,
     );
@@ -1381,17 +1414,18 @@ function buildModelState(state: AgentState, request: string) {
     ].filter(Boolean),
   );
   return {
-    scope: focused ? "selection" : "episode",
+    scope: focused ? "selection" : state.episode ? "episode" : "project",
     projectData: state.projectContext,
     executionCoverage: {
       recentWorkflowLimit: 100,
       recentMediaTaskLimit: 100,
-      clipLimit: 200,
+      clipLimit,
     },
     asset: state.asset,
     canvas: state.canvas
       ? {
           selectedNode: {
+            id: state.canvas.selectedNode.id,
             title: state.canvas.selectedNode.title,
             kind: state.canvas.selectedNode.kind,
             text: state.canvas.selectedNode.text,
@@ -1421,12 +1455,14 @@ function buildModelState(state: AgentState, request: string) {
       stageId: state.context.stageId,
       selection: state.context.selection
         ? {
+            id: state.context.selection.id,
             label: state.context.selection.label,
             kind: state.context.selection.kind,
           }
         : null,
     },
-    clips: (focused ? [] : state.clips).map((clip) => ({
+    clips: state.clips.filter(clip => !focused || targetIds.has(clip.id)).map((clip) => ({
+      ...(clip.id === state.context.selection?.id ? { screenplay: clip.screenplay } : {}),
       clipIndex: clip.clipIndex,
       failureCategory: clip.failureCategory,
       failureContext: clip.failureContext ?? null,
@@ -1583,6 +1619,7 @@ async function executeOperation(
       locale: approval.locale === "en" ? "en" : "zh",
       request: approval.request,
       options: approval.productionOptions,
+      fromApproval: true,
       onProgress,
       assetKind: approval.assetKind,
     });
