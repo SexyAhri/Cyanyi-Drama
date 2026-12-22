@@ -62,6 +62,17 @@ describe("previs view model", () => {
     });
   });
 
+  it("keeps partial actor notes without presenting a cast entry as a direction", () => {
+    expect(parseActingDirections({ characters: [
+      { name: "林", action: "", emotion: "  ", expression: "" },
+      { name: "周", action: "看向窗外" },
+      { name: "许", expression: "抿嘴" },
+    ] })).toEqual([
+      { name: "周", action: "看向窗外", emotion: "", expression: "" },
+      { name: "许", action: "", emotion: "", expression: "抿嘴" },
+    ]);
+  });
+
   it("reports missing executable shot specifications", () => {
     const panel = storyboardPanel({
       cameraMove: "locked",

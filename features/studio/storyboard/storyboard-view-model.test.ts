@@ -11,12 +11,59 @@ import {
   mergeStoryboardPanelWithNext,
   replaceStoryboardPanel,
   sourceSpeechLines,
+  storyboardPacing,
   splitStoryboardPanel,
   storyboardMergeIssue,
   storyboardSplitIssue,
 } from "./storyboard-view-model";
 
 describe("storyboard view model", () => {
+  it("counts covered scenes and playable beats and locates camera-only spans without editing the board", () => {
+    const panels = [
+      createPanel({ sceneNumber: 0, locationName: "走廊", durationSeconds: 14, motionBeats: [
+        { startSecond: 0, endSecond: 5, action: "近景，低机位从门口拍" },
+        { startSecond: 5, endSecond: 9, action: "人影闪过" },
+        { startSecond: 9, endSecond: 14, action: "中近景，侧逆光" },
+      ] }),
+      createPanel({ id: "b", sceneNumber: 0, durationSeconds: 8, motionBeats: [{ action: "特写，手指与门锁" }] }),
+      createPanel({ id: "c", sceneNumber: 1, locationName: "走廊", durationSeconds: 8, motionBeats: [{ action: "门关上" }] }),
+    ];
+    const original = structuredClone(panels);
+    const pacing = storyboardPacing(panels, 30, "zh-CN");
+    expect(pacing.counts).toBe("2 场 · 3 段视频 · 3 个动作节拍");
+    expect([...pacing.warnings.keys()]).toEqual(["panel-1"]);
+    expect(pacing.warnings.get("panel-1")).toContain("0–5 秒、9–14 秒");
+    expect(pacing.gap).toBeNull();
+    expect(panels).toEqual(original);
+  });
+
+  it("keeps uncertain counts and durations out of incomplete or manually added shots", () => {
+    const legacy = createPanel({ clipId: "a", sceneNumber: 0, durationSeconds: 6 });
+    const other = createPanel({ id: "b", clipId: "a" });
+    const unlinked = createPanel({ id: "c", clipId: null });
+    expect(storyboardPacing([legacy, other], 90, "zh-CN").counts).toBe("1 场 · 2 段视频");
+    const partial = storyboardPacing([legacy, other, unlinked], 90, "zh-CN");
+    expect(partial.counts).toBe("3 段视频");
+    expect(partial.missingDurations).toBe(2);
+    expect(partial.gap).toBeNull();
+    expect(storyboardPacing([], 90, "zh-CN").gap).toBeNull();
+    expect(storyboardPacing([legacy], 90, "zh-CN").gap).toContain("还差 84 秒");
+    expect(storyboardPacing([legacy], 8, "zh-CN").gap).toBeNull();
+  });
+
+  it("does not mistake a two-second rounding difference for a pacing problem", () => {
+    const panels = Array.from({ length: 11 }, (_, i) => createPanel({
+      id: String(i), durationSeconds: 8, motionBeats: [{ action: "Medium shot, the lantern flickers." }],
+    }));
+    const pacing = storyboardPacing(panels, 90, "en");
+    expect(pacing.counts).toBe("1 scene · 11 video segments · 11 action beats");
+    expect(pacing.durationSeconds).toBe(88);
+    expect(pacing.gap).toBeNull();
+    expect(pacing.warnings.size).toBe(0);
+    expect(storyboardPacing([createPanel({ motionBeats: [{ action: "Close-up, low angle" }] })], 90, "en")
+      .warnings.get("panel-1")).toContain("camera");
+  });
+
   it("locates the first linked shot, preserves a selection within that scene, and never borrows another scene", () => {
     const scene = { storyboardPanels: [8, 9, 10, 11, 12].map(panelIndex => ({ panelIndex, id: "p" + panelIndex })) };
     expect(sceneShotTarget(scene)).toEqual({ id: "p8", range: "09–13" });

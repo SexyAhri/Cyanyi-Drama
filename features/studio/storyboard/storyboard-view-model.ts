@@ -1,6 +1,70 @@
 import type { StoryboardContinuityIssue } from "@/lib/novel/continuity-store";
+import { separateDirection } from "@/lib/production/story-direction";
 
 import type { ProductionClipRecord, StudioLocale, StudioStoryboardPanel } from "../types";
+
+// A clip can cover several numbered scenes. Older panels may only have a clip id.
+function coveredScenes(panels: StudioStoryboardPanel[]) {
+  const scenes = new Set<number>();
+  const linked = new Set<string>();
+  const unnumbered = new Set<string>();
+  for (const panel of panels) {
+    if (panel.sceneNumber !== null) {
+      scenes.add(panel.sceneNumber);
+      if (panel.clipId) linked.add(panel.clipId);
+    } else if (panel.clipId) {
+      unnumbered.add(panel.clipId);
+    } else {
+      return null;
+    }
+  }
+  for (const id of linked) unnumbered.delete(id);
+  return scenes.size + unnumbered.size;
+}
+
+export function storyboardPacing(panels: StudioStoryboardPanel[], target: number, locale: StudioLocale) {
+  const en = locale === "en";
+  const warnings = new Map<string, string>();
+  let knownBeats = true;
+  let beats = 0;
+  let seconds = 0;
+  let missingDurations = 0;
+  for (const panel of panels) {
+    if (panel.durationSeconds) seconds += panel.durationSeconds;
+    else missingDurations++;
+    if (!panel.motionBeats.length) knownBeats = false;
+    const gaps: string[] = [];
+    for (const [index, beat] of panel.motionBeats.entries()) {
+      const { action, startSecond, endSecond } = beat;
+      if (typeof action !== "string" || !action.trim()) {
+        knownBeats = false;
+      } else if (separateDirection(action).action) {
+        beats++;
+      } else {
+        gaps.push(typeof startSecond === "number" && typeof endSecond === "number" && endSecond > startSecond
+          ? startSecond + "–" + endSecond + (en ? "s" : " 秒")
+          : en ? "beat " + (index + 1) : "第 " + (index + 1) + " 拍");
+      }
+    }
+    if (gaps.length) warnings.set(panel.id, en
+      ? gaps.join(", ") + " — add visible action or a reaction to the camera directions."
+      : gaps.join("、") + "缺少可见动作，请在动作节拍里补上动作或反应。");
+  }
+  const scenes = coveredScenes(panels);
+  const count = (n: number, name: string) => n + " " + name + (en && n !== 1 ? "s" : "");
+  const counts = [
+    scenes && count(scenes, en ? "scene" : "场"),
+    count(panels.length, en ? "video segment" : "段视频"),
+    knownBeats && count(beats, en ? "action beat" : "个动作节拍"),
+  ].filter(Boolean).join(" · ");
+  const durationSeconds = Math.round(seconds * 10) / 10;
+  const shortfall = Math.round((target - durationSeconds) * 10) / 10;
+  const gap = panels.length && !missingDurations && shortfall >= Math.max(5, target * 0.1)
+    ? en ? shortfall + "s short of target. Add action or adjust the target duration."
+      : "距目标还差 " + shortfall + " 秒，可补充动作或调整目标时长。"
+    : null;
+  return { counts, durationSeconds, missingDurations, gap, warnings };
+}
 
 export function sceneShotTarget(
   clip: Pick<ProductionClipRecord, "storyboardPanels">,

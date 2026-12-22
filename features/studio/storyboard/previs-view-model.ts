@@ -52,15 +52,11 @@ export function parseActingDirections(
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const record = item as Record<string, unknown>;
     const name = text(record.name);
-    if (!name) return [];
-    return [
-      {
-        name,
-        emotion: text(record.emotion),
-        action: text(record.action),
-        expression: text(record.expression),
-      },
-    ];
+    const emotion = text(record.emotion);
+    const action = text(record.action);
+    const expression = text(record.expression);
+    if (!name || !(emotion || action || expression)) return [];
+    return [{ name, emotion, action, expression }];
   });
 }
 

@@ -12,7 +12,7 @@ import {
   Merge,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -70,6 +70,7 @@ import {
   replaceStoryboardPanel,
   splitStoryboardPanel,
   storyboardMergeIssue,
+  storyboardPacing,
   storyboardSplitIssue,
 } from "./storyboard-view-model";
 import {
@@ -192,14 +193,22 @@ export function StoryboardWorkspace({
   );
   const selectedPanel =
     panels.find((panel) => panel.id === focusedPanelId) ?? panels[0];
-  const durationSeconds =
-    Math.round(
-      panels.reduce((sum, panel) => sum + (panel.durationSeconds ?? 0), 0) * 10,
-    ) / 10;
   const targetSeconds = snapshot.project.config.episodeTargetDurationSeconds;
-  const missingDurations = panels.filter(
-    (panel) => !panel.durationSeconds,
-  ).length;
+  const { counts, durationSeconds, missingDurations, gap, warnings } = useMemo(
+    () => storyboardPacing(panels, targetSeconds, locale),
+    [panels, targetSeconds, locale],
+  );
+  const shotList = useRef<HTMLDivElement>(null);
+  function showNextWarning() {
+    const ids = [...warnings.keys()];
+    const nextId = ids[(ids.indexOf(selectedPanel.id) + 1) % ids.length];
+    const index = panels.findIndex(panel => panel.id === nextId);
+    if (index < 0) return;
+    onPanelChange(nextId);
+    const button = shotList.current?.querySelectorAll("button")[index];
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "nearest" });
+  }
   const hasProgress =
     !!data?.progress &&
     (progressActive ||
@@ -421,22 +430,36 @@ export function StoryboardWorkspace({
   return (
     <div className="w-full px-3 py-3 sm:px-5 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b pb-3">
-        {panels.length > 0 && (
-          <div className="mr-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {panels.length > 0 && !showProgress && (
+          <div className="mr-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{counts}</span>
             <span
               className={cn(
-                durationSeconds > targetSeconds &&
+                (durationSeconds > targetSeconds || gap) &&
                   "text-[color:color-mix(in_srgb,var(--status-warning)_75%,var(--foreground))]",
               )}
             >
               {locale === "en"
-                ? `${panels.length} shots · ${durationSeconds}s / ${targetSeconds}s target`
-                : `${panels.length} 镜 · ${durationSeconds} 秒 / 目标 ${targetSeconds} 秒`}
+                ? `${durationSeconds}s / ${targetSeconds}s target`
+                : `${durationSeconds} 秒 / 目标 ${targetSeconds} 秒`}
             </span>
             {!!missingDurations &&
               (locale === "en"
                 ? missingDurations + " missing durations"
-                : missingDurations + " 镜未设时长")}
+                : missingDurations + " 段未设时长")}
+            {warnings.size > 0 && (
+              <button
+                type="button"
+                className="flex items-center gap-1 py-1 text-[color:color-mix(in_srgb,var(--status-warning)_75%,var(--foreground))] hover:underline"
+                onClick={showNextWarning}
+                title={locale === "en" ? "Show next flagged shot" : "定位下一处动作缺失"}
+              >
+                <TriangleAlert className="size-3.5" />
+                {locale === "en"
+                  ? warnings.size + (warnings.size === 1 ? " segment needs action" : " segments need action")
+                  : warnings.size + " 段缺少动作"}
+              </button>
+            )}
           </div>
         )}
         {workflow && (progressActive || workflow.status === "paused") && (
@@ -526,25 +549,29 @@ export function StoryboardWorkspace({
           </Button>
         )}
       </header>
-      {data?.storyboard?.status === "director_review_required" && (
+      {!showProgress && (gap || data?.storyboard?.status === "director_review_required") && (
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b py-2 text-xs">
-          {locale === "en"
+          {gap ?? (locale === "en"
             ? "Check timing and dialogue, or try the shot now."
-            : "建议核对时长和对白，也可直接试拍。"}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isActing || progressActive}
-            onClick={() => void changeShots("approve")}
-          >
-            {locale === "en" ? "Mark reviewed" : "标记已核对"}
-          </Button>
+            : "建议核对时长和对白，也可直接试拍。")}
+          {data?.storyboard?.status === "director_review_required" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isActing || progressActive}
+              onClick={() => void changeShots("approve")}
+            >
+              {locale === "en" ? "Mark reviewed" : "标记已核对"}
+            </Button>
+          )}
         </div>
       )}
-      <DirectorReviewPanel
-        value={selectedPanel?.actingNotes?.directorReview}
-        locale={locale}
-      />
+      {!showProgress && (
+        <DirectorReviewPanel
+          value={selectedPanel?.actingNotes?.directorReview}
+          locale={locale}
+        />
+      )}
 
       <div className="min-w-0 pt-4 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col xl:overflow-hidden">
         {error ? (
@@ -582,7 +609,7 @@ export function StoryboardWorkspace({
                 </h2>
                 <Badge variant="secondary">{panels.length}</Badge>
               </div>
-              <div className="max-h-40 overflow-y-auto p-1.5 lg:max-h-96 xl:max-h-none xl:flex-1">
+              <div ref={shotList} className="max-h-40 overflow-y-auto p-1.5 lg:max-h-96 xl:max-h-none xl:flex-1">
                 {panels.map((panel) => {
                   return (
                     <button
@@ -601,8 +628,14 @@ export function StoryboardWorkspace({
                       }}
                       type="button"
                     >
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="flex flex-col gap-1 font-mono text-[11px] text-muted-foreground">
                         {String(panel.panelIndex + 1).padStart(2, "0")}
+                        {warnings.has(panel.id) && (
+                          <span title={warnings.get(panel.id)}>
+                            <TriangleAlert className="size-3.5 text-status-warning" />
+                            <span className="sr-only">{warnings.get(panel.id)}</span>
+                          </span>
+                        )}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">
@@ -627,6 +660,7 @@ export function StoryboardWorkspace({
             {selectedPanel ? (
               <PanelDetails
                 key={selectedPanel.id}
+                pacingWarning={warnings.get(selectedPanel.id)}
                 mergeIssue={storyboardMergeIssue(
                   panels,
                   selectedPanel.id,
@@ -701,6 +735,7 @@ function panelListMetadata(panel: StudioStoryboardPanel, secondsLabel: string) {
 }
 
 function PanelDetails({
+  pacingWarning,
   mergeIssue,
   splitIssue,
   busy,
@@ -711,6 +746,7 @@ function PanelDetails({
   onSplit,
   panel,
 }: {
+  pacingWarning?: string;
   mergeIssue: string | null;
   splitIssue: string | null;
   busy: boolean;
@@ -723,7 +759,10 @@ function PanelDetails({
 }) {
   const copy = getStudioCopy(locale);
   const photography = parsePhotographyRules(panel.photographyRules);
-  const acting = parseActingDirections(panel.actingNotes);
+  const acting = new Map(
+    parseActingDirections(panel.actingNotes).map((item) => [item.name, item]),
+  );
+  const undirected = panel.characters.filter((name) => !acting.has(name));
   const readiness = getPrevisReadiness(panel, issues);
   const dialogue = shotDialogue(panel);
   const metadata = [
@@ -745,6 +784,7 @@ function PanelDetails({
           startState: "镜头开始状态",
           endState: "镜头结束状态",
           motionBeats: "关键动作节拍",
+          noActingNotes: "未单独指定表演",
           worldContext: "世界观与战力约束",
           realm: "当前境界",
           technique: "功法 / 招式",
@@ -773,6 +813,7 @@ function PanelDetails({
           startState: "Start state",
           endState: "End state",
           motionBeats: "Key motion beats",
+          noActingNotes: "No individual direction",
           worldContext: "World and power constraints",
           realm: "Current realm",
           technique: "Technique / skill",
@@ -844,6 +885,12 @@ function PanelDetails({
         </div>
       </header>
 
+      {pacingWarning && (
+        <p className="flex items-start gap-2 border-b py-2 text-xs leading-5">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-warning" />
+          {pacingWarning}
+        </p>
+      )}
       <Tabs
         className="min-h-136 pt-3 xl:min-h-0 xl:flex-1 xl:overflow-hidden"
         defaultValue="overview"
@@ -943,7 +990,13 @@ function PanelDetails({
           className="mt-0 min-h-0 overflow-y-auto py-5 pr-2"
           value="action"
         >
-          <div className="grid gap-8 xl:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]">
+          <div
+            className={cn(
+              "grid gap-8",
+              panel.characters.length > 0 &&
+                "xl:grid-cols-[minmax(0,1.2fr)_minmax(22rem,0.8fr)]",
+            )}
+          >
             <section>
               <h3 className="text-sm font-semibold">{tools.motionBeats}</h3>
               <ol className="mt-3 divide-y border-y">
@@ -968,35 +1021,37 @@ function PanelDetails({
                 ))}
               </ol>
             </section>
-            <section>
-              <h3 className="text-sm font-semibold">{copy.actingDirection}</h3>
-              <div className="mt-3 divide-y border-y">
-                {panel.characters.map((character) => {
-                  const direction = acting.find(
-                    (item) => item.name === character,
-                  );
-                  return (
-                    <div className="py-3" key={character}>
-                      <p className="text-sm font-medium">{character}</p>
-                      <dl className="mt-2 grid gap-3 sm:grid-cols-3 xl:grid-cols-1 2xl:grid-cols-3">
-                        <PanelSpec
-                          label={copy.emotion}
-                          value={direction?.emotion}
-                        />
-                        <PanelSpec
-                          label={copy.action}
-                          value={direction?.action}
-                        />
-                        <PanelSpec
-                          label={copy.expression}
-                          value={direction?.expression}
-                        />
-                      </dl>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+            {panel.characters.length > 0 && (
+              <section>
+                <h3 className="text-sm font-semibold">{copy.actingDirection}</h3>
+                <div className="mt-3 divide-y border-y">
+                  {panel.characters.map((character) => {
+                    const direction = acting.get(character);
+                    if (!direction) return null;
+                    return (
+                      <div className="py-3" key={character}>
+                        <p className="text-sm font-medium">{character}</p>
+                        <dl className="mt-2 grid gap-3 sm:grid-cols-3 xl:grid-cols-1 2xl:grid-cols-3">
+                          <PanelSpec label={copy.emotion} value={direction.emotion} />
+                          <PanelSpec label={copy.action} value={direction.action} />
+                          <PanelSpec label={copy.expression} value={direction.expression} />
+                        </dl>
+                      </div>
+                    );
+                  })}
+                  {undirected.length > 0 && (
+                    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3">
+                      <span className="text-sm font-medium">
+                        {undirected.join(" · ")}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {tools.noActingNotes}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
           <section className="mt-7 grid gap-6 border-t pt-5 md:grid-cols-2">
             <StateDetails label={tools.startState} state={panel.startState} />
