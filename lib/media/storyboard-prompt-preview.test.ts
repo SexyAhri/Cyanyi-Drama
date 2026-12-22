@@ -438,6 +438,10 @@ describe("storyboard prompt preview", () => {
       imageAssetId: "existing-image",
       videoAssetId: "existing-video",
       description: "韩宇看向铁盒。韩子枫打开盒盖。古籍泛起微光。",
+      propsJson: '["铁盒"]',
+      worldContextJson: JSON.stringify({ assetBindings: {
+        links: [{ kind: "prop", id: "box", name: "铁盒", cue: "铁盒：银色暗纹" }],
+      } }),
       durationSeconds: 18,
       voiceLines: [
         { speaker: "韩宇", content: "这是什么？", delivery: "dialogue" },
@@ -470,6 +474,8 @@ describe("storyboard prompt preview", () => {
     ).toEqual(["9s", "9s"]);
     const prompts = mocks.taskCreate.mock.calls.map(([task]) => task.request.prompt);
     expect(prompts).toEqual(preview.segments?.map(segment => segment.prompt));
+    expect(prompts.every(prompt => prompt.includes("铁盒：银色暗纹"))).toBe(true);
+    expect(preview.sources).toContainEqual(expect.objectContaining({ key: "visual_profiles", value: "铁盒" }));
     expect(prompts[0]).toContain("韩宇看向铁盒");
     expect(prompts[0]).not.toContain("古籍泛起微光");
     expect(prompts[1]).toContain("古籍泛起微光");

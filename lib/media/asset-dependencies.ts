@@ -1,3 +1,4 @@
+import { readBindings, readContext } from "@/lib/production/visual-bindings";
 import type { Prisma } from "@prisma/client";
 
 type AssetDependencyDatabase = Pick<
@@ -6,32 +7,54 @@ type AssetDependencyDatabase = Pick<
 >;
 
 export type ChangedProjectAsset = {
+  assetId?: string;
   kind: "character" | "location" | "prop";
   name: string;
   fields: string[];
 };
 
 export function storyboardPanelUsesChangedAsset(
-  panel: { charactersJson: string | null; locationName: string | null; propsJson: string | null },
+  panel: { worldContextJson?: string | null; charactersJson: string | null; locationName: string | null; propsJson: string | null },
   asset: ChangedProjectAsset,
 ) {
+  if (asset.assetId) {
+    const links = readBindings(readContext(panel.worldContextJson)).links.filter(link => link.kind === asset.kind);
+    if (links.some(link => link.id === asset.assetId)) return true;
+    if (links.some(link => link.name === asset.name)) return false;
+  }
   if (asset.kind === "character") return parseNames(panel.charactersJson).includes(asset.name);
   if (asset.kind === "location") return panel.locationName === asset.name;
   return parseNames(panel.propsJson).includes(asset.name);
 }
 
-/** Mark only outputs attached to panels that name the edited asset. */
+export function selectedOutputs(panel: {
+  imageAssetId: string | null; videoAssetId: string | null; lipSyncAssetId: string | null;
+  videoSegments?: { videoAssetId: string | null }[];
+}) {
+  return [...new Set([panel.imageAssetId, panel.videoAssetId, panel.lipSyncAssetId,
+    ...(panel.videoSegments ?? []).map(segment => segment.videoAssetId)].filter((id): id is string => !!id))];
+}
+
+export function protectedStatus(status?: string) {
+  return !!status && ["approved", "locked", "confirmed", "final", "published"].includes(status);
+}
+
+/** Keep adopted media and approval states intact when their inputs change. */
 export async function markAssetDependentPanelsStale(
   db: AssetDependencyDatabase,
-  input: { userId: string; projectId: string; assets: ChangedProjectAsset[] },
+  input: { userId: string; projectId: string; assets: ChangedProjectAsset[]; panelChanges?: Map<string, ChangedProjectAsset[]> },
 ) {
   const changedAssets = input.assets.filter((asset) => asset.name.trim() && asset.fields.length);
-  if (!changedAssets.length) return { panelIds: [], episodeIds: [] };
+  if (!changedAssets.length && !input.panelChanges?.size) return { panelIds: [], episodeIds: [] };
   const panels = await db.storyboardPanel.findMany({
-    where: { storyboard: { projectId: input.projectId, project: { userId: input.userId } } },
+    where: { ...(input.panelChanges && { id: { in: [...input.panelChanges.keys()] } }), storyboard: { projectId: input.projectId, project: { userId: input.userId } } },
     select: {
       id: true,
-      storyboard: { select: { episodeId: true } },
+      storyboard: { select: { episodeId: true, status: true } },
+      status: true,
+      updatedAt: true,
+      worldContextJson: true,
+      videoSegments: { select: { videoAssetId: true } },
       charactersJson: true,
       locationName: true,
       propsJson: true,
@@ -40,30 +63,45 @@ export async function markAssetDependentPanelsStale(
       lipSyncAssetId: true,
     },
   });
-  const affected = panels.filter((panel) =>
-    changedAssets.some((asset) => storyboardPanelUsesChangedAsset(panel, asset)),
-  );
+  const matches = (panel: typeof panels[number]) => input.panelChanges?.get(panel.id) ??
+    changedAssets.filter(asset => storyboardPanelUsesChangedAsset(panel, asset));
+  const affected = panels.filter(panel => matches(panel).length > 0);
   if (!affected.length) return { panelIds: [], episodeIds: [] };
   const panelIds = affected.map((panel) => panel.id);
   const episodeIds = [...new Set(affected.map((panel) => panel.storyboard.episodeId))];
-  await db.storyboardPanel.updateMany({
-    where: { id: { in: panelIds } },
+  const mutable = affected.filter(panel => !protectedStatus(panel.status) && !protectedStatus(panel.storyboard.status));
+  const stale: string[] = [];
+  for (const panel of mutable) {
+    const matched = matches(panel);
+    if (!matched.every(asset => asset.assetId && asset.fields.length === 1 && asset.fields[0] === "visual_profile")) {
+      stale.push(panel.id);
+      continue;
+    }
+    const context = readContext(panel.worldContextJson);
+    const previous = readBindings(context);
+    const pending = [...new Set([...(previous.pending ?? []), ...matched.map(asset => asset.assetId!)])];
+    const result = await db.storyboardPanel.updateMany({
+      where: { id: panel.id, updatedAt: panel.updatedAt },
+      data: { worldContextJson: JSON.stringify({ ...context, assetBindings: { ...previous, pending } }),
+        ...(selectedOutputs(panel).length && { status: "stale" }) },
+    });
+    if (!result.count) throw new Error("分镜已在其他页面更新，请重新载入后再保存。");
+  }
+  if (stale.length) await db.storyboardPanel.updateMany({
+    where: { id: { in: stale } },
     data: { status: "stale" },
   });
-  const mediaAssetIds = [...new Set(affected.flatMap((panel) =>
-    [panel.imageAssetId, panel.videoAssetId, panel.lipSyncAssetId].filter((id): id is string => Boolean(id)),
-  ))];
+  const mediaAssetIds = [...new Set(affected.flatMap(selectedOutputs))];
   if (mediaAssetIds.length) {
     const mediaAssets = await db.mediaAsset.findMany({
-      where: { id: { in: mediaAssetIds }, task: { userId: input.userId } },
+      where: { id: { in: mediaAssetIds }, task: { userId: input.userId, projectId: input.projectId } },
       select: { id: true, metadataJson: true },
     });
     for (const media of mediaAssets) {
       const relatedPanels = affected.filter((panel) =>
-        [panel.imageAssetId, panel.videoAssetId, panel.lipSyncAssetId].includes(media.id),
+        selectedOutputs(panel).includes(media.id),
       );
-      const assetFields = changedAssets
-        .filter((asset) => relatedPanels.some((panel) => storyboardPanelUsesChangedAsset(panel, asset)))
+      const assetFields = relatedPanels.flatMap(matches)
         .flatMap((asset) => asset.fields.map((field) => `asset.${asset.kind}.${asset.name}.${field}`));
       const metadata = parseRecord(media.metadataJson);
       const previousStale = parseRecord(

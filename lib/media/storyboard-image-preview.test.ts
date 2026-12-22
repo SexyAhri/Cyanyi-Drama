@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ panel: vi.fn(), characters: vi.fn(), create: vi.fn(), queue: vi.fn(), config: vi.fn() }));
+const mocks = vi.hoisted(() => ({ projectCount: vi.fn(), panel: vi.fn(), characters: vi.fn(), create: vi.fn(), queue: vi.fn(), config: vi.fn() }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: {
   channel: { findFirst: vi.fn(async () => ({ id: "channel", protocol: "openai-compatible", providerKey: "test" })) },
+  project: { count: mocks.projectCount },
   providerModel: { count: vi.fn(async () => 1) },
   storyboardPanel: { findFirst: mocks.panel },
   novelCharacter: { findMany: mocks.characters },
@@ -26,6 +27,27 @@ beforeEach(() => {
 });
 
 describe("image preview submission contract", () => {
+  it("keeps reviewed cues until resync and refuses a same-name replacement before dispatch", async () => {
+    const worldContextJson = JSON.stringify({ assetBindings: { links: [
+      { id: "original", name: "A", kind: "character", cue: "A：蓝色外套" },
+    ], pending: ["original"] } });
+    mocks.panel.mockResolvedValue({ id: "panel", description: "A waits", imagePrompt: "A waits", charactersJson: '["A"]',
+      worldContextJson, propsJson: "[]", locationName: null, storyboard: { status: "ready", episode: {} } });
+    mocks.characters.mockResolvedValue([{ name: "A", appearances: [], visualProfileJson: JSON.stringify({ spec: {
+      visualIdentity: "红色外套", colorPalette: "", shapeAndStructure: "", surfaceAndStyling: "",
+      lightingAndPresentation: "", negativePrompt: "",
+    } }) }]);
+    mocks.projectCount.mockResolvedValue(1);
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind: "image" });
+    expect(preview.compiledPrompt).toContain("蓝色外套");
+    expect(preview.compiledPrompt).not.toContain("红色外套");
+    expect(mocks.projectCount).toHaveBeenCalledWith({ where: { id: "project", userId: "owner",
+      AND: [{ characters: { some: { id: "original", name: "A" } } }] } });
+    mocks.projectCount.mockResolvedValue(0);
+    await expect(createStoryboardPanelImageTask({ ...input, previewRequestHash: preview.requestHash })).rejects.toThrow("关联资产");
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.queue).not.toHaveBeenCalled();
+  });
   it("uses the primary name ahead of aliases and never sends a partial or ambiguous alias", async () => {
     const person = (name: string, aliases: string[]) => ({
       name, aliases: JSON.stringify(aliases), visualProfileJson: null, appearances: [{ imageAsset: reference(name) }],

@@ -1,3 +1,5 @@
+import { shotBindingsCurrent } from "./shot-binding-check";
+import { readBindings, readContext, withVisualCues } from "@/lib/production/visual-bindings";
 import { randomUUID } from "node:crypto";
 import { soundPolicyAudioMode, soundPolicyInstructions } from "@/lib/production-configuration/contract";
 import { resolveProductionRequestConfiguration, productionConfigurationFingerprint, assertPreviewConfiguration, mediaRequestPreviewFingerprint, assertPreviewRequest } from "@/lib/production-configuration/execution";
@@ -245,6 +247,8 @@ export async function createStoryboardPanelImageTask(input: {
     },
   });
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
+  if (!await shotBindingsCurrent(input, panel.worldContextJson))
+    throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
   assertStoryboardApprovedForMedia(panel.storyboard.status);
   const prompt =
     input.prompt?.trim() ||
@@ -370,6 +374,7 @@ export async function createStoryboardPanelVideoTask(input: {
       storyboardId: true,
       panelIndex: true,
       linkedToNextPanel: true,
+      worldContextJson: true,
       description: true,
       durationSeconds: true,
       charactersJson: true,
@@ -393,6 +398,8 @@ export async function createStoryboardPanelVideoTask(input: {
     },
   });
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
+  if (!await shotBindingsCurrent(input, panel.worldContextJson))
+    throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
   assertStoryboardApprovedForMedia(panel.storyboard.status);
   const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
   assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
@@ -437,7 +444,7 @@ export async function createStoryboardPanelVideoTask(input: {
     panel.durationSeconds ??
     parseDurationSeconds(input.mediaDefaults?.videoGenerationDuration) ??
     5;
-  const segments = planVideoSegments({
+  const segments = withVisualCues(planVideoSegments({
     action: panel.description,
     durationSeconds,
     maxDurationSeconds: limits.maxDurationSeconds,
@@ -445,7 +452,7 @@ export async function createStoryboardPanelVideoTask(input: {
     durationOptions: productionCapabilities.durationOptions,
     prompt: rawBasePrompt,
     audio: { ...panel, soundPolicy: productionConfiguration.sound },
-  });
+  }), panel.worldContextJson);
   if (input.mode === "first-last" && segments.length > 1)
     throw new ProjectAssetTaskError(
       `当前场次需拆为 ${segments.length} 段，首尾帧模式缺少中间衔接帧，请改用参考图模式`,
@@ -729,6 +736,8 @@ export async function previewStoryboardPanelPrompt(input: {
     },
   });
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
+  if (!await shotBindingsCurrent(input, panel.worldContextJson))
+    throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
 
   const characters = parseStringArray(panel.charactersJson);
   const props = parseStringArray(panel.propsJson);
@@ -799,7 +808,7 @@ export async function previewStoryboardPanelPrompt(input: {
       panel.durationSeconds ??
       parseDurationSeconds(input.mediaDefaults?.videoGenerationDuration) ??
       5;
-    const segments = planVideoSegments({
+    const segments = withVisualCues(planVideoSegments({
       action: panel.description,
       durationSeconds,
       maxDurationSeconds: limits.maxDurationSeconds,
@@ -807,7 +816,7 @@ export async function previewStoryboardPanelPrompt(input: {
       durationOptions: productionCapabilities?.durationOptions,
       prompt: basePrompt,
       audio: basePrompt ? { ...panel, soundPolicy: productionConfiguration.sound } : undefined,
-    });
+    }), panel.worldContextJson);
     const compiledPrompt = segments.map(segment => segment.prompt).join("\n\n");
     let actualDurations = segments.map(segment => `${segment.durationSeconds}s`);
     if (productionCapabilities && videoProtocol && input.model) {
@@ -851,6 +860,8 @@ export async function previewStoryboardPanelPrompt(input: {
         value: compiledPrompt ? `${compiledPrompt.length} 个字符` : "未填写",
       },
     ];
+    const synced = readBindings(readContext(panel.worldContextJson)).links.filter(item => item.cue);
+    if (synced.length) sources.push({ key: "visual_profiles", label: "已同步外观提示", value: synced.map(item => item.name).join("、") });
     if (input.mode === "first-last") {
       const firstFrameUrl = input.canvasReferences?.find(ref => ref.role === "first_frame")?.url ?? await mediaAssetUrl(panel.imageAsset);
       const lastFrame = await findLastFramePanel({
@@ -1193,9 +1204,14 @@ function compileStoryboardProductionPrompt(
   hasReferences: boolean,
 ) {
   const frame = compileStoryboardEventBlueprint(prompt, panel, panel.storyboard.episode, hasReferences);
+  const links = readBindings(readContext(panel.worldContextJson)).links;
+  const kinds = { 角色: "character", 场景: "location", 道具: "prop" };
   const productionPrompt = [
     frame,
-    ...productionDesign.visualProfiles.map(item => compileStoryboardImageVisualProfile(item, frame)),
+    ...productionDesign.visualProfiles.map(item => {
+      const cue = links.find(link => link.kind === kinds[item.kind] && link.name === item.name)?.cue;
+      return cue ? (frame.includes(cue) ? "" : cue) : compileStoryboardImageVisualProfile(item, frame);
+    }),
   ].filter(Boolean).join("\n");
   return prepareAssetImagePrompt(productionPrompt, productionDesign.artStyle, productionDesign.storyWorld.lock);
 }
@@ -1401,6 +1417,7 @@ function compileStoryboardImageVisualProfile(item: StoryboardProductionDesign["v
   const { spec } = item.profile;
   const details = [
     spec.visualIdentity, spec.shapeAndStructure, spec.surfaceAndStyling, spec.colorPalette,
+    ...(item.kind === "场景" ? [spec.lightingAndPresentation] : []),
     ...spec.signatureDetails, ...(item.profile.source === "manual" ? spec.consistencyRules : []),
   ].map(value => value.trim().replace(/[，。；]+$/u, "")).filter(value => value && !frame.includes(value));
   const facts = [...new Set(details)];
