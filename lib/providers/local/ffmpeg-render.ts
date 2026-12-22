@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import ffmpegStatic from "ffmpeg-static";
 import { assertTimelineRenderBehavior } from "@/lib/quality/behavior-guards";
+import type { SourceRange } from "@/lib/production/timeline-selection";
 import { readStoredObject } from "@/lib/storage";
 import {
   normalizeRenderSpecification,
@@ -18,6 +19,7 @@ export interface TimelineSegment {
   url?: string;
   storageKey?: string;
   panelIndex: number;
+  segmentId?: string;
   kind?: "image" | "video";
   durationSeconds?: number;
   sourceStartSeconds?: number;
@@ -48,6 +50,7 @@ export interface TimelineAudioTrack {
   endSeconds?: number | null;
   volume?: number;
   loop?: boolean;
+  ranges?: SourceRange[];
 }
 
 export interface MaterializedTimelineAudioTrack
@@ -138,6 +141,7 @@ export async function renderTimelineVideo(opts: RenderTimelineOptions) {
       });
       audioTracks.push({
         path,
+        ranges: track.ranges,
         kind: track.kind,
         startSeconds: track.startSeconds,
         endSeconds: track.endSeconds,
@@ -406,8 +410,9 @@ export function buildAudioMixFilter(
   }
 
   tracks.forEach((track, index) => {
-    const start = clampAudioTime(track.startSeconds ?? 0, totalDuration);
-    const end = clampAudioTime(track.endSeconds ?? totalDuration, totalDuration);
+    const sourceDuration = track.ranges?.at(-1)?.end ?? totalDuration;
+    const start = clampAudioTime(track.startSeconds ?? 0, sourceDuration);
+    const end = clampAudioTime(track.endSeconds ?? sourceDuration, sourceDuration);
     const activeDuration = Math.max(0.001, end - start);
     const volume = Math.min(2, Math.max(0, track.volume ?? 1));
     const label = `track${index}`;
@@ -422,10 +427,17 @@ export function buildAudioMixFilter(
         `,afade=t=out:st=${Math.max(0, activeDuration - fade).toFixed(3)}:d=${fade.toFixed(3)}`;
     }
     if (start > 0) chain += `,adelay=${Math.round(start * 1_000)}:all=1`;
-    chain +=
-      `,volume=${volume.toFixed(3)},apad,` +
-      `atrim=duration=${totalDuration.toFixed(3)}[${label}]`;
-    filters.push(chain);
+    chain += `,volume=${volume.toFixed(3)},apad,atrim=duration=${sourceDuration.toFixed(3)}`;
+    // Independent audio uses episode time. Trim it at the same boundaries as the video.
+    if (track.ranges?.length) {
+      const inputs = track.ranges.map((_, i) => `[${label}_in${i}]`);
+      const parts = track.ranges.map((_, i) => `[${label}_out${i}]`);
+      filters.push(`${chain},asplit=${inputs.length}${inputs.join("")}`);
+      track.ranges.forEach(({ start, end }, i) => {
+        filters.push(`${inputs[i]}atrim=start=${start.toFixed(3)}:end=${end.toFixed(3)},asetpts=PTS-STARTPTS${parts[i]}`);
+      });
+      filters.push(`${parts.join("")}concat=n=${parts.length}:v=0:a=1[${label}]`);
+    } else filters.push(`${chain}[${label}]`);
     (track.kind === "dialogue" ? dialogueLabels : bedLabels).push(`[${label}]`);
   });
 
@@ -583,8 +595,8 @@ async function executeFfmpeg(args: string[]) {
       return;
     } catch (error) {
       if (isMissingExecutable(error)) continue;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`TIMELINE_RENDER_FFMPEG_FAILED:${message.slice(0, 500)}`);
+      // The queue exposes errors to clients. Keep the command and local paths out of task results.
+      throw new Error("TIMELINE_RENDER_FFMPEG_FAILED", { cause: error });
     }
   }
   throw new Error(

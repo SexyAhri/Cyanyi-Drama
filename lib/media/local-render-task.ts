@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/server/prisma";
 import { assertEpisodeTimelineCurrent } from "@/lib/production/timeline-source-state";
 import { captureTimelineRenderSnapshot } from "@/lib/production/render-snapshot";
+import { quickRenderTargetId, type QuickClip } from "@/lib/production/timeline-selection";
 import {
   inspectSubtitleTimings,
   parseSavedSubtitles,
@@ -37,6 +38,7 @@ export async function createLocalRenderTask(input: {
   projectId: string;
   episodeId: string;
   specification: Record<string, unknown>;
+  quickClips?: QuickClip[];
 }) {
   const ownsEpisode = await prisma.episode.count({
     where: {
@@ -46,11 +48,12 @@ export async function createLocalRenderTask(input: {
     },
   });
   if (!ownsEpisode) throw new ProductionTaskError("项目或剧集不存在", 404);
+  let snapshot;
   try {
-    await assertEpisodeTimelineCurrent(
-      input.userId,
-      input.projectId,
-      input.episodeId,
+    if (!input.quickClips)
+      await assertEpisodeTimelineCurrent(input.userId, input.projectId, input.episodeId);
+    snapshot = await captureTimelineRenderSnapshot(
+      input.userId, input.projectId, input.episodeId, input.quickClips,
     );
   } catch (error) {
     throw new ProductionTaskError(
@@ -58,11 +61,6 @@ export async function createLocalRenderTask(input: {
       409,
     );
   }
-  const snapshot = await captureTimelineRenderSnapshot(
-    input.userId,
-    input.projectId,
-    input.episodeId,
-  );
   const timeline = JSON.parse(snapshot.editorProject.timelineJson) as {
     duration: number;
   };
@@ -84,7 +82,7 @@ export async function createLocalRenderTask(input: {
     projectId: input.projectId,
     episodeId: input.episodeId,
     targetType: "editor_render",
-    targetId: input.episodeId,
+    targetId: input.quickClips ? quickRenderTargetId(input.episodeId) : input.episodeId,
     kind: "video",
     provider: "local",
     protocol: "local",

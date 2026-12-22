@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/server/prisma";
+import { STORYBOARD_REVISION } from "@/lib/novel/storyboard-history";
 import {
   departmentOwnsDeliverableType,
   getProductionDepartment,
@@ -180,6 +181,7 @@ export async function listProductionDeliverables(
     where: {
       userId,
       projectId,
+      deliverableType: { not: STORYBOARD_REVISION },
       ...(filter?.department ? { department: filter.department } : {}),
       ...(filter?.episodeId ? { episodeId: filter.episodeId } : {}),
       ...(filter?.status ? { status: filter.status } : {}),
@@ -202,7 +204,7 @@ export async function transitionProductionDeliverable(
 ) {
   return prisma.$transaction(async (tx) => {
     const current = await tx.productionDeliverable.findFirst({
-      where: { id: deliverableId, projectId, userId },
+      where: { id: deliverableId, projectId, userId, deliverableType: { not: STORYBOARD_REVISION } },
       include: deliverableInclude,
     });
     if (!current) throw new ProductionDeliverableError("交付物不存在", 404);

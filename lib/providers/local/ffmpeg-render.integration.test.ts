@@ -152,6 +152,19 @@ describe("ffmpeg timeline render", () => {
         expect(silentRender.hasAudio).toBe(false);
         await expect(renderTimelineVideo({ specification, segments: [{ ...silentSegment, requiresAudio: true }] })).rejects.toThrow("TIMELINE_RENDER_SOURCE_AUDIO_MISSING:0");
 
+        const quick = await renderTimelineVideo({
+          specification,
+          segments: [{ ...silentSegment, segmentId: "a" }, { ...silentSegment, segmentId: "c" }],
+          audioTracks: [{
+            kind: "dialogue", url: `data:audio/wav;base64,${dialogue.toString("base64")}`,
+            ranges: [{ start: 0, end: 0.6 }, { start: 1.2, end: 1.8 }],
+          }],
+        });
+        const quickPath = join(root, "selected-clips.mp4");
+        await writeFile(quickPath, Buffer.from(quick.dataUrl.split(",")[1], "base64"));
+        expect(await detectMaxVolume(executable, quickPath)).toBeGreaterThan(-60);
+        expect(await detectMaxVolume(executable, quickPath, 0.85)).toBeLessThan(-65);
+
         const supplemented = await renderTimelineVideo({
           specification,
           segments: [silentSegment, { url: `data:video/mp4;base64,${video.toString("base64")}`, panelIndex: 1, kind: "video", durationSeconds: 0.6 }],
@@ -196,9 +209,10 @@ async function createTone(
   ]);
 }
 
-async function detectMaxVolume(executable: string, inputPath: string) {
+async function detectMaxVolume(executable: string, inputPath: string, fromSeconds?: number) {
   const result = await execFileAsync(executable, [
     "-hide_banner",
+    ...(fromSeconds ? ["-ss", String(fromSeconds)] : []),
     "-i",
     inputPath,
     "-map",

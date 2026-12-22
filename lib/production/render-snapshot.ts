@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/server/prisma";
+import { selectAdoptedClips, type QuickClip } from "./timeline-selection";
 
-/** Server-owned snapshot of the exact saved editor inputs for one local export. */
-export async function captureTimelineRenderSnapshot(userId: string, projectId: string, episodeId: string) {
+/** Freeze either the editor's saved timeline or a separate cut of adopted video. */
+export async function captureTimelineRenderSnapshot(userId: string, projectId: string, episodeId: string, selection?: QuickClip[]) {
   const [storyboard, editorProject, voiceLines, episodeAudioTracks] =
     await Promise.all([
       prisma.storyboard.findFirst({
@@ -12,12 +13,18 @@ export async function captureTimelineRenderSnapshot(userId: string, projectId: s
             select: {
               id: true,
               panelIndex: true,
+              durationSeconds: true,
+              videoAssetId: true,
+              lipSyncAssetId: true,
               imageAsset: { select: { url: true, storageKey: true } },
               videoAsset: { select: { url: true, storageKey: true } },
               lipSyncAsset: { select: { url: true, storageKey: true } },
               videoSegments: {
                 select: {
                   id: true,
+                  segmentIndex: true,
+                  durationSeconds: true,
+                  videoAssetId: true,
                   videoAsset: { select: { url: true, storageKey: true } },
                 },
               },
@@ -25,7 +32,7 @@ export async function captureTimelineRenderSnapshot(userId: string, projectId: s
           },
         },
       }),
-      prisma.editorProject.findFirst({
+      selection ? null : prisma.editorProject.findFirst({
         where: {
           episodeId,
           episode: { projectId, project: { userId } },
@@ -64,8 +71,22 @@ export async function captureTimelineRenderSnapshot(userId: string, projectId: s
         },
       }),
     ]);
-  if (!storyboard || !editorProject) throw new Error("TIMELINE_RENDER_SOURCE_NOT_FOUND");
-  return { version: 1 as const, userId, projectId, episodeId, storyboard, editorProject, voiceLines, episodeAudioTracks };
+  if (!storyboard) throw new Error("当前集没有可用的分镜");
+  const scope = { version: 1 as const, userId, projectId, episodeId, episodeAudioTracks };
+  if (selection) {
+    const { timeline, cut } = selectAdoptedClips(storyboard.panels, selection);
+    const selectedPanelIds = new Set(timeline.tracks.map(track => track.panelId));
+    return {
+      ...scope,
+      storyboard: { panels: storyboard.panels.filter(panel => selectedPanelIds.has(panel.id))
+        .map(panel => ({ ...panel, imageAsset: null })) },
+      editorProject: { timelineJson: JSON.stringify(timeline), subtitleJson: null },
+      voiceLines: voiceLines.filter(line => !line.matchedPanelId || selectedPanelIds.has(line.matchedPanelId)),
+      cut,
+    };
+  }
+  if (!editorProject) throw new Error("TIMELINE_RENDER_SOURCE_NOT_FOUND");
+  return { ...scope, storyboard, editorProject, voiceLines, cut: undefined };
 }
 
 export type TimelineRenderSnapshot = Awaited<ReturnType<typeof captureTimelineRenderSnapshot>>;

@@ -61,6 +61,8 @@ import { SubtitleEditor } from "./subtitle-editor";
 import { ImageFramingControl } from "./image-framing-control";
 import { aspectRatioValue } from "@/lib/production/image-framing";
 import { inspectSubtitleTimings } from "@/lib/production/subtitle-timing";
+import { quickRenderTargetId } from "@/lib/production/timeline-selection";
+import { QuickExport } from "./quick-export";
 
 const copy = {
   "zh-CN": {
@@ -153,20 +155,54 @@ type DeliveryData = {
   assets: ProjectMediaAsset[];
 };
 
-export function DeliveryWorkspace({
+export type DeliveryWorkspaceProps = {
+  episode: WorkspaceSnapshot["project"]["episodes"][number];
+  locale: StudioLocale;
+  onContextChange: (selection?: StudioSelectionContext) => void;
+  onOpenPanel: (panelId?: string, preview?: boolean) => void;
+  onRefresh: () => Promise<unknown> | void;
+  snapshot: WorkspaceSnapshot;
+  videoModels: StudioModelOption[];
+};
+
+export function DeliveryWorkspace(props: DeliveryWorkspaceProps) {
+  return <DeliveryModes key={props.episode.id} {...props} />;
+}
+
+function DeliveryModes(props: DeliveryWorkspaceProps) {
+  const [mode, setMode] = useState("quick");
+  const [editorOpened, setEditorOpened] = useState(false);
+  const en = props.locale === "en";
+  return (
+    <Tabs className="@container w-full min-w-0 gap-0 px-3 sm:px-5 lg:px-6" value={mode}
+      onValueChange={value => {
+        setMode(value);
+        if (value === "editor") setEditorOpened(true);
+      }}>
+      <div className="flex min-w-0 items-center border-b pt-1">
+        <TabsList aria-label={en ? "Export mode" : "导出方式"} variant="line" className="gap-3 px-0">
+          <TabsTrigger value="quick">{en ? "Quick export" : "快速成片"}</TabsTrigger>
+          <TabsTrigger value="editor">{en ? "Advanced timeline" : "高级时间线"}</TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent keepMounted className="min-w-0" value="quick">
+        <QuickExport {...props} active={mode === "quick"} />
+      </TabsContent>
+      <TabsContent keepMounted className="min-w-0" value="editor">
+        {editorOpened && <TimelineWorkspace {...props} active={mode === "editor"} />}
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function TimelineWorkspace({
+  active,
   episode,
   locale,
   onContextChange,
   onRefresh,
   snapshot,
-}: {
-  episode: WorkspaceSnapshot["project"]["episodes"][number];
-  locale: StudioLocale;
-  onContextChange: (selection?: StudioSelectionContext) => void;
-  onRefresh: () => Promise<unknown> | void;
-  snapshot: WorkspaceSnapshot;
-  videoModels: StudioModelOption[];
-}) {
+}: DeliveryWorkspaceProps & { active: boolean }) {
   const text = copy[locale];
   const projectId = snapshot.project.id;
   const [data, setData] = useState<DeliveryData | null>(null);
@@ -233,6 +269,7 @@ export function DeliveryWorkspace({
     tracks.find((track) => track.id === selectedTrackId) ?? tracks[0];
 
   useEffect(() => {
+    if (!active) return;
     onContextChange(
       selectedTrack
         ? {
@@ -246,7 +283,7 @@ export function DeliveryWorkspace({
           }
         : undefined,
     );
-  }, [onContextChange, selectedTrack]);
+  }, [active, onContextChange, selectedTrack]);
 
   useEffect(() => {
     if (!tracks.length) return setSelectedTrackId("");
@@ -256,7 +293,7 @@ export function DeliveryWorkspace({
 
   const tasks = snapshot.tasks.filter((task) => task.episodeId === episode.id);
   const renderTask = tasks
-    .filter((task) => task.targetType === "editor_render")
+    .filter((task) => task.targetType === "editor_render" && task.targetId !== quickRenderTargetId(episode.id))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const dirty = Boolean(timeline) && (JSON.stringify(timeline) !== savedTimeline || JSON.stringify(subtitles) !== savedSubtitles);
   const subtitleVoiceLines = data?.production.voiceLines ?? [];
@@ -381,22 +418,9 @@ export function DeliveryWorkspace({
   const previewRatio = aspectRatioValue(snapshot.project.config.videoRatio);
 
   return (
-    <div className="@container mx-auto w-full max-w-[1600px] px-3 py-3 sm:px-5 lg:px-6">
-      <header className="flex flex-col gap-2.5 border-b pb-3 @min-[44rem]:flex-row @min-[44rem]:items-center @min-[44rem]:justify-between">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-          <div className="flex items-center gap-2">
-            <h1 className="text-lg font-semibold">{text.title}</h1>
-            {renderTask ? (
-              <StatusIndicator
-                locale={locale}
-                status={runtimeStatusToStageStatus(renderTask.status)}
-              />
-            ) : null}
-          </div>
-          <p className="truncate text-xs text-muted-foreground">
-            {String(episode.episodeNumber).padStart(2, "0")} · {episode.name}
-          </p>
-        </div>
+    <div className="@container w-full min-w-0 py-3">
+      <header className="flex min-w-0 flex-wrap items-center gap-2.5 border-b pb-3">
+        {renderTask && <StatusIndicator locale={locale} status={runtimeStatusToStageStatus(renderTask.status)} />}
         <div className="flex flex-wrap gap-1.5">
           <Button
             disabled={busy || dirty}
@@ -544,7 +568,7 @@ export function DeliveryWorkspace({
                             setMeasuredImages(previous => ({ ...previous, [previewAsset.id]: { width: image.naturalWidth, height: image.naturalHeight } }));
                           }}
                         />
-                      ) : previewAsset?.url ? (
+                      ) : active && previewAsset?.url ? (
                         <video
                           className="size-full object-contain"
                           controls
@@ -631,14 +655,14 @@ export function DeliveryWorkspace({
                 />
               </div>
               <div className="min-w-0 border-t 2xl:border-t-0 2xl:border-l 2xl:pl-6">
-                <OutputPreview
+                {active && <OutputPreview
                   assets={data.assets}
                   busyTaskId={busyTaskId}
                   editor={data.production.editorProject}
                   locale={locale}
                   onTaskAction={controlTask}
                   task={renderTask}
-                />
+                />}
               </div>
             </div>
           </TabsContent>

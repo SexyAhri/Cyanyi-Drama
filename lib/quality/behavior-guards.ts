@@ -5,6 +5,7 @@ export type GuardedTimelineSegment = {
   url?: string;
   storageKey?: string;
   panelIndex: number;
+  segmentId?: string;
   kind?: "image" | "video";
   durationSeconds?: number;
 };
@@ -16,13 +17,17 @@ export function assertTimelineRenderBehavior(input: {
   if (!input.segments.length) throw new Error("TIMELINE_RENDER_SEGMENTS_EMPTY");
   if (input.segments.length > 1000)
     throw new Error("TIMELINE_RENDER_SEGMENTS_LIMIT_EXCEEDED");
-  const panels = new Set<number>();
+  const panels = new Map<number, Set<string>>();
   for (const segment of input.segments) {
     if (!Number.isInteger(segment.panelIndex) || segment.panelIndex < 0)
       throw new Error("TIMELINE_RENDER_PANEL_INDEX_INVALID");
-    if (panels.has(segment.panelIndex))
+    // A whole shot and its subclips cannot coexist in the same render.
+    const parts = panels.get(segment.panelIndex);
+    const part = segment.segmentId?.trim() ?? "";
+    if (parts && (!part || parts.has("") || parts.has(part)))
       throw new Error(`TIMELINE_RENDER_PANEL_DUPLICATE:${segment.panelIndex}`);
-    panels.add(segment.panelIndex);
+    if (parts) parts.add(part);
+    else panels.set(segment.panelIndex, new Set([part]));
     if (segment.url) assertFetchableMediaUrl(segment.url);
     else if (!segment.storageKey?.trim())
       throw new Error("TIMELINE_RENDER_MEDIA_SOURCE_REQUIRED");

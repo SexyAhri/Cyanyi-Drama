@@ -3,13 +3,25 @@ import { ProductionTaskError } from "@/lib/media/production-tasks";
 import { createLocalRenderTask } from "@/lib/media/local-render-task";
 import { normalizeRenderSpecification } from "@/lib/providers/local/render-spec";
 import { prisma } from "@/lib/server/prisma";
+import { z } from "zod";
+
+const renderInput = z.object({
+  quickClips: z.array(z.object({
+    id: z.string().trim().min(1),
+    assetId: z.string().trim().min(1),
+  })).min(1).max(1000).optional(),
+});
 
 type Context = { params: Promise<{ projectId: string; episodeId: string }> };
 
 export async function POST(request: Request, context: Context) {
   const { user, sessionId } = await ensureAnonymousUser();
   const { projectId, episodeId } = await context.params;
-  const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+  const body = request.body === null ? {} : await request.json().catch(() => null);
+  const parsed = renderInput.safeParse(body);
+  if (!parsed.success)
+    return attachSessionCookie(Response.json({ message: "请选择 1 至 1000 段已采用的视频" }, { status: 400 }), sessionId);
+  const { quickClips } = parsed.data;
   let specification;
   try {
     specification = normalizeRenderSpecification(body);
@@ -28,8 +40,9 @@ export async function POST(request: Request, context: Context) {
       projectId,
       episodeId,
       specification,
+      quickClips,
     });
-    await prisma.editorProject.updateMany({
+    if (!quickClips) await prisma.editorProject.updateMany({
       where: {
         episodeId,
         episode: { projectId, project: { userId: user.id } },
@@ -40,7 +53,7 @@ export async function POST(request: Request, context: Context) {
         outputAssetId: null,
       },
     });
-    return attachSessionCookie(Response.json({ task }, { status: 202 }), sessionId);
+    return attachSessionCookie(Response.json({ task: { ...task, request: {} } }, { status: 202 }), sessionId);
   } catch (error) {
     if (error instanceof ProductionTaskError)
       return attachSessionCookie(Response.json({ message: error.message }, { status: error.status }), sessionId);
