@@ -8,9 +8,9 @@ import {
   GripVertical,
   MessageSquare,
   MoreHorizontal,
-  Pencil,
   Pin,
   PinOff,
+  SquarePen,
   Trash2,
 } from "lucide-react";
 
@@ -42,7 +42,6 @@ import {
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -52,43 +51,34 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 
-import { BrandAvatar } from "./brand-avatar";
 import { primaryNavItems } from "./chat-shell-data";
 import type { ShellCopy } from "./chat-shell-i18n";
 import type {
   AgentLocale,
-  ModelOption,
   ShellNavItem,
   ShellThread,
-  ShellUser,
 } from "./chat-shell-types";
-import { ShellAccountMenu } from "./shell-account-menu";
 
 type ChatSidebarProps = {
   activeThreadId: string | null;
   compact: boolean;
   copy: ShellCopy;
   locale: AgentLocale;
-  models: ModelOption[];
-  onLocaleChange: (locale: AgentLocale) => void;
   onArchiveThread?: (threadId: string) => void;
   onDeleteThread?: (threadId: string) => void;
-  onLogout?: () => void;
-  onModelChange: (modelId: string) => void;
   onNewChat: () => void;
-  onOpenArchive: () => void;
-  onOpenHelp: () => void;
   onOpenSearch: () => void;
   onRenameThread?: (threadId: string, title: string) => void;
   onReorderThread?: (draggedThreadId: string, targetThreadId: string) => void;
   onSelectThread: (threadId: string) => void;
   onToggleThreadPinned?: (threadId: string) => void;
   recentThreads: ShellThread[];
-  selectedModel: string;
-  user?: ShellUser | null;
+  mobileActions?: React.ReactNode;
 };
 
 export function ChatSidebar({
@@ -96,28 +86,25 @@ export function ChatSidebar({
   compact,
   copy,
   locale,
-  models,
-  onLocaleChange,
+  mobileActions,
   onArchiveThread,
   onDeleteThread,
-  onLogout,
-  onModelChange,
   onNewChat,
-  onOpenArchive,
-  onOpenHelp,
   onOpenSearch,
   onRenameThread,
   onReorderThread,
   onSelectThread,
   onToggleThreadPinned,
   recentThreads,
-  selectedModel,
-  user,
 }: ChatSidebarProps) {
   const [draggedThreadId, setDraggedThreadId] = useState<string | null>(null);
-  const selectedModelName =
-    models.find((model) => model.id === selectedModel)?.name ??
-    copy.selectModel;
+  const { isMobile, open, setOpenMobile } = useSidebar();
+
+  function leaveSidebar(action: () => void) {
+    if (isMobile) setOpenMobile(false);
+    action();
+  }
+
   const actionCopy = getThreadActionCopy(locale);
   const orderedThreads = useMemo(
     () => [...recentThreads].sort(comparePinnedThreads),
@@ -125,28 +112,24 @@ export function ChatSidebar({
   );
 
   return (
-    <Sidebar className="overflow-hidden border-r border-sidebar-border/80" collapsible="icon">
-      <SidebarHeader className="h-14 justify-center gap-0 border-b border-sidebar-border/70 px-3 py-2">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              className="grid h-9 grid-cols-[auto_1fr_auto] gap-2 px-2"
-              onClick={onNewChat}
-              size="lg"
-              title={copy.newChat}
-            >
-              <BrandAvatar
-                alt={copy.accountLabel}
-                className="size-7 rounded-md"
-                size="default"
-              />
-              <span className="min-w-0 truncate font-medium">
-                {copy.accountLabel}
-              </span>
-              <Pencil className="size-4 text-sidebar-foreground/70" />
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+    <Sidebar className="absolute h-full overflow-hidden border-sidebar-border/80" collapsible="icon">
+      <SidebarHeader className="flex-row items-center gap-1 px-2 pt-3 group-data-[collapsible=icon]:flex-col-reverse">
+        <SidebarMenuButton
+          aria-label={copy.newChat}
+          className="h-9 min-w-0 font-medium"
+          onClick={() => leaveSidebar(onNewChat)}
+          tooltip={copy.newChat}
+        >
+          <SquarePen />
+          <span>{copy.newChat}</span>
+        </SidebarMenuButton>
+        {isMobile && mobileActions}
+        <SidebarTrigger
+          aria-expanded={isMobile || open}
+          aria-label={copy.toggleChats}
+          size="icon"
+          title={copy.toggleChats}
+        />
       </SidebarHeader>
 
       <SidebarContent className="overflow-x-hidden">
@@ -157,7 +140,7 @@ export function ChatSidebar({
                 <NavMenuItem
                   item={{ ...item, label: getPrimaryLabel(item.id, copy) }}
                   key={item.id}
-                  onClick={item.id === "search" ? onOpenSearch : undefined}
+                  onClick={item.id === "search" ? () => leaveSidebar(onOpenSearch) : undefined}
                   size={compact ? "sm" : "default"}
                 />
               ))}
@@ -212,7 +195,7 @@ export function ChatSidebar({
 
                       setDraggedThreadId(null);
                     }}
-                    onSelect={() => onSelectThread(thread.id)}
+                    onSelect={() => leaveSidebar(() => onSelectThread(thread.id))}
                     onRename={
                       onRenameThread
                         ? (title) => onRenameThread(thread.id, title)
@@ -234,46 +217,6 @@ export function ChatSidebar({
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter className="border-t border-sidebar-border/70 p-3">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <ShellAccountMenu
-              align="start"
-              copy={copy}
-              locale={locale}
-              models={models}
-              onLocaleChange={onLocaleChange}
-              onLogout={onLogout}
-              onModelChange={onModelChange}
-              onNewChat={onNewChat}
-              onOpenArchive={onOpenArchive}
-              onOpenHelp={onOpenHelp}
-              selectedModel={selectedModel}
-              selectedModelName={selectedModelName}
-              side="top"
-              user={user}
-              trigger={
-                <SidebarMenuButton
-                  className="grid h-10 grid-cols-[auto_1fr_auto] gap-2 px-2"
-                  size="lg"
-                  title={copy.openWorkspaceMenu}
-                >
-                  <BrandAvatar
-                    alt={user?.name ?? copy.workspace}
-                    fallback={(
-                      user?.name.trim().slice(0, 2) || "AU"
-                    ).toUpperCase()}
-                  />
-                  <span className="min-w-0 flex-1 truncate">
-                    {user?.name ?? copy.workspace}
-                  </span>
-                  <MoreHorizontal className="size-4 text-sidebar-foreground/70" />
-                </SidebarMenuButton>
-              }
-            />
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   );
@@ -454,7 +397,7 @@ function ThreadMenuItem({
             size={size}
             tooltip={title}
           >
-            <GripVertical className="size-3.5 text-sidebar-foreground/45" />
+            <GripVertical className="size-3.5 text-sidebar-foreground/45 group-data-[collapsible=icon]:hidden" />
             {pinned ? (
               <Pin className="size-3.5 fill-current text-sidebar-foreground/70" />
             ) : (

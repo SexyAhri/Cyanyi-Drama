@@ -114,7 +114,7 @@ export function ChatShell({
     [allThreads, searchQuery],
   );
 
-  const activeThreadId = currentThreadId ?? internalActiveThreadId;
+  const activeThreadId = currentThreadId === undefined ? internalActiveThreadId : currentThreadId;
   const shellModels = useMemo(() => models, [models]);
   const chatModels = useMemo(
     () => models.filter(isConversationModel),
@@ -123,7 +123,7 @@ export function ChatShell({
 
   const currentThreadTitle = getShellThreadTitle({
     activeThreadId,
-    fallbackTitle: copy.newChat,
+    fallbackTitle: copy.searchChats,
     threads: allThreads,
   });
 
@@ -138,6 +138,7 @@ export function ChatShell({
   }
 
   function handleSelectThread(threadId: string) {
+    if (threadId === activeThreadId) return;
     const nextThread = findShellThread(allThreads, threadId);
 
     setInternalActiveThreadId(threadId);
@@ -148,48 +149,56 @@ export function ChatShell({
   }
 
   return (
-    <SidebarProvider defaultOpen>
-      <ChatSidebar
-        activeThreadId={activeThreadId}
-        compact={settings.compactSidebar}
+    <SidebarProvider className="h-dvh min-h-0 flex-col overflow-hidden">
+      <ChatTopbar
         copy={copy}
+        currentThreadTitle={currentThreadTitle}
         locale={locale}
         models={chatModels}
         onLocaleChange={onLocaleChange}
+        onLogout={onLogout}
         onModelChange={handleModelChange}
         onNewChat={handleNewChat}
-        onArchiveThread={onArchiveThread}
-        onDeleteThread={onDeleteThread}
         onOpenArchive={() => setOpenPanel("archive")}
         onOpenHelp={() => setOpenPanel("help")}
         onOpenSearch={() => setOpenPanel("search")}
-        onLogout={onLogout}
-        onRenameThread={onRenameThread}
-        onReorderThread={onReorderThread}
-        onSelectThread={handleSelectThread}
-        onToggleThreadPinned={onToggleThreadPinned}
-        recentThreads={recentThreads}
+        onOpenSettings={() => setOpenPanel("settings")}
         selectedModel={selectedModel}
+        selectedModelName={chatModels.find(model => model.id === selectedModel)?.name ?? copy.selectModel}
+        topbarActions={topbarActions}
         user={user}
       />
-      <SidebarInset className="min-h-svh overflow-hidden">
-        <ChatTopbar
-          appVersion={appVersion}
-          currentThreadTitle={currentThreadTitle}
+      <div className="relative flex min-h-0 flex-1">
+        <ChatSidebar
+          activeThreadId={activeThreadId}
+          compact={settings.compactSidebar}
           copy={copy}
-          isAdmin={user?.role === "ADMIN"}
           locale={locale}
+          mobileActions={topbarActions}
+          onArchiveThread={onArchiveThread}
+          onDeleteThread={onDeleteThread}
           onNewChat={handleNewChat}
-          onOpenSettings={() => setOpenPanel("settings")}
-          topbarActions={topbarActions}
+          onOpenSearch={() => setOpenPanel("search")}
+          onRenameThread={onRenameThread}
+          onReorderThread={onReorderThread}
+          onSelectThread={handleSelectThread}
+          onToggleThreadPinned={onToggleThreadPinned}
+          recentThreads={recentThreads}
         />
-        {children}
-      </SidebarInset>
+        <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+          {children}
+        </SidebarInset>
+      </div>
       <ChatShellPanels
+        activeThreadId={activeThreadId}
+        appVersion={appVersion}
         archivedThreads={archivedThreads}
         copy={copy}
         models={shellModels}
-        onOpenChange={setOpenPanel}
+        onOpenChange={panel => {
+          if (panel !== "search") setSearchQuery("");
+          setOpenPanel(panel);
+        }}
         onModelsChange={onModelsChange}
         onRuntimeConnectionClear={onRuntimeConnectionClear ?? (() => undefined)}
         onRuntimeConnectionChange={

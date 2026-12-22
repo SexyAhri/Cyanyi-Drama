@@ -4,10 +4,12 @@ import {
   Archive,
   ArchiveRestore,
   Bot,
+  Check,
+  MessageSquare,
+  Pin,
   Search,
 } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -33,6 +35,8 @@ import type { ShellSettings } from "./shell-settings";
 export type ShellPanel = "archive" | "help" | "search" | "settings";
 
 type ChatShellPanelsProps = {
+  activeThreadId: string | null;
+  appVersion?: string;
   archivedThreads: ShellThread[];
   copy: ShellCopy;
   models: ModelOption[];
@@ -54,6 +58,8 @@ type ChatShellPanelsProps = {
 };
 
 export function ChatShellPanels({
+  activeThreadId,
+  appVersion,
   archivedThreads,
   copy,
   models,
@@ -83,12 +89,15 @@ export function ChatShellPanels({
         title={copy.searchChats}
       >
         <Input
+          aria-label={copy.searchChats}
           autoFocus
+          className="shrink-0"
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder={copy.searchPlaceholder}
           value={searchQuery}
         />
         <ThreadList
+          activeThreadId={activeThreadId}
           emptyLabel={copy.noMatchingChats}
           items={searchResults}
           onSelect={(threadId) => {
@@ -106,6 +115,7 @@ export function ChatShellPanels({
         title={copy.archivedChats}
       >
         <ThreadList
+          activeThreadId={activeThreadId}
           emptyLabel={copy.archiveEmpty}
           items={archivedThreads}
           onRestore={onUnarchiveThread}
@@ -123,10 +133,11 @@ export function ChatShellPanels({
         open={openPanel === "help"}
         title={copy.help}
       >
-        <div className="grid gap-2 text-sm">
+        <div className="grid gap-2 overflow-y-auto text-sm">
           <HelpRow label={copy.helpNewChat} value={copy.helpNewChatValue} />
           <HelpRow label={copy.helpSearch} value={copy.helpSearchValue} />
           <HelpRow label={copy.helpSettings} value={copy.helpSettingsValue} />
+          {appVersion && <HelpRow label={copy.projectVersion} value={`v${appVersion}`} />}
         </div>
       </ShellDialog>
 
@@ -166,7 +177,7 @@ function ShellDialog({
 }>) {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className={cn("sm:max-w-lg", className)}>
+      <DialogContent className={cn("max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg", className)}>
         <DialogHeader>
           <div className="flex items-center gap-3">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-4">
@@ -174,20 +185,22 @@ function ShellDialog({
             </div>
             <DialogTitle>{title}</DialogTitle>
           </div>
-          <DialogDescription>{description}</DialogDescription>
+          <DialogDescription className="sr-only">{description}</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3">{children}</div>
+        <div className="flex min-h-0 min-w-0 flex-col gap-3">{children}</div>
       </DialogContent>
     </Dialog>
   );
 }
 
 function ThreadList({
+  activeThreadId,
   emptyLabel,
   items,
   onRestore,
   onSelect,
 }: {
+  activeThreadId: string | null;
   emptyLabel: string;
   items: ShellThread[];
   onRestore?: (threadId: string) => void;
@@ -202,20 +215,23 @@ function ThreadList({
   }
 
   return (
-    <div className="grid gap-1">
+    <div className="min-h-0 space-y-1 overflow-y-auto overscroll-contain">
       {items.map((item) => {
-        const Icon = item.icon ?? Bot;
+        const Icon = item.archived ? Archive : item.pinned ? Pin : item.icon ?? MessageSquare;
 
         return (
           <div className="relative" key={item.id}>
             <Button
-              className="h-10 w-full justify-start px-2 pr-9"
+              aria-current={item.id === activeThreadId ? "true" : undefined}
+              className={cn("h-10 w-full justify-start px-2 aria-current:bg-accent aria-current:text-primary", onRestore && "pr-9")}
               onClick={() => onSelect(item.id)}
+              title={item.title}
               type="button"
               variant="ghost"
             >
               <Icon />
               <span className="truncate">{item.title}</span>
+              {item.id === activeThreadId && <Check className="ml-auto" />}
             </Button>
             {onRestore ? (
               <Button
@@ -241,11 +257,9 @@ function ThreadList({
 
 function HelpRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+    <div className="grid grid-cols-[6rem_1fr] items-baseline gap-2">
       <span className="font-medium">{label}</span>
-      <Badge className="max-w-56 justify-start truncate" variant="outline">
-        {value}
-      </Badge>
+      <span className="text-muted-foreground">{value}</span>
     </div>
   );
 }

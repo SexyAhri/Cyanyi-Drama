@@ -52,6 +52,7 @@ export type ChatProps = {
   archivedThreads?: ShellThread[];
   agent: ReturnType<typeof useAgent>;
   locale?: AgentLocale;
+  onLocaleChange?: (locale: AgentLocale) => void;
   models?: ModelOption[];
   onLogout?: () => void;
   recentThreads?: ShellThread[];
@@ -65,6 +66,7 @@ export function Chat({
   archivedThreads,
   agent,
   locale,
+  onLocaleChange,
   models: modelOptions = [],
   onLogout,
   recentThreads,
@@ -434,7 +436,7 @@ export function Chat({
       locale={activeLocale}
       models={runtime.models}
       onActiveModelChange={runtime.setSelectedModel}
-      onLocaleChange={setActiveLocale}
+      onLocaleChange={onLocaleChange ?? setActiveLocale}
       onModelChange={runtime.setSelectedModel}
       onModelsChange={runtime.addChannelModels}
       onNewChat={handleNewChat}
@@ -461,7 +463,7 @@ export function Chat({
       <div className="relative min-h-0 flex-1 bg-muted/20">
         <div
           className={cn(
-            "mx-auto h-[calc(100svh-3.5rem)] w-full max-w-6xl px-4 py-4",
+            "mx-auto h-full w-full max-w-6xl px-4 py-4",
             hasToolMessages && "pb-4",
           )}
         >

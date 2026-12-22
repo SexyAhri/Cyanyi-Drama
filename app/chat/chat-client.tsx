@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { Chat } from "@/components/agent/chat";
+import { useStudioLocale } from "@/features/studio/hooks/use-studio-locale";
 import { useAgent } from "@/hooks/use-agent";
 import { createAiSdkAdapter } from "@/lib/agent/ai-sdk-adapter";
 import type { AuthUser } from "@/lib/server/auth";
@@ -16,6 +17,7 @@ export function ChatClient({
   user: AuthUser;
 }) {
   const router = useRouter();
+  const { locale, toggleLocale } = useStudioLocale();
   const agent = useAgent({
     adapter: createAiSdkAdapter(),
   });
@@ -35,7 +37,8 @@ export function ChatClient({
     <Chat
       agent={agent}
       appVersion={appVersion}
-      locale="zh-CN"
+      locale={locale}
+      onLocaleChange={next => { if (next !== locale) toggleLocale(); }}
       onLogout={() => void logout()}
       user={{
         id: user.id,

@@ -54,6 +54,33 @@ export function ProductBrand({
   );
 }
 
+export function ProductHeader({
+  children,
+  isAdmin,
+  locale,
+  mobileMenu,
+}: Pick<ProductNavigationProps, "isAdmin" | "locale"> & {
+  children: React.ReactNode;
+  mobileMenu?: React.ReactNode;
+}) {
+  return (
+    <header className={cn(
+      "flex h-14 shrink-0 items-center border-b bg-card/90 backdrop-blur-sm sm:px-6",
+      mobileMenu ? "px-2" : "px-4",
+    )}>
+      <div className={cn(
+        "mx-auto flex w-full min-w-0 max-w-7xl items-center",
+        mobileMenu ? "gap-0 min-[380px]:gap-1 sm:gap-3 md:gap-5" : "gap-3 sm:gap-5",
+      )}>
+        {mobileMenu}
+        <ProductBrand href="/" />
+        <ProductNavigation isAdmin={isAdmin} locale={locale} />
+        {children}
+      </div>
+    </header>
+  );
+}
+
 export function ProductNavigation({
   compact = false,
   isAdmin = false,

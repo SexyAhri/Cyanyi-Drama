@@ -1,80 +1,91 @@
 "use client";
 
-import { Pencil, Settings } from "lucide-react";
+import { ChevronsUpDown, Languages, Settings } from "lucide-react";
 
-import { ProductNavigation } from "@/components/navigation/product-navigation";
+import { AccountMenuButton } from "@/components/auth/account-menu";
+import { ProductHeader } from "@/components/navigation/product-navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 
-import type { ShellCopy } from "./chat-shell-i18n";
-import type { AgentLocale } from "./chat-shell-types";
+import { ShellAccountMenu } from "./shell-account-menu";
 
-type ChatTopbarProps = {
-  appVersion?: string;
-  copy: ShellCopy;
+type ChatTopbarProps = Omit<React.ComponentProps<typeof ShellAccountMenu>, "trigger" | "align" | "side"> & {
   currentThreadTitle: string;
-  isAdmin: boolean;
-  locale: AgentLocale;
-  onNewChat: () => void;
+  onOpenSearch: () => void;
   onOpenSettings: () => void;
   topbarActions?: React.ReactNode;
 };
 
 export function ChatTopbar({
-  appVersion,
-  copy,
   currentThreadTitle,
-  isAdmin,
-  locale,
-  onNewChat,
+  onOpenSearch,
   onOpenSettings,
   topbarActions,
+  ...account
 }: ChatTopbarProps) {
+  const { copy, locale, onLocaleChange, user } = account;
+  const { isMobile, openMobile } = useSidebar();
+
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-card/80 px-3 shadow-sm shadow-primary/5 backdrop-blur supports-backdrop-filter:bg-card/70">
-      <div className="flex min-w-0 items-center gap-2">
-        <SidebarTrigger />
+    <ProductHeader
+      isAdmin={user?.role === "ADMIN"}
+      locale={locale}
+      mobileMenu={
+        <SidebarTrigger
+          aria-expanded={openMobile}
+          aria-label={copy.recentChats}
+          className="md:hidden"
+          title={copy.recentChats}
+        />
+      }
+    >
+      <div className="flex min-w-0 flex-1 justify-center">
         <Button
-          aria-label={copy.newChat}
-          onClick={onNewChat}
-          size="icon-sm"
-          type="button"
+          aria-haspopup="dialog"
+          aria-label={currentThreadTitle === copy.searchChats ? copy.searchChats : `${copy.searchChats} · ${currentThreadTitle}`}
+          className="min-w-0 max-w-full shrink gap-1 px-1.5 sm:max-w-80 sm:gap-2 sm:px-2.5"
+          onClick={onOpenSearch}
+          title={currentThreadTitle}
           variant="ghost"
         >
-          <Pencil />
+          <span className="truncate">{currentThreadTitle}</span>
+          <ChevronsUpDown className="size-3.5 text-muted-foreground" />
         </Button>
-        <span className="hidden max-w-44 truncate text-sm font-medium sm:block">
-          {currentThreadTitle}
-        </span>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {topbarActions ? (
-          <div className="flex min-w-0 items-center gap-2">{topbarActions}</div>
-        ) : null}
-        <ProductNavigation isAdmin={isAdmin} locale={locale} />
-        {appVersion ? (
-          <Badge
-            className="hidden h-6 rounded-md text-[11px] text-muted-foreground xl:inline-flex"
-            title={`${copy.projectVersion}: ${appVersion}`}
-            variant="outline"
-          >
-            <span className="hidden lg:inline">{copy.projectVersion}</span>
-            <span className="font-mono">v{appVersion}</span>
-          </Badge>
-        ) : null}
+      <div className="flex shrink-0 items-center sm:gap-1">
+        {!isMobile && topbarActions}
         <Button
           aria-label={copy.openSettings}
           onClick={onOpenSettings}
           size="icon-sm"
-          type="button"
+          title={copy.openSettings}
           variant="ghost"
         >
           <Settings />
         </Button>
         <ThemeToggle label={copy.switchTheme} locale={locale} />
+        <Button
+          aria-label={copy.switchLanguage}
+          className="hidden sm:inline-flex"
+          onClick={() => onLocaleChange(locale === "en" ? "zh-CN" : "en")}
+          size="icon"
+          title={copy.switchLanguage}
+          variant="ghost"
+        >
+          <Languages />
+        </Button>
+        <ShellAccountMenu
+          {...account}
+          trigger={
+            <AccountMenuButton
+              aria-label={copy.openAccountMenu}
+              displayName={user?.name ?? copy.workspace}
+              title={user?.name ?? copy.openAccountMenu}
+            />
+          }
+        />
       </div>
-    </header>
+    </ProductHeader>
   );
 }

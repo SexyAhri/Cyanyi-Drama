@@ -15,8 +15,36 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
 import type { AuthUser } from "@/lib/server/auth";
+
+export function AccountMenuButton({
+  compact,
+  displayName,
+  loading,
+  ...props
+}: React.ComponentProps<typeof Button> & {
+  compact?: boolean;
+  displayName: string;
+  loading?: boolean;
+}) {
+  return (
+    <Button
+      className={compact ? "h-8" : "size-8 gap-1.5 px-0 md:w-auto md:max-w-48 md:px-2"}
+      size={compact ? "icon-sm" : "sm"}
+      type="button"
+      variant="ghost"
+      {...props}
+    >
+      {loading ? <LoaderCircle className="animate-spin" /> : <UserRound />}
+      {!compact && (
+        <>
+          <span className="hidden max-w-32 truncate md:block">{displayName}</span>
+          <ChevronDown className="hidden size-3.5 text-muted-foreground md:block" />
+        </>
+      )}
+    </Button>
+  );
+}
 
 export function AuthAccountMenu({
   compact = false,
@@ -55,23 +83,14 @@ export function AuthAccountMenu({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <Button
+          <AccountMenuButton
             aria-label={copy.account}
-            className={cn("h-8 gap-1.5 px-2", !compact && "max-w-48")}
-            size={compact ? "icon-sm" : "sm"}
-            type="button"
-            variant="ghost"
+            compact={compact}
+            displayName={user.displayName}
+            loading={loggingOut}
           />
         }
-      >
-        {loggingOut ? <LoaderCircle className="animate-spin" /> : <UserRound />}
-        {!compact ? (
-          <>
-            <span className="max-w-32 truncate">{user.displayName}</span>
-            <ChevronDown className="size-3.5 text-muted-foreground" />
-          </>
-        ) : null}
-      </DropdownMenuTrigger>
+      />
       <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{copy.account}</DropdownMenuLabel>

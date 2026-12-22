@@ -183,6 +183,7 @@ export type ShellCopy = {
   showApiKey: string;
   showModelName: string;
   switchLanguage: string;
+  toggleChats: string;
   switchModel: string;
   switchTheme: string;
   testConnection: string;
@@ -215,7 +216,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     helpDescription:
       "Use conversations for quick creative tasks and projects for complete production workflows.",
     helpNewChat: "New chat",
-    helpNewChatValue: "Clears the current thread state.",
+    helpNewChatValue: "Starts a new conversation in the sidebar.",
     helpSearch: "Search",
     helpSearchValue: "Filters saved conversations.",
     helpSettings: "Settings",
@@ -250,7 +251,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     search: "Search",
     searchChats: "Search chats",
     searchDescription: "Find a recent or archived conversation.",
-    searchPlaceholder: "Search by title",
+    searchPlaceholder: "Search titles or messages",
     selectModel: "Select model",
     settings: "Settings",
     settingsAccount: "Account",
@@ -395,6 +396,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     showApiKey: "Show API Key",
     showModelName: "Show model name",
     switchLanguage: "Switch language",
+    toggleChats: "Toggle conversations",
     switchModel: "Switch model",
     switchTheme: "Switch theme",
     testConnection: "Test connection",
@@ -424,7 +426,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     helpDescription:
       "会话适合快速创作任务，完整制作流程统一进入项目工作台。",
     helpNewChat: "新建会话",
-    helpNewChatValue: "清空当前会话状态。",
+    helpNewChatValue: "从侧栏开始新会话，原会话保留在列表中。",
     helpSearch: "搜索",
     helpSearchValue: "筛选已经保存的会话。",
     helpSettings: "设置",
@@ -456,7 +458,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     search: "搜索",
     searchChats: "搜索会话",
     searchDescription: "查找最近或已归档的会话。",
-    searchPlaceholder: "按标题搜索",
+    searchPlaceholder: "搜索标题或消息内容",
     selectModel: "选择模型",
     settings: "设置",
     settingsAccount: "账户",
@@ -597,6 +599,7 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     showApiKey: "显示 API Key",
     showModelName: "显示模型名称",
     switchLanguage: "切换语言",
+    toggleChats: "展开或收起会话列表",
     switchModel: "切换模型",
     switchTheme: "切换主题",
     testConnection: "测试连接",
