@@ -9,13 +9,11 @@ import {
   useState,
 } from "react";
 import {
-  Copy,
   Eye,
   EyeOff,
   ListFilter,
+  Link2,
   LoaderCircle,
-  Pencil,
-  Plus,
   RefreshCw,
   Search,
   Trash2,
@@ -23,11 +21,14 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { DataTable } from "@/components/ui/data-table";
+import { CatalogBindingsDialog } from "@/components/admin/catalog-bindings-dialog";
+import { ChannelList } from "@/components/admin/channel-list";
+import { ChannelGroupSelect } from "@/components/admin/channel-group-select";
+import { modelAdminApi, requestError } from "@/components/admin/model-admin-api";
+import { defaultChannelGroup, type ChannelGroupInfo, type ManagedChannelGroup } from "@/lib/channel-groups/contract";
 import { channelBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
 import { isOfficialVideoProtocol, officialEndpointValid, officialVideoCapabilities, officialVideoService, officialVideoServices } from "@/lib/providers/media/official/catalog";
 import { submitCredentials } from "@/lib/auth/credential-request";
-import { TableRow, TableCell } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -64,6 +65,8 @@ import type {
 } from "./chat-shell-types";
 
 type ChannelConfig = {
+  group: ChannelGroupInfo;
+  enabled: boolean;
   id: string;
   name: string;
   protocol: ChannelProtocol;
@@ -80,6 +83,8 @@ type ChannelConfig = {
 type ChannelCapability = "image" | "video" | "text" | "audio";
 
 type ApiChannel = {
+  group: ChannelGroupInfo;
+  enabled: boolean;
   id: string;
   name: string;
   protocol: ChannelProtocol;
@@ -106,7 +111,6 @@ type ChannelSettingsPanelProps = {
   onModelsChange?: (update: ChannelModelUpdate) => void;
   onRefreshModels?: () => void;
   runtimeConnection: RuntimeConnectionSettings;
-  showToolbar?: boolean;
 };
 
 export type ChannelSettingsPanelHandle = {
@@ -124,21 +128,30 @@ export const ChannelSettingsPanel = forwardRef<
     onRuntimeConnectionClear,
     onModelsChange,
     runtimeConnection,
-    showToolbar = true,
   },
   ref,
 ) {
   const [channels, setChannels] = useState<ChannelConfig[]>(() =>
-    createInitialChannels(copy, runtimeConnection, models),
+    runtimeConnection.baseUrl ? createInitialChannels(copy, runtimeConnection, models) : [],
   );
+  const [groups, setGroups] = useState<ManagedChannelGroup[]>([]);
+  const [adminId, setAdminId] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  function refresh() {
+    setLoading(true);
+    setLoadError("");
+    setRevision(value => value + 1);
+  }
   const [draft, setDraft] = useState<ChannelDraft | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<"create" | "edit">("create");
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [catalogModels, setCatalogModels] = useState<Array<{ id: string; name: string; enabled: boolean; capabilities: string[] }>>([]);
-  const [catalogError, setCatalogError] = useState("");
+  const [bindingId, setBindingId] = useState<string | null>(null);
   const saved = draft && editorMode === "edit" ? channels.find(item => item.id === draft.id) : undefined;
+  const needsSave = !saved || !draft || JSON.stringify(draft) !== JSON.stringify(saved);
   const endpoint = draft && channelBaseUrl(draft.baseUrl);
   const official = officialVideoService(draft?.protocol);
   const invalidEndpoint = !!draft && !endpoint;
@@ -147,16 +160,6 @@ export const ChannelSettingsPanel = forwardRef<
     : official && endpoint && !officialEndpointValid(official.protocol, endpoint)
       ? official.protocol === "vertex-veo" ? "请在地址中填入真实的 Google Cloud 项目 ID" : "请使用该服务的官方地址"
     : needsNewKey && !draft?.apiKey.trim() ? copy.settingsChannelRekey : "";
-  useEffect(() => {
-    if (!editorOpen) return;
-    let cancelled = false;
-    void fetch("/api/model-catalog", { cache: "no-store" }).then(async response => {
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.message ?? "读取统一模型失败");
-      if (!cancelled) { setCatalogModels(payload.models ?? []); setCatalogError(""); }
-    }).catch(error => { if (!cancelled) setCatalogError(error instanceof Error ? error.message : "读取统一模型失败"); });
-    return () => { cancelled = true; };
-  }, [editorOpen]);
   const notifyRuntimeChannel = useCallback(
     (channel: ChannelConfig) => {
       onModelsChange?.({
@@ -204,38 +207,25 @@ export const ChannelSettingsPanel = forwardRef<
   }, [models, runtimeConnection.apiKey, runtimeConnection.baseUrl]);
 
   useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/channels", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Failed to load channels.");
-        return (await response.json()) as { channels?: ApiChannel[] };
-      })
-      .then((payload) => {
-        if (
-          cancelled ||
-          !Array.isArray(payload.channels) ||
-          payload.channels.length === 0
-        )
-          return;
-        const next = payload.channels.map((channel) =>
-          toChannelConfig(channel),
-        );
-        setChannels(next);
-        for (const channel of next) {
-          notifyRuntimeChannel(channel);
-        }
-      })
-      .catch((error) => {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : copy.settingsChannelLoadError,
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [copy.settingsChannelLoadError, notifyRuntimeChannel]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.all([
+      modelAdminApi<{ channels: ApiChannel[] }>("/api/channels", { signal }),
+      modelAdminApi<{ groups: ManagedChannelGroup[]; adminId: string }>("/api/admin/channel-groups", { signal }),
+    ]).then(([payload, data]) => {
+      if (signal.aborted) return;
+      const next = payload.channels.map(toChannelConfig);
+      setChannels(next);
+      setGroups(data.groups);
+      setAdminId(data.adminId);
+      for (const channel of next) notifyRuntimeChannel(channel);
+    }).catch(error => {
+      if (!signal.aborted) setLoadError(requestError(error));
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [revision, notifyRuntimeChannel]);
 
   useEffect(() => {
     for (const channel of channels) {
@@ -273,10 +263,12 @@ export const ChannelSettingsPanel = forwardRef<
     [draft?.modelOptions, models],
   );
 
-  function openNewChannel() {
+  function openNewChannel(group: ChannelGroupInfo = defaultChannelGroup) {
     setEditorMode("create");
     setDraft({
       id: `channel-${Date.now()}`,
+      group,
+      enabled: true,
       name: `${copy.settingsNewChannel}`,
       protocol: "openai-compatible",
       baseUrl: "https://api.openai.com/v1",
@@ -370,7 +362,7 @@ export const ChannelSettingsPanel = forwardRef<
     setDraft(null);
   }
 
-  async function saveDraft() {
+  async function saveDraft(thenBind?: string) {
     if (!draft || endpointError) {
       return;
     }
@@ -403,6 +395,8 @@ export const ChannelSettingsPanel = forwardRef<
       const response = await submitCredentials("/api/channels", {
         id: normalizedDraft.id,
         name: normalizedDraft.name,
+        groupId: normalizedDraft.group.id,
+        ...(saved ? { expectedGroupId: saved.group.id } : {}),
         protocol: normalizedDraft.protocol,
         baseUrl: normalizedDraft.baseUrl,
         ...(normalizedDraft.apiKeys.length ? { apiKeys: normalizedDraft.apiKeys } : {}),
@@ -443,6 +437,13 @@ export const ChannelSettingsPanel = forwardRef<
 
       toast.success(copy.settingsChannelSaveSuccess);
       closeEditor();
+      refresh();
+      if (thenBind) {
+        const upstream = modelMap.get(thenBind)?.modelId ?? thenBind;
+        const match = savedChannel.modelOptions.find(item => item.id === thenBind || item.modelId === upstream);
+        if (match) setBindingId(match.id);
+        else toast.error("渠道已保存，请重新打开渠道核对模型。");
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -483,12 +484,14 @@ export const ChannelSettingsPanel = forwardRef<
       if (channel.id === "default") {
         onRuntimeConnectionClear();
       }
+      return true;
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
           : copy.settingsChannelDeleteError,
       );
+      return false;
     } finally {
       setDeletingId(null);
     }
@@ -552,81 +555,18 @@ export const ChannelSettingsPanel = forwardRef<
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
-      {showToolbar ? (
-        <div className="flex shrink-0 flex-col gap-3 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-          <p>{copy.settingsChannelsDescription}</p>
-          <Button className="shrink-0" onClick={openNewChannel} type="button">
-            <Plus />
-            {copy.settingsAddChannel}
-          </Button>
-        </div>
-      ) : null}
-
-      <DataTable label="模型渠道" headers={["渠道名称", "协议", "接口地址", "模型数", "操作"]} empty="尚未添加渠道" className="min-w-[720px]">
-        {channels.map((channel) => {
-          const modelCount = channel.modelIds.length;
-
-          return (
-            <TableRow key={channel.id}>
-              <TableCell className="max-w-64 truncate font-medium" title={channel.name}>{channel.name}</TableCell>
-              <TableCell>
-                {getProtocolLabel(channel.protocol)}
-              </TableCell>
-              <TableCell
-                className="max-w-[32rem] truncate text-muted-foreground"
-                title={channel.baseUrl}
-              >
-                {channel.baseUrl || "-"}
-              </TableCell>
-              <TableCell>{modelCount}</TableCell>
-              <TableCell><div className="flex items-center gap-1">
-                <Button
-                  aria-label={`${copy.settingsCopyChannel}: ${channel.name}`}
-                  onClick={() => copyChannel(channel)}
-                  size="icon-sm"
-                  title={`${copy.settingsCopyChannel}: ${channel.name}`}
-                  type="button"
-                  variant="ghost"
-                >
-                  <Copy />
-                </Button>
-                <Button
-                  aria-label={`${copy.settingsEditChannel}: ${channel.name}`}
-                  onClick={() => openEditChannel(channel)}
-                  size="icon-sm"
-                  title={`${copy.settingsEditChannel}: ${channel.name}`}
-                  type="button"
-                  variant="ghost"
-                >
-                  <Pencil />
-                </Button>
-                <Button
-                  aria-label={`${copy.settingsDeleteChannel}: ${channel.name}`}
-                  className="text-destructive hover:text-destructive"
-                  disabled={deletingId !== null}
-                  onClick={() => void deleteChannel(channel)}
-                  size="icon-sm"
-                  title={`${copy.settingsDeleteChannel}: ${channel.name}`}
-                  type="button"
-                  variant="ghost"
-                >
-                  {deletingId === channel.id ? (
-                    <LoaderCircle className="animate-spin" />
-                  ) : (
-                    <Trash2 />
-                  )}
-                </Button>
-              </div></TableCell>
-            </TableRow>
-          );
-        })}
-      </DataTable>
+      <ChannelList
+        channels={channels} groups={groups} adminId={adminId} loading={loading} error={loadError}
+        deletingId={deletingId} protocol={channel => getProtocolLabel(channel.protocol)}
+        onRefresh={refresh} onAdd={openNewChannel} onEdit={openEditChannel}
+        onCopy={copyChannel} onDelete={deleteChannel}
+      />
 
       <Dialog
         onOpenChange={(open) => {
           if (!open && !saving) closeEditor();
         }}
-        open={editorOpen}
+        open={editorOpen && !bindingId}
       >
         {draft ? (
           <DialogContent
@@ -645,7 +585,14 @@ export const ChannelSettingsPanel = forwardRef<
             </DialogHeader>
 
             <div className="-mx-4 grid min-h-0 gap-5 overflow-y-auto border-y px-4 py-5">
-                <div className="grid gap-2 sm:grid-cols-2 sm:gap-3">
+                <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                  <div className="grid min-w-0 content-start gap-2 sm:order-last">
+                    <Label>渠道分组</Label>
+                    <ChannelGroupSelect groups={groups} label="渠道分组" value={draft.group.id ?? "default"} disabled={saving}
+                      onChange={id => setDraft({ ...draft, group: groups.find(group => group.id === id) ?? defaultChannelGroup })} />
+                    {!draft.group.enabled && <p className="text-xs text-destructive">此分组已停用。</p>}
+                    {draft.group.enabled && draft.group.restricted && <p className="text-xs text-muted-foreground">仅指定账号可用</p>}
+                  </div>
                   <div className="grid gap-2">
                     <Label htmlFor="channel-name">
                       {copy.settingsChannelName}
@@ -935,7 +882,6 @@ export const ChannelSettingsPanel = forwardRef<
                   )}
                   {draft.modelIds.length > 0 ? (
                     <div className="grid min-w-0 gap-0.5 rounded-xl border p-2">
-                      {catalogError ? <p role="alert" className="p-2 text-sm text-destructive">{catalogError}</p> : null}
                       {draft.modelIds.map((modelId) => (
                         <div key={modelId} className="grid gap-2 border-b pb-3 last:border-0">
                         <ModelRow
@@ -968,13 +914,16 @@ export const ChannelSettingsPanel = forwardRef<
                             })
                           }
                         />
-                        <div className="grid gap-1 px-2">
-                          <Label htmlFor={`binding-${modelId}`}>统一模型与共享价格</Label>
-                          <Select disabled={saving || !!catalogError} value={modelMap.get(modelId)?.catalogModelId ?? "legacy"} onValueChange={value => {
-                            if (!value) return;
-                            setDraft(current => current ? { ...current, modelOptions: current.modelOptions.map(model => model.id === modelId ? { ...model, catalogModelId: value === "legacy" ? null : value, bindingVersion: model.bindingVersion ?? 0 } : model) } : current);
-                          }}><SelectTrigger id={`binding-${modelId}`} className="w-full"><SelectValue>{catalogModels.find(model => model.id === modelMap.get(modelId)?.catalogModelId)?.name ?? (modelMap.get(modelId)?.catalogModelId ? "已绑定统一模型" : "保留原供应商价格")}</SelectValue></SelectTrigger><SelectContent><SelectItem value="legacy">保留原供应商价格</SelectItem>{catalogModels.filter(model => model.enabled && (!official || model.capabilities.includes("video"))).map(model => <SelectItem key={model.id} value={model.id}>{model.name}</SelectItem>)}</SelectContent></Select>
-                          <p className="text-xs text-muted-foreground">绑定后使用该统一模型的价格；上游请求仍使用当前渠道模型名。</p>
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 px-2">
+                          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                            {modelMap.get(modelId)?.catalogModel?.name
+                              ? "目录定价 · " + modelMap.get(modelId)?.catalogModel?.name : "渠道定价"}
+                          </span>
+                          <Button type="button" variant="outline" size="sm" disabled={saving || (needsSave && !!endpointError)}
+                            aria-label={`${needsSave ? "保存渠道并管理绑定" : "管理目录绑定"} ${modelMap.get(modelId)?.modelId ?? modelId}`}
+                            onClick={() => needsSave ? void saveDraft(modelId) : setBindingId(modelId)}>
+                            <Link2 />{needsSave ? "保存渠道并管理绑定" : modelMap.get(modelId)?.catalogModelId ? "管理绑定" : "绑定目录模型"}
+                          </Button>
                         </div>
                         </div>
                       ))}
@@ -1010,6 +959,9 @@ export const ChannelSettingsPanel = forwardRef<
           </DialogContent>
         ) : null}
       </Dialog>
+      {bindingId && <CatalogBindingsDialog bindingId={bindingId}
+        onClose={() => setBindingId(null)}
+        onChanged={() => { setBindingId(null); closeEditor(); refresh(); }} />}
     </div>
   );
 });
@@ -1471,6 +1423,8 @@ function createInitialChannels(
   const defaultChannel: ChannelConfig = {
     id: "default",
     name: copy.settingsDefaultChannel,
+    group: defaultChannelGroup,
+    enabled: true,
     protocol: runtimeConnection.protocol ?? "openai-compatible",
     baseUrl: runtimeConnection.baseUrl || "https://api.openai.com/v1",
     apiKey: runtimeConnection.apiKey,
@@ -1502,6 +1456,8 @@ function toChannelConfig(channel: ApiChannel): ChannelConfig {
   return {
     id: channel.id,
     name: channel.name,
+    enabled: channel.enabled,
+    group: channel.group,
     protocol: channel.protocol,
     baseUrl: channel.baseUrl,
     apiKey: channel.apiKeys[0] ?? "",
