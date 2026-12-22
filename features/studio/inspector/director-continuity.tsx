@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, RefreshCw, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -217,7 +218,7 @@ export function DirectorContinuity({ snapshot, locale, instruction, model, befor
       {estimate && <div className="space-y-1 rounded-md bg-muted/50 p-2" role="status">
         <p>{en ? "Scripts selected" : "检查有正文的剧集"} · {estimate.count}</p>
         {estimate.sampled.length > 0 && <p>{en ? "Opening and ending excerpts only" : "以下集数只检查首尾摘录，缩小范围可增加覆盖"} · {estimate.sampled.join("、")}</p>}
-        {estimate.models.map((m, i) => <p key={i}>{i ? en ? "Fallback · " : "备用 · " : ""}{m.name} · {en ? "Est. " : "预估 "}¥{m.amount}</p>)}
+        {estimate.models.map((m, i) => <p key={i}>{i ? en ? "Fallback · " : "备用 · " : ""}{m.name} · {en ? "Est. " : "预估 "}¥{formatAmount(m.amount)}</p>)}
         <p className="text-muted-foreground">{en ? "One request, estimated at 8,192 output tokens. Actual usage may vary." : "按单次请求、输出 8192 Token 估算，按实际用量结算。"}</p>
       </div>}
       <div className="flex flex-wrap justify-end gap-2">

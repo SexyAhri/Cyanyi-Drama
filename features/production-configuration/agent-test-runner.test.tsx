@@ -97,7 +97,7 @@ describe("Agent test-run UI acceptance", () => {
         copy: productionCopy.en,
       }),
     );
-    expect(html).toContain("0.004");
+    expect(html).toContain("0.01 · 132 tokens");
     expect(html).toContain("usage-cost-1");
     expect(html).toContain("132 tokens");
     expect(html).not.toContain("apiKey");

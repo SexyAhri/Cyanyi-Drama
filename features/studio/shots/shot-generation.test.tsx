@@ -140,7 +140,7 @@ describe("single-shot action", () => {
 
   it("shows the quote, trial label and request count only for the checked input", () => {
     const html = renderAction({ dirty: true, plan: { ...plan, requestCount: 2 } });
-    expect(html).toContain("预计冻结 ¥0.1");
+    expect(html).toContain("预计冻结 ¥0.10");
     expect(html).toContain("试拍视频 × 2");
     const pending = renderAction({ plan: undefined, checking: true, disabled: true });
     expect(pending).toMatch(/<button[^>]+ disabled=""/);

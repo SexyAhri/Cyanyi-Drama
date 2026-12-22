@@ -1,5 +1,7 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
+import { Decimal } from "@prisma/client/runtime/index-browser";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CreditCard, LoaderCircle, RefreshCw, WalletCards } from "lucide-react";
 import { toast } from "sonner";
@@ -140,7 +142,7 @@ export function AccountSettingsPanel({
     const value = Number(amount);
     const rate = Number(config.creditRate);
     return Number.isFinite(value) && Number.isFinite(rate) && value > 0
-      ? formatAmount(value * rate)
+      ? formatAmount(new Decimal(value).mul(rate).toFixed())
       : "0.00";
   }, [amount, config.creditRate]);
 
@@ -332,16 +334,6 @@ function BalanceItem({ label, value }: { label: string; value: string }) {
       </strong>
     </div>
   );
-}
-
-function formatAmount(value: string | number) {
-  const number = Number(value);
-  return Number.isFinite(number)
-    ? new Intl.NumberFormat("zh-CN", {
-        maximumFractionDigits: 6,
-        minimumFractionDigits: 2,
-      }).format(number)
-    : "0.00";
 }
 
 function formatDate(value: string) {

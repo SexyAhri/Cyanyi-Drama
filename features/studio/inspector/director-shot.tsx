@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -141,7 +142,7 @@ export function DirectorShot(props: DirectorToolProps) {
             {models.map(m => <NativeSelectOption key={m.id} value={m.id}>{m.name} · {m.channelName}</NativeSelectOption>)}
           </NativeSelect> : <p>{en ? "Configure a text model first." : "请先在模型渠道启用文本模型。"}</p>}
           {quote && <div className="text-muted-foreground">{quote.models.map((m,i) =>
-            <p key={i}>{i ? en ? "Fallback " : "备用 " : ""}{m.name} · {en ? "Estimate " : "预估 "}¥{m.amount}</p>)}</div>}
+            <p key={i}>{i ? en ? "Fallback " : "备用 " : ""}{m.name} · {en ? "Estimate " : "预估 "}¥{formatAmount(m.amount)}</p>)}</div>}
           <Button size="sm" disabled={busy || !chosen || !brief.trim()} onClick={() => void run(quote ? "preview" : "estimate")}>
             {quote ? en ? "Confirm and draft" : "确认生成改稿" : en ? "Estimate" : "估算改稿费用"}
           </Button>

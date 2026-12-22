@@ -4,7 +4,7 @@ import { BarChart3, LoaderCircle, ReceiptText, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { billingUnitLabel, billingActionLabel, billingBreakdownLines } from "@/lib/billing/display";
+import { billingUnitLabel, billingActionLabel, billingBreakdownLines, formatAmount } from "@/lib/billing/display";
 import {
   Dialog,
   DialogContent,
@@ -165,7 +165,7 @@ export function ModelMetricsTable({ locale, rows }: { locale: StudioLocale; rows
         <td className="px-3 py-3 text-right font-mono tabular-nums">{row.successRate === null ? "—" : `${(row.successRate * 100).toFixed(1)}% (${row.succeeded}/${row.succeeded + row.failed})`}</td>
         <td className="px-3 py-3 text-right font-mono tabular-nums">{formatDuration(row.averageDurationMs)} · {row.durationSamples}</td>
         <td className="px-3 py-3 text-right font-mono tabular-nums">{row.rateLimited}</td><td className="px-3 py-3 text-right font-mono tabular-nums">{row.canceled}</td>
-        <td className="px-3 py-3 text-right font-mono tabular-nums">{row.recordedCost ?? "—"}</td><td className="px-3 py-3 text-right font-mono tabular-nums">{row.cachedRequestsReused}</td>
+        <td className="px-3 py-3 text-right font-mono tabular-nums">{formatAmount(row.recordedCost)}</td><td className="px-3 py-3 text-right font-mono tabular-nums">{row.cachedRequestsReused}</td>
       </tr>)}</tbody>
     </table>
   </div>;
@@ -173,7 +173,6 @@ export function ModelMetricsTable({ locale, rows }: { locale: StudioLocale; rows
 
 function formatDuration(value: number | null) { if (value === null) return "—"; if (value < 1_000) return `${value} ms`; return `${(value / 1_000).toFixed(1)} s`; }
 function Metric({ label, value }: { label: string; value: string }) { return <div className="min-w-0 border-r px-2 py-3 last:border-r-0"><p className="truncate font-mono text-sm font-semibold">{value}</p><p className="mt-0.5 truncate text-[10px] text-muted-foreground">{label}</p></div>; }
-function formatAmount(value: number | string | undefined) { const amount = Number(value ?? 0); if (!Number.isFinite(amount)) return "0"; return amount.toFixed(6).replace(/\.?0+$/, ""); }
 
 export function usageCostActionLabel(action: string, locale: StudioLocale) {
   return billingActionLabel(action, locale);

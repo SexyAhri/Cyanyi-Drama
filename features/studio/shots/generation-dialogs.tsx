@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -387,9 +388,9 @@ export function BatchGenerationDialog({
           copy.batchGenerated.replace("{count}", String(result.count)) +
             (result.budget?.configured
               ? promptText.batchBudgetResult
-                  .replace("{actual}", result.budget.actual)
-                  .replace("{reserved}", result.budget.reserved)
-                  .replace("{remaining}", result.budget.remaining ?? "0")
+                  .replace("{actual}", formatAmount(result.budget.actual))
+                  .replace("{reserved}", formatAmount(result.budget.reserved))
+                  .replace("{remaining}", formatAmount(result.budget.remaining ?? "0"))
               : ""),
         );
       }
@@ -531,8 +532,8 @@ export function BatchGenerationDialog({
               {quota.availableCredits !== null &&
               quota.estimatedCredits !== null ? (
                 <p>
-                  {promptText.quotaKnown}: {quota.availableCredits} /{" "}
-                  {quota.estimatedCredits}
+                  {promptText.quotaKnown}: {formatAmount(quota.availableCredits)} /{" "}
+                  {formatAmount(quota.estimatedCredits)}
                 </p>
               ) : null}
               <p>{promptText.providerCostUnknown}</p>
@@ -555,10 +556,10 @@ export function BatchGenerationDialog({
           {projectBudget?.configured ? (
             <p className="text-xs leading-5 text-muted-foreground">
               {promptText.projectBudget
-                .replace("{limit}", projectBudget.limit ?? "—")
-                .replace("{actual}", projectBudget.actual)
-                .replace("{reserved}", projectBudget.reserved)
-                .replace("{remaining}", projectBudget.remaining ?? "0")}
+                .replace("{limit}", formatAmount(projectBudget.limit))
+                .replace("{actual}", formatAmount(projectBudget.actual))
+                .replace("{reserved}", formatAmount(projectBudget.reserved))
+                .replace("{remaining}", formatAmount(projectBudget.remaining ?? "0"))}
             </p>
           ) : null}
           <p className="flex items-center justify-between border-y py-2 text-xs">

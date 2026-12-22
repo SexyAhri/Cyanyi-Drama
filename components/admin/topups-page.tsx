@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 
@@ -123,8 +124,8 @@ export function TopupsPage() {
 
       <div className="grid shrink-0 grid-cols-3 border-y">
         <Metric label="订单数" value={String(payload?.summary.count ?? 0)} />
-        <Metric label="支付金额" value={`¥ ${payload?.summary.amount ?? "0"}`} />
-        <Metric label="到账额度" value={`¥ ${payload?.summary.creditAmount ?? "0"}`} />
+        <Metric label="支付金额" value={`¥ ${formatAmount(payload?.summary.amount ?? "0")}`} />
+        <Metric label="到账额度" value={`¥ ${formatAmount(payload?.summary.creditAmount ?? "0")}`} />
       </div>
 
       {error ? (
@@ -145,7 +146,7 @@ export function TopupsPage() {
                   </TableCell>
                   <TableCell>{paymentLabel(order.paymentMethod)}</TableCell>
                   <TableCell><StatusBadge status={order.status} /></TableCell>
-                  <TableCell className="font-mono">¥ {order.amount} / ¥ {order.creditAmount}</TableCell>
+                  <TableCell className="font-mono">¥ {formatAmount(order.amount)} / ¥ {formatAmount(order.creditAmount)}</TableCell>
                   <TableCell className="text-muted-foreground">{order.paidAt ? formatDate(order.paidAt) : "-"}</TableCell>
                 </TableRow>
               ))}

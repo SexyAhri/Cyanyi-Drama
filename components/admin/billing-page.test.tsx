@@ -14,7 +14,7 @@ describe("conventional model pricing editor", () => {
     expect(plans).toHaveLength(1);
     expect(plans[0].legacy).toBe(true);
     expect(draftForPlan(plans[0])).toEqual({ mode: "tokens", values: {} });
-    expect(pricePlanSummary(plans[0])).toContain("0.003");
+    expect(pricePlanSummary(plans[0])).toContain("¥0.01/千字符");
   });
   it("distinguishes unpriced and disabled plans and retains disabled base rates for editing", () => {
     const missing = modelPricePlans([channel], []);
@@ -53,14 +53,21 @@ describe("conventional model pricing editor", () => {
     }));
     const plans = modelPricePlans(channels, prices);
     expect(plans.map(plan => plan.specKey)).toEqual(["default", "resolution=480p"]);
-    expect(pricePlanSummary(plans[0])).toBe("¥0/秒");
-    expect(pricePlanSummary(plans[0], true)).toBe("¥0.6/秒");
+    expect(pricePlanSummary(plans[0])).toBe("¥0.00/秒");
+    expect(pricePlanSummary(plans[0], true)).toBe("¥0.60/秒");
     expect(draftRates(draftForPlan(plans[1]))).toEqual([{ unit: "second", unitPrice: "0.35" }]);
     const html = renderToStaticMarkup(createElement(ModelPricePanel, { channels, prices, multiplier: "0", onChange: vi.fn() }));
     expect(html.match(/新增规格/g)).toHaveLength(1);
     expect(html).toContain("统一倍率");
-    expect(html).toContain("¥0.6/秒");
-    expect(html).toContain("¥0/秒");
+    expect(html).toContain("¥0.60/秒");
+    expect(html).toContain("¥0.00/秒");
+  });
+
+  it("rounds the displayed price without changing the editable or submitted base rate", () => {
+    const [plan] = modelPricePlans([channel], [{ ...base, unitPrice: "0.121", baseUnitPrice: "0.120001" }]);
+    expect(pricePlanSummary(plan)).toBe("¥0.13/次请求");
+    expect(pricePlanSummary(plan, true)).toBe("¥0.13/次请求");
+    expect(draftRates(draftForPlan(plan))).toEqual([{ unit: "request", unitPrice: "0.120001" }]);
   });
 
   it("composes canonical specs from fields and rejects empty or injected conditions", () => {
@@ -85,8 +92,8 @@ describe("conventional model pricing editor", () => {
   });
   it("shows cache and uncached charges separately in the recorded bill", () => {
     const lines = billingBreakdownLines(JSON.stringify({ tokenMetered: true, components: [{ unit: "1m_input_tokens", quantity: 0.0008, unitPrice: "2", amount: "0.0016" }, { unit: "1m_cached_input_tokens", quantity: 0.0002, unitPrice: "0.2", amount: "0.00004" }] }));
-    expect(lines[0]).toContain("800 Token");
-    expect(lines[1]).toContain("缓存读取 200 Token");
+    expect(lines[0]).toContain("800 Token × ¥2.00/M ≈ ¥0.01");
+    expect(lines[1]).toContain("缓存读取 200 Token × ¥0.20/M ≈ ¥0.01");
   });
   it("keeps specification prices separate while showing all linked channels", () => {
     const catalog = { id: "shared", key: "shared", name: "Shared", capabilities: ["image"], enabled: true, version: 1 };

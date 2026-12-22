@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useState } from "react";
 import type { ModelPriceEntry } from "@/lib/billing/pricing-contract";
 import { loadStudioPricing } from "../api";
@@ -12,13 +13,13 @@ export function textModelPrice(model: StudioModelOption, prices: ModelPriceEntry
       ? row.catalogModelId === model.catalogModelId && row.specKey === "default"
       : !row.catalogModelId && row.provider === model.providerKey && row.model === model.modelId));
   const fixed = rates.find(row => row.unit === "request");
-  if (fixed) return "¥" + fixed.unitPrice + (en ? " per request" : " / 次请求");
+  if (fixed) return "¥" + formatAmount(fixed.unitPrice) + (en ? " per request" : " / 次请求");
   const input = rates.find(row => row.unit === "1m_input_tokens");
   const output = rates.find(row => row.unit === "1m_output_tokens");
   if (!input || !output) return en ? "Price unavailable" : "暂时无法获取单价";
   return en
-    ? "Per million tokens · input ¥" + input.unitPrice + " · output ¥" + output.unitPrice
-    : "每百万 Token · 输入 ¥" + input.unitPrice + " · 输出 ¥" + output.unitPrice;
+    ? "Per million tokens · input ¥" + formatAmount(input.unitPrice) + " · output ¥" + formatAmount(output.unitPrice)
+    : "每百万 Token · 输入 ¥" + formatAmount(input.unitPrice) + " · 输出 ¥" + formatAmount(output.unitPrice);
 }
 
 export function ReplanPrice({ model, locale, review }: {

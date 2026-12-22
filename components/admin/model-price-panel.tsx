@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, Save, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -168,7 +169,7 @@ export function ModelPricePanel({ channels, prices, multiplier, onChange, catalo
           {draft.mode === "tokens" ? <div className="grid gap-3 border-t pt-4">
             <p className="text-xs leading-5 text-muted-foreground">普通输入 = 总输入 − 缓存命中。三项分别计费后相加，不按字符估算，也不对 Token 数向上取整。输出包含模型报告的推理 Token。</p>
             <details><summary className="cursor-pointer text-sm font-medium">缓存写入价格（可选）</summary><div className="mt-3 grid gap-2"><RateInput unit="1m_cache_write_tokens" value={draft.values["1m_cache_write_tokens"] ?? ""} disabled={saving} onChange={field} optional /><p className="text-xs text-muted-foreground">仅为返回缓存写入用量的渠道填写。留空时按普通输入价格计费，填写后从普通输入中扣除。</p></div></details>
-            <details><summary className="cursor-pointer text-sm font-medium">费用试算</summary><div className="mt-3 grid gap-3 sm:grid-cols-3">{([['input', '总输入 Token'], ['cached', '其中缓存命中'], ['output', '输出 Token']] as const).map(([key, label]) => <div className="grid gap-2" key={key}><Label htmlFor={`sample-${key}`}>{label}</Label><Input id={`sample-${key}`} min="0" step="1" type="number" value={sample[key]} onChange={event => setSample(current => ({ ...current, [key]: event.target.value }))} /></div>)}</div><Button className="mt-3" variant="outline" disabled={previewLoading} onClick={() => void calculatePreview()}>{previewLoading ? "试算中…" : "计算费用"}</Button><p className="mt-3 text-sm" aria-live="polite">{previewError || (preview !== null ? `预计费用 ¥${preview}（试算不含缓存写入）` : "结果包含已保存的统一倍率。")}</p></details>
+            <details><summary className="cursor-pointer text-sm font-medium">费用试算</summary><div className="mt-3 grid gap-3 sm:grid-cols-3">{([['input', '总输入 Token'], ['cached', '其中缓存命中'], ['output', '输出 Token']] as const).map(([key, label]) => <div className="grid gap-2" key={key}><Label htmlFor={`sample-${key}`}>{label}</Label><Input id={`sample-${key}`} min="0" step="1" type="number" value={sample[key]} onChange={event => setSample(current => ({ ...current, [key]: event.target.value }))} /></div>)}</div><Button className="mt-3" variant="outline" disabled={previewLoading} onClick={() => void calculatePreview()}>{previewLoading ? "试算中…" : "计算费用"}</Button><p className="mt-3 text-sm" aria-live="polite">{previewError || (preview !== null ? `预计费用 ¥${formatAmount(preview)}（试算不含缓存写入）` : "结果包含已保存的统一倍率。")}</p></details>
           </div> : <p className="text-xs text-muted-foreground">{draft.mode === "request" ? "每次完成的模型请求收取一次固定费用，不叠加 Token 或字符费用。" : "按实际返回的图片数量或测得的媒体时长结算。字符计价使用真实输入字符数，不按整百万进位。"}</p>}
 
         </div>

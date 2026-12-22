@@ -19,5 +19,5 @@ it("uses the text catalog rate without substituting a legacy price or guessing a
   const input = { ...rate, catalogModelId: "item", specKey: "default", unit: "1m_input_tokens", unitPrice: "1" };
   const output = { ...input, unit: "1m_output_tokens", unitPrice: "3" };
   expect(textModelPrice(binding, [rate, input], "en")).toMatch(/unavailable/);
-  expect(textModelPrice(binding, [rate, input, output], "zh-CN")).toBe("每百万 Token · 输入 ¥1 · 输出 ¥3");
+  expect(textModelPrice(binding, [rate, input, output], "zh-CN")).toBe("每百万 Token · 输入 ¥1.00 · 输出 ¥3.00");
 });

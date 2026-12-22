@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { ArrowUpRight, Check, Circle, CircleDot, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ async function request<T>(endpoint: string, input: object, signal?: AbortSignal)
 function charge(choice: Pick<ProductionChoice, "amount" | "free">, en: boolean) {
   if (choice.amount === null) return en ? "Unpriced" : "未定价";
   if (choice.free) return en ? "Free" : "免费";
-  return "¥" + choice.amount;
+  return "¥" + formatAmount(choice.amount);
 }
 
 export function DirectorProduction(props: DirectorToolProps) {
@@ -219,8 +220,8 @@ function ProductionSteps({ episodeId, snapshot, instruction, locale, onTasks, on
         {selected && <>
           <ModelChoices plan={plan} selected={selected} en={en} disabled={busy}
             onChange={value => { setPreview(undefined); setError(""); setChoiceId(value); }} />
-          <p className="text-muted-foreground">{en ? "Available " : "可用余额 "}¥{plan.available}
-            {!text && plan.budget !== null && (en ? " · Media budget left ¥" : " · 媒体预算剩余 ¥") + plan.budget}</p>
+          <p className="text-muted-foreground">{en ? "Available " : "可用余额 "}¥{formatAmount(plan.available)}
+            {!text && plan.budget !== null && (en ? " · Media budget left ¥" : " · 媒体预算剩余 ¥") + formatAmount(plan.budget)}</p>
           {text && <p className="text-muted-foreground">{en ? "Estimated from the script and 4,096 output tokens per request. Actual usage and retries can vary."
             : "按稿件篇幅及每次输出 4,096 Token 估算。实际调用次数、重试和用量以任务记录为准。"}</p>}
           {!preview && <Button size="sm" variant="outline" className="w-full" disabled={busy || selected.amount === null} onClick={() => act("preview")}>

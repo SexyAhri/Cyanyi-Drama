@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -133,7 +134,7 @@ export function AgentTestRunResult({
     const label = cost.charged
       ? copy.testRunCostCharged
       : copy.testRunCostEstimated;
-    return `${cost.amount} · ${cost.quantity} ${units[cost.unit] ?? cost.unit} · ${label} (${cost.id})`;
+    return `${formatAmount(cost.amount)} · ${cost.quantity} ${units[cost.unit] ?? cost.unit} · ${label} (${cost.id})`;
   }
   return (
     <div className="space-y-3 border-t pt-3">

@@ -1,3 +1,11 @@
+import { Decimal } from "@prisma/client/runtime/index-browser";
+
+/** Display only. Keep the original amount for pricing, editing and settlement. */
+export function formatAmount(value: string | number | null | undefined) {
+  if (value == null || value === "" || !Number.isFinite(Number(value))) return "—";
+  return new Decimal(value).toFixed(2, Decimal.ROUND_UP);
+}
+
 export function billingUnitLabel(unit: string, locale: "zh-CN" | "en" = "zh-CN") {
   if (locale === "en") return unit;
   return ({ request: "次", image: "张", second: "秒", minute: "分钟", character: "字符", "1k_character": "千字符", "1m_character": "百万字符", "1m_input_tokens": "百万输入 Token", "1m_output_tokens": "百万输出 Token", "1m_cached_input_tokens": "百万缓存读取 Token", "1m_cache_write_tokens": "百万缓存写入 Token", task: "任务", mixed: "组合用量", tokens: "Token", input_tokens: "输入令牌", output_tokens: "输出令牌" } as Record<string, string>)[unit] ?? "用量";
@@ -12,7 +20,7 @@ export function billingBreakdownLines(metadata?: string | null, locale: "zh-CN" 
       ? { "1m_input_tokens": "输入（未缓存）", "1m_output_tokens": "输出", "1m_cached_input_tokens": "缓存读取", "1m_cache_write_tokens": "缓存写入" }
       : { "1m_input_tokens": "Uncached input", "1m_output_tokens": "Output", "1m_cached_input_tokens": "Cache read", "1m_cache_write_tokens": "Cache write" };
     return parsed.components.filter((component: { unit?: string }) => component && labels[component.unit ?? ""]).map((component: { unit: string; quantity: number; unitPrice: string; amount: string }) =>
-      `${labels[component.unit]} ${Math.round(Number(component.quantity) * 1e6).toLocaleString(locale)} Token × ¥${component.unitPrice}/M = ¥${component.amount}`);
+      `${labels[component.unit]} ${Math.round(Number(component.quantity) * 1e6).toLocaleString(locale)} Token × ¥${formatAmount(component.unitPrice)}/M ≈ ¥${formatAmount(component.amount)}`);
   } catch { return []; }
 }
 

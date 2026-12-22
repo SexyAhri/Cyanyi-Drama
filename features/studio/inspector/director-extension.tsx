@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -163,8 +164,8 @@ export function DirectorExtension({ snapshot, model, models, instruction = "", b
     </NativeSelect>
     {!chosen && <p>{t("请先配置可用的文本模型。", "Configure a text model first.")}</p>}
     {quote ? <div className="space-y-1 rounded-md bg-muted/50 p-2">
-      <p>{quote.model} · {t("预估", "Estimate")} ¥{quote.amount}</p>
-      {quote.fallback && <p>{t("备用", "Fallback")} {quote.fallback} · ¥{quote.fallbackAmount}</p>}
+      <p>{quote.model} · {t("预估", "Estimate")} ¥{formatAmount(quote.amount)}</p>
+      {quote.fallback && <p>{t("备用", "Fallback")} {quote.fallback} · ¥{formatAmount(quote.fallbackAmount)}</p>}
       <p className="text-muted-foreground">{t("按单次请求估算，纠错或备用调用单独计量。只生成候选大纲。", "Per request. Corrections or fallback may cost extra. Draft only.")}</p>
       <div className="flex flex-wrap justify-end gap-1">
         <Button type="button" size="sm" variant="ghost" onClick={() => setQuote(undefined)}>{t("取消", "Cancel")}</Button>

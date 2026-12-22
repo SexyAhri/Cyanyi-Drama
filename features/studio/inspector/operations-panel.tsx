@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import {
   Ban,
   CirclePause,
@@ -747,7 +748,7 @@ export function OperationsPanel({
                       {text.retryRequests}: {preview.requestCount} ·{" "}
                       {preview.estimatedCredits === null
                         ? text.retryCostUnknown
-                        : `${preview.reservationOnly ? (locale === "en" ? "Reservation ceiling" : "预留上限（按产物时长结算）") : text.retryCost}: ${preview.estimatedCredits}`}
+                        : `${preview.reservationOnly ? (locale === "en" ? "Reservation ceiling" : "预留上限（按产物时长结算）") : text.retryCost}: ${formatAmount(preview.estimatedCredits)}`}
                     </p>
                   ) : null}
                   {item.kind === "workflow-step" ? (
@@ -906,22 +907,22 @@ export function OperationsPanel({
                         ) : (
                           <p>
                             {retryRequest.preview.reservationOnly ? (locale === "en" ? "Reservation ceiling; settled by output duration" : "预留上限（按产物时长结算，释放余量）") : text.retryCost}:{" "}
-                            {retryRequest.preview.estimatedCredits} ·{" "}
+                            {formatAmount(retryRequest.preview.estimatedCredits)} ·{" "}
                             {text.retryAvailable}:{" "}
-                            {retryRequest.preview.availableCredits ?? "0"}
+                            {formatAmount(retryRequest.preview.availableCredits ?? "0")}
                           </p>
                         )
                       ) : null}
                       {retryRequest.preview.projectBudget?.configured ? (
                         <p>
                           {text.retryProjectRemaining}:{" "}
-                          {retryRequest.preview.projectBudget.remaining ?? "0"}
+                          {formatAmount(retryRequest.preview.projectBudget.remaining ?? "0")}
                         </p>
                       ) : null}
                       {retryRequest.preview.batchBudget?.configured ? (
                         <p>
                           {text.retryBatchRemaining}:{" "}
-                          {retryRequest.preview.batchBudget.remaining ?? "0"}
+                          {formatAmount(retryRequest.preview.batchBudget.remaining ?? "0")}
                         </p>
                       ) : null}
                       {retryRequest.preview.blockers.map((blocker) => (

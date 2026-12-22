@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import {
   AlertTriangle,
   Archive,
@@ -440,7 +441,7 @@ function DeliverableDetail({
           }
           warning={Boolean(blockers.length)}
         />
-        <Metric label={copy.cost} value={deliverable.cost} />
+        <Metric label={copy.cost} value={formatAmount(deliverable.cost)} />
       </div>
 
       {storyPackage ? (

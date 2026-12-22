@@ -9,12 +9,13 @@ const record: UsageRecord = {
   tokens: { input: 1000, output: 100, cacheRead: 200, cacheWrite: 50 },
 };
 describe("user-facing usage record", () => {
-  it("shows recorded tokens, second precision and the full charge without right aligned cells or redundant token units", () => {
+  it("shows recorded tokens, second precision and the charge rounded up to cents without right aligned cells or redundant token units", () => {
     const html = renderToStaticMarkup(<table><tbody><UsageRecordRow record={record} /></tbody></table>);
     expect(html).toContain("37:05");
     expect(html).toContain("1,000");
     expect(html).toContain("缓存写入 50");
-    expect(html).toContain("0.000001");
+    expect(html).toContain("¥ 0.01");
+    expect(html).not.toContain("0.000001");
     expect(html).not.toContain("令牌");
     expect(html).not.toContain("text-right");
     expect(html).not.toContain("1,100 Token");

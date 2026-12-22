@@ -1,3 +1,4 @@
+import { formatAmount } from "@/lib/billing/display";
 import { CAPABILITY_BILLING_UNITS, validatePricePlan, type ModelPriceEntry, type PriceRate } from "@/lib/billing/pricing-contract";
 import type { CatalogModelOption } from "./model-catalog-page";
 
@@ -104,5 +105,5 @@ export function rateSummary(capability: string, rates: Rate[], base = false) {
   if (!rates.length) return "未配置";
   const units = CAPABILITY_BILLING_UNITS[capability];
   return [...rates].sort((a, b) => units.indexOf(a.unit) - units.indexOf(b.unit))
-    .map(rate => (tokenLabels[rate.unit] ?? "") + "¥" + (base ? rate.baseUnitPrice ?? rate.unitPrice : rate.unitPrice) + "/" + (rate.unit.includes("tokens") ? "M" : priceUnitLabels[rate.unit] ?? rate.unit)).join(" · ");
+    .map(rate => (tokenLabels[rate.unit] ?? "") + "¥" + formatAmount(base ? rate.baseUnitPrice ?? rate.unitPrice : rate.unitPrice) + "/" + (rate.unit.includes("tokens") ? "M" : priceUnitLabels[rate.unit] ?? rate.unit)).join(" · ");
 }

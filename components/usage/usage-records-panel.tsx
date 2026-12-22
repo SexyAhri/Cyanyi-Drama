@@ -8,7 +8,7 @@ import { DataTable } from "@/components/ui/data-table";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { billingActionLabel, billingUnitLabel } from "@/lib/billing/display";
+import { billingActionLabel, billingUnitLabel, formatAmount } from "@/lib/billing/display";
 import { formatUsageTime, type UsageRecord } from "@/lib/billing/usage-records";
 import { useUsageRecords } from "./use-usage-records";
 
@@ -18,14 +18,14 @@ const copy = {
     type: "模型类型", all: "全部类型", query: "查询", refresh: "刷新", count: "匹配记录", cost: "累计费用",
     time: "时间（本地）", user: "用户名 / 项目", model: "模型名称", action: "动作", input: "输入 Token", output: "输出 Token",
     cache: "缓存读取 Token", cacheWrite: "缓存写入", quantity: "用量", fee: "费用", empty: "暂无匹配的模型使用记录",
-    failed: "模型使用日志加载失败", independent: "独立对话", personal: "查看当前账户已结算的模型使用明细和实际扣费。", note: "输入 Token 包含缓存部分；— 表示未记录。费用为应用实际扣费。",
+    failed: "模型使用日志加载失败", independent: "独立对话", personal: "查看当前账户已结算的模型使用明细和实际扣费。", note: "输入 Token 含缓存，— 表示未记录。费用向上取整到分，累计按实际扣费汇总。",
   },
   en: {
     title: "Model usage logs", search: "Search model usage logs", placeholder: "Search project, model or action", adminPlaceholder: "Search user, project, model or action",
     type: "Model type", all: "All types", query: "Search", refresh: "Refresh", count: "Matching records", cost: "Total cost",
     time: "Time (local)", user: "User / project", model: "Model name", action: "Action", input: "Input tokens", output: "Output tokens",
     cache: "Cache read tokens", cacheWrite: "Cache write", quantity: "Usage", fee: "Cost", empty: "No matching model usage records",
-    failed: "Could not load model usage logs", independent: "Standalone chat", personal: "Review your account’s settled model usage and actual charges.", note: "Input tokens include cached tokens; — means not recorded. Costs are actual application charges.",
+    failed: "Could not load model usage logs", independent: "Standalone chat", personal: "Review your account’s settled model usage and actual charges.", note: "Input tokens include cached tokens. — means not recorded. Displayed costs round up to cents. Totals use exact charges.",
   },
 };
 
@@ -56,7 +56,7 @@ export function UsageRecordsPanel({ admin = false, locale = "zh-CN" }: { admin?:
     </form>
     <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-y py-2 text-xs text-muted-foreground">
       <p>{text.count} <strong className="ml-2 text-sm tabular-nums text-foreground">{payload?.summary.count ?? "—"}</strong></p>
-      <p>{text.cost} <strong className="ml-2 text-sm tabular-nums text-foreground">{payload ? `¥ ${payload.summary.cost}` : "—"}</strong></p>
+      <p>{text.cost} <strong className="ml-2 text-sm tabular-nums text-foreground">{payload ? `¥ ${formatAmount(payload.summary.cost)}` : "—"}</strong></p>
       <p className="text-[11px]">{text.note}</p>
     </div>
     {usage.error ? <Alert variant="destructive" className="shrink-0"><AlertDescription>{text.failed}：{usage.error}</AlertDescription></Alert> : null}
@@ -81,7 +81,7 @@ export function UsageRecordRow({ record, locale = "zh-CN" }: { record: UsageReco
     <TableCell className="font-mono tabular-nums">{token(record.tokens.input)}</TableCell>
     <TableCell className="font-mono tabular-nums">{token(record.tokens.output)}</TableCell>
     <TableCell className="font-mono tabular-nums">{token(record.tokens.cacheRead)}{record.tokens.cacheWrite !== null && record.tokens.cacheWrite > 0 ? <p className="mt-1 text-xs text-muted-foreground">{text.cacheWrite} {token(record.tokens.cacheWrite)}</p> : null}</TableCell>
-    <TableCell className="min-w-16 font-mono tabular-nums">¥ {record.cost}</TableCell>
+    <TableCell className="min-w-16 font-mono tabular-nums">¥ {formatAmount(record.cost)}</TableCell>
   </TableRow>;
 }
 

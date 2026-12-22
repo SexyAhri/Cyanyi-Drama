@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import {
   AlertTriangle,
   Check,
@@ -450,7 +451,7 @@ export function ProductionControlWorkspace({
         </TabsContent>
 
         <TabsContent className="space-y-5 pt-5" value="versions">
-          <section><h2 className="mb-2 text-sm font-semibold">{text.plan}</h2><VersionHistory busy={busy} locale={locale} onRestore={(id) => void restore(id)} versions={controlVersions.map((item) => ({ deliverable: item.deliverable, summary: item.package ? `${item.package.budget.currency} ${item.package.budget.limit} · ${item.package.milestones.length} ${text.milestones}` : item.deliverable.title }))} /></section>
+          <section><h2 className="mb-2 text-sm font-semibold">{text.plan}</h2><VersionHistory busy={busy} locale={locale} onRestore={(id) => void restore(id)} versions={controlVersions.map((item) => ({ deliverable: item.deliverable, summary: item.package ? `${item.package.budget.currency} ${formatAmount(item.package.budget.limit)} · ${item.package.milestones.length} ${text.milestones}` : item.deliverable.title }))} /></section>
           <section><h2 className="mb-2 text-sm font-semibold">{text.acceptance}</h2><VersionHistory busy={busy} locale={locale} onRestore={(id) => void restore(id)} versions={acceptanceVersions.map((item) => ({ deliverable: item.deliverable, summary: item.report ? `${statusLabel(locale, item.report.overallStatus)} · ${item.report.checks.length} ${text.checks}` : item.deliverable.title }))} /></section>
         </TabsContent>
       </Tabs>
@@ -500,6 +501,8 @@ function acceptanceEvidence(locale: StudioLocale, evidence: string) {
   if (match) return locale === "en" ? evidence : `${match[1]} 个当前版本，${match[2]} 个未锁定，${match[3]} 个已失效`;
   match = evidence.match(/^(\d+) milestones, (\d+) overdue, (\d+) blocked$/);
   if (match) return locale === "en" ? `${match[1]} milestone${match[1] === "1" ? "" : "s"}, ${match[2]} overdue, ${match[3]} blocked` : `${match[1]} 个里程碑，${match[2]} 个逾期，${match[3]} 个阻塞`;
+  match = evidence.match(/^(\S+) (-?\d+\.\d+) \/ (-?\d+\.\d+)$/);
+  if (match) return `${match[1]} ${formatAmount(match[2])} / ${formatAmount(match[3])}`;
   if (evidence === "sound package missing") return locale === "en" ? evidence : "缺少声音后期包";
   if (evidence === "master package missing") return locale === "en" ? evidence : "缺少后期母版包";
   return locale === "en" ? evidence : evidence.replaceAll("n/a", "无数据");
@@ -511,6 +514,6 @@ function acceptanceBlocker(locale: StudioLocale, blocker: string) {
   const evidence = blocker.slice(separator + 2);
   return `${acceptanceCheckLabel(locale, id)}${locale === "en" ? ": " : "："}${acceptanceEvidence(locale, evidence)}`;
 }
-function money(currency: string, value: number) { return `${currency} ${value.toFixed(2)}`; }
+function money(currency: string, value: number) { return `${currency} ${formatAmount(value.toFixed(6))}`; }
 function updateMilestone(draft: ProductionControl, setDraft: (value: ProductionControl) => void, index: number, value: Partial<ProductionControl["milestones"][number]>) { setDraft({ ...draft, milestones: draft.milestones.map((item, itemIndex) => itemIndex === index ? { ...item, ...value } : item) }); }
 function newMilestone(catalog: ProductionDeliverableCatalog, locale: StudioLocale): ProductionControl["milestones"][number] { const dueDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10); return { id: crypto.randomUUID(), name: locale === "en" ? "New milestone" : "新里程碑", department: catalog.departments[0]?.id ?? "development", dueDate, status: "not_started", note: "" }; }

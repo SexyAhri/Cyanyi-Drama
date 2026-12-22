@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { useEffect, useMemo, useState } from "react";
 import { LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -540,7 +541,7 @@ export function AdminSettingsPanel({
                   </TableCell>
                   <TableCell>{price.capability}</TableCell>
                   <TableCell>{price.unit}</TableCell>
-                  <TableCell>{price.unitPrice}</TableCell>
+                  <TableCell>{formatAmount(price.unitPrice)}</TableCell>
                   <TableCell>
                     <Button
                       aria-label="删除价格"

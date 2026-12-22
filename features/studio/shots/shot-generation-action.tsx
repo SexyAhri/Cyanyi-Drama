@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { AlertCircle, Clapperboard, ImagePlus, Images, LoaderCircle, RotateCcw, Settings2, Sparkles, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
@@ -102,7 +103,7 @@ export function ShotGenerationAction({
               <span className="sr-only">{copy.shotChecking}</span>
             ) : plan ? (
               <span className="font-medium tabular-nums">
-                {budget == null ? copy.shotNoQuote : copy.shotQuotedPrice.replace("{amount}", String(budget))}
+                {budget == null ? copy.shotNoQuote : copy.shotQuotedPrice.replace("{amount}", formatAmount(budget))}
               </span>
             ) : null}
           </div>

@@ -33,7 +33,7 @@ import {
 import { ModelPricePanel } from "./model-price-panel";
 import type { CatalogModelOption } from "./model-catalog-page";
 import type { PriceChannel } from "./model-price-plan";
-import { billingBreakdownLines } from "@/lib/billing/display";
+import { billingBreakdownLines, formatAmount } from "@/lib/billing/display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type User = { id: string; displayName: string; email: string | null };
@@ -148,9 +148,9 @@ export function BillingPage() {
             {balances.map((item) => (
               <TableRow key={item.id}>
                 <TableCell><UserCell user={item.user} /></TableCell>
-                <TableCell className="font-mono">¥ {item.balance}</TableCell>
-                <TableCell className="font-mono">¥ {item.frozenAmount}</TableCell>
-                <TableCell className="font-mono">¥ {item.totalSpent}</TableCell>
+                <TableCell className="font-mono">¥ {formatAmount(item.balance)}</TableCell>
+                <TableCell className="font-mono">¥ {formatAmount(item.frozenAmount)}</TableCell>
+                <TableCell className="font-mono">¥ {formatAmount(item.totalSpent)}</TableCell>
                 <TableCell className="text-muted-foreground">{formatDate(item.updatedAt)}</TableCell>
               </TableRow>
             ))}
@@ -165,8 +165,8 @@ export function BillingPage() {
                 <TableCell><UserCell user={item.user} /></TableCell>
                 <TableCell><Badge variant={item.type === "charge" ? "secondary" : "outline"}>{transactionLabel(item.type)}</Badge></TableCell>
                 <TableCell>{item.taskType || "-"}</TableCell>
-                <TableCell className="font-mono">¥ {item.amount}</TableCell>
-                <TableCell className="font-mono">¥ {item.balanceAfter}</TableCell>
+                <TableCell className="font-mono">¥ {formatAmount(item.amount)}</TableCell>
+                <TableCell className="font-mono">¥ {formatAmount(item.balanceAfter)}</TableCell>
                 <TableCell><p className="max-w-72 truncate" title={item.description || ""}>{item.description || "-"}</p>{billingBreakdownLines(item.billingMeta).map((line, index) => <p className="mt-1 whitespace-normal text-xs text-muted-foreground" key={index}>{line}</p>)}</TableCell>
               </TableRow>
             ))}

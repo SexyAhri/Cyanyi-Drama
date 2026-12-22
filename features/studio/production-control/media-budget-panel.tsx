@@ -1,5 +1,6 @@
 "use client";
 
+import { formatAmount } from "@/lib/billing/display";
 import { LoaderCircle, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -96,9 +97,9 @@ export function MediaBudgetPanel({ projectId, locale }: { projectId: string; loc
         </Button>
       </div>
       <div className="grid grid-cols-3 border-y text-center">
-        <BudgetMetric label={text.actual} value={summary?.actual ?? "—"} />
-        <BudgetMetric label={text.reserved} value={summary?.reserved ?? "—"} />
-        <BudgetMetric label={text.remaining} value={summary?.configured ? summary.remaining ?? "0" : text.unlimited} warning={summary?.exceeded} />
+        <BudgetMetric label={text.actual} value={formatAmount(summary?.actual)} />
+        <BudgetMetric label={text.reserved} value={formatAmount(summary?.reserved)} />
+        <BudgetMetric label={text.remaining} value={summary?.configured ? formatAmount(summary.remaining ?? "0") : text.unlimited} warning={summary?.exceeded} />
       </div>
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       {saved ? <p role="status" className="text-xs text-muted-foreground">{text.saved}</p> : null}
