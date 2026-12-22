@@ -81,13 +81,15 @@ export function ModelSelect({
 }
 
 export function getStudioModelName(model: StudioModelOption) {
-  if (model.catalogModel?.name) return model.catalogModel.name;
-  const name = model.name.trim();
-  const channelName = model.channelName.trim();
-  const suffix = channelName ? ` · ${channelName}` : "";
-  const deduplicated =
-    suffix && name.endsWith(suffix)
-      ? name.slice(0, -suffix.length).trim()
-      : name;
-  return deduplicated || model.modelId;
+  let name = model.catalogModel?.name.trim() || model.name.trim();
+  const channel = model.channelName.trim();
+  const suffix = channel ? ` · ${channel}` : "";
+  while (suffix && name.endsWith(suffix)) {
+    name = name.slice(0, -suffix.length).trimEnd();
+  }
+  return name || model.modelId;
+}
+
+export function getStudioModelLabel(model: StudioModelOption) {
+  return [getStudioModelName(model), model.channelName.trim()].filter(Boolean).join(" · ");
 }

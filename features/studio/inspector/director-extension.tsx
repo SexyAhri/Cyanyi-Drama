@@ -11,6 +11,7 @@ import {
   extensionDefaults, extensionProposal, type ExtensionAction, type ExtensionDraft,
   type ExtensionParameters, type ExtensionProposal, type ExtensionQuote, type ExtensionResponse, type ExtensionState,
 } from "@/lib/production/story-extension-contract";
+import { getStudioModelLabel } from "../components/model-select";
 import { invalidateStudioCache } from "../request-cache";
 import type { DirectorToolProps } from "./director-tool-props";
 
@@ -160,7 +161,7 @@ export function DirectorExtension({ snapshot, model, models, instruction = "", b
       placeholder={t("希望延续的伏笔、人物或新冲突", "Unresolved clues, characters or a new conflict")} onChange={e => setDirection(e.target.value)} />
     <NativeSelect aria-label={t("策划模型", "Planning model")} size="sm" value={chosen?.id ?? ""} disabled={!models.length}
       onChange={e => { setModelId(e.target.value); setQuote(undefined); }}>
-      {models.map(m => <NativeSelectOption key={m.id} value={m.id}>{m.name} · {m.channelName}</NativeSelectOption>)}
+      {models.map(m => <NativeSelectOption key={m.id} value={m.id}>{getStudioModelLabel(m)}</NativeSelectOption>)}
     </NativeSelect>
     {!chosen && <p>{t("请先配置可用的文本模型。", "Configure a text model first.")}</p>}
     {quote ? <div className="space-y-1 rounded-md bg-muted/50 p-2">

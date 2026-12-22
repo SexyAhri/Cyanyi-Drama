@@ -7,6 +7,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea";
 import { performanceOf, type Direction, type ShotAction, type ShotQuote, type ShotResponse } from "@/lib/studio/director-shot-contract";
 import { loadStudioStoryboard } from "../api";
+import { getStudioModelLabel } from "../components/model-select";
 import { invalidateStudioCache } from "../request-cache";
 import type { StudioStoryboardPanel } from "../types";
 import type { DirectorToolProps } from "./director-tool-props";
@@ -139,7 +140,7 @@ export function DirectorShot(props: DirectorToolProps) {
         {!draft && <>
           {chosen ? <NativeSelect value={chosen.id} aria-label={en ? "Model" : "分析模型"}
             onChange={e => { setModel(e.target.value); reset(); }}>
-            {models.map(m => <NativeSelectOption key={m.id} value={m.id}>{m.name} · {m.channelName}</NativeSelectOption>)}
+            {models.map(m => <NativeSelectOption key={m.id} value={m.id}>{getStudioModelLabel(m)}</NativeSelectOption>)}
           </NativeSelect> : <p>{en ? "Configure a text model first." : "请先在模型渠道启用文本模型。"}</p>}
           {quote && <div className="text-muted-foreground">{quote.models.map((m,i) =>
             <p key={i}>{i ? en ? "Fallback " : "备用 " : ""}{m.name} · {en ? "Estimate " : "预估 "}¥{formatAmount(m.amount)}</p>)}</div>}
