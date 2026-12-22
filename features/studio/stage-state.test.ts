@@ -16,6 +16,16 @@ import {
 import type { WorkspaceSnapshot } from "./types";
 
 describe("studio stage state", () => {
+  it("lets creators try shots needing review and export a subset of adopted videos", () => {
+    const state = snapshot({ novelText: "原文" });
+    state.readiness = { assets: { total: 0, adopted: 0 }, episodes: { "episode-1": {
+      structuredScript: false, storyboard: true, storyboardApproved: false,
+      panels: 3, adoptedImages: 0, adoptedVideos: 1, voiceLines: 0, generatedVoices: 0,
+      speechExpected: true, timeline: false, rendered: false,
+    } } };
+    const stages = getStudioStageStates(state, "episode-1");
+    expect(stages.map(stage => stage.status)).toEqual(["ready", "ready", "completed", "ready", "ready", "ready"]);
+  });
   it.each([true, false])("requires speech evidence before marking zero-line audio complete (%s)", speechExpected => {
     const state = snapshot({ novelText: "原文" });
     state.readiness = { assets: { total: 0, adopted: 0 }, episodes: { "episode-1": {

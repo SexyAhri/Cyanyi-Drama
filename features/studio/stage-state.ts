@@ -51,7 +51,8 @@ export function getWorkflowContentRevision(workflow?: WorkflowRunSummary) {
 export function getWritingWorkflowRuns(workflows: WorkflowRunSummary[]) {
   const phase = getWorkflowForStage(workflows, "writing");
   return {
-    adaptation: workflows.find(workflow => ["episode-adaptation", "original-episode-generation"].includes(workflow.workflowType)),
+    current: phase,
+    adaptation: currentWritingWorkflow(workflows.filter(workflow => ["episode-adaptation", "original-episode-generation"].includes(workflow.workflowType))),
     production: phase?.workflowType === "episode-preproduction" ? phase : latestWorkflow(workflows, "story-to-script"),
   };
 }
@@ -173,15 +174,15 @@ export function getStudioStageStates(
   const complete: Record<StudioStageId, boolean> = {
     writing: records.structuredScript,
     assets: assets.total > 0 && assets.adopted === assets.total,
-    storyboard: records.storyboardApproved,
+    storyboard: records.storyboard,
     shots: records.panels > 0 && records.adoptedVideos === records.panels,
-    audio: records.storyboardApproved && (records.voiceLines > 0 ? records.generatedVoices === records.voiceLines : records.speechExpected === false),
+    audio: records.storyboard && (records.voiceLines > 0 ? records.generatedVoices === records.voiceLines : records.speechExpected === false),
     delivery: records.rendered,
   };
   const ready: Record<StudioStageId, boolean> = {
-    writing: Boolean(episode?.novelText), assets: records.structuredScript || assets.total > 0,
-    storyboard: records.structuredScript, shots: records.storyboardApproved,
-    audio: records.storyboardApproved, delivery: records.panels > 0 && records.adoptedVideos === records.panels,
+    writing: Boolean(episode), assets: true,
+    storyboard: Boolean(episode), shots: records.storyboard,
+    audio: records.storyboard, delivery: records.adoptedVideos > 0 || records.timeline,
   };
   return stages.map(stage => ({ ...stage,
     status: stage.status === "running" || stage.status === "paused" ? stage.status :

@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderX, LoaderCircle, RotateCcw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FolderX, LoaderCircle, RotateCcw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import type { AuthUser } from "@/lib/server/auth";
+import { cn } from "@/lib/utils";
 import {
   Empty,
   EmptyContent,
@@ -44,24 +45,32 @@ import type {
   StudioSelectionContext,
   StudioStageId,
 } from "../types";
-import { StudioInspector } from "../inspector/studio-inspector";
+import { StudioInspector, type InspectorTab } from "../inspector/studio-inspector";
+import { ScriptSetupDialog } from "../inspector/script-setup-dialog";
+import { useDirectorSetup } from "../inspector/use-director-setup";
+import type { StorySetup } from "@/lib/studio/production-input";
 import { operationErrorMessage } from "../inspector/inspector-view-model";
+import { workflowLabel } from "../workflow-labels";
 import { EpisodeSidebar } from "./episode-sidebar";
 import { StageNavigation } from "./stage-navigation";
-import { DirectorWorkflowBar } from "./director-workflow-bar";
-import { StageOverview } from "./stage-overview";
+import { ProjectStart, type ProjectDraft } from "../writing/project-start";
 import { WorkspaceTopbar } from "./workspace-topbar";
 import { WritingWorkspace } from "../writing/writing-workspace";
 import {
   loadStudioDeliverables,
   updateStudioProjectConfig,
-  startStudioEpisodePreproduction,
+  startStudioStoryboardWorkflow,
 } from "../api";
 import { CanvasWorkspace } from "../canvas/canvas-workspace";
 import { switchCanvasEpisode } from "../canvas/canvas-episode-navigation";
 import { setStudioCacheScope } from "../request-cache";
+import { rememberPosition } from "../workspace-position";
 
-export function WorkspacePage({
+export function WorkspacePage(props: { projectId: string; user: AuthUser }) {
+  return <WorkspaceProject key={props.user.id + ":" + props.projectId} {...props} />;
+}
+
+function WorkspaceProject({
   projectId,
   user,
 }: {
@@ -76,8 +85,30 @@ export function WorkspacePage({
   const router = useRouter();
   const searchParams = useSearchParams();
   const [episodesOpen, setEpisodesOpen] = useState(false);
-  const [activityOpen, setActivityOpen] = useState(false);
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [activityTab, setActivityTab] = useState<InspectorTab | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [directorModelId, setDirectorModelId] = useState("");
+  const activityOpen = activityTab !== null;
+  const [directoryHidden, setDirectoryHidden] = useState(false);
+  const [openDirectory, setOpenDirectory] = useState(false);
+  const [projectDraft, setProjectDraft] = useState<ProjectDraft>({});
+  const [drafts, setDrafts] = useState<Record<string, string | undefined>>({});
+  useEffect(() => {
+    if (
+      !projectDraft.name &&
+      !projectDraft.text &&
+      !projectDraft.idea &&
+      !projectDraft.setup &&
+      !Object.values(drafts).some((value) => value !== undefined)
+    )
+      return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [drafts, projectDraft]);
   const [deliverables, setDeliverables] =
     useState<ProductionDeliverableCatalog | null>(null);
   const [canvasSelections, setCanvasSelections] = useState<
@@ -89,10 +120,12 @@ export function WorkspacePage({
   const editCanvasPanel = useRef<((nodeId: string) => void) | undefined>(
     undefined,
   );
-  const [selection, setSelection] = useState<StudioSelectionContext>();
+  const [focus, setFocus] = useState<{ scope: string; selection?: StudioSelectionContext }>();
   const [analysisModelId, setAnalysisModelId] = useState("");
-  const [startingPreparation, setStartingPreparation] = useState(false);
-  const [packageSync, setPackageSync] = useState<{ key: string; error?: string }>({ key: "" });
+  const [packageSync, setPackageSync] = useState<{
+    key: string;
+    error?: string;
+  }>({ key: "" });
   const [packageSyncRevision, setPackageSyncRevision] = useState(0);
   const previousWorkflowSteps = useRef<Map<string, string> | null>(null);
   const beforeCanvasLeave = useRef<(() => Promise<boolean>) | undefined>(
@@ -104,12 +137,21 @@ export function WorkspacePage({
     imageModels,
     lipSyncModels,
     videoModels,
+    refresh: refreshModels,
   } = useStudioModels();
   const { createEpisode, error, isLoading, isRefreshing, refresh, snapshot } =
     useWorkspace(projectId);
 
-  const dossierRevision = snapshot?.workflows.filter(run => run.workflowType === "manuscript-analysis" && run.status === "succeeded")
-    .map(run => `${run.id}:${run.updatedAt}`).join("|") ?? "";
+  const dossierRevision =
+    snapshot?.workflows
+      .filter(
+        (run) =>
+          ["manuscript-analysis", "story-package-generation"].includes(
+            run.workflowType,
+          ) && run.status === "succeeded",
+      )
+      .map((run) => `${run.id}:${run.updatedAt}`)
+      .join("|") ?? "";
   useEffect(() => {
     const controller = new AbortController();
     void loadStudioDeliverables(projectId, controller.signal)
@@ -132,48 +174,65 @@ export function WorkspacePage({
   }
 
   const requestedEpisodeId = searchParams.get("episode") ?? undefined;
-  const focusOperationId = searchParams.get("task") ?? searchParams.get("run") ?? undefined;
+  const focusOperationId =
+    searchParams.get("task") ?? searchParams.get("run") ?? undefined;
   const canvasOpen = searchParams.get("view") === "canvas";
-  const inspectorVisible =
-    activityOpen || (!canvasOpen && wideLayout && !inspectorCollapsed);
   const requestedStage = searchParams.get("stage") as StudioStageId | null;
   const activeStage =
     requestedStage && STUDIO_STAGE_IDS.includes(requestedStage)
       ? requestedStage
       : "writing";
   useEffect(() => {
-    if (focusOperationId) setActivityOpen(true);
+    if (focusOperationId) setActivityTab("operations");
   }, [focusOperationId]);
-  const fixedHeightWorkspace = [
-    "writing",
-    "assets",
-    "storyboard",
-    "shots",
-    "audio",
-  ].includes(activeStage);
+  const directoryPinned =
+    wideLayout &&
+    !canvasOpen &&
+    (activeStage === "writing" ? !directoryHidden : openDirectory);
   const selectedEpisode = snapshot
     ? getSelectedEpisode(snapshot.project.episodes, requestedEpisodeId)
     : undefined;
-  const packageEpisodeId = selectedEpisode?.activeSourceKind === "adapted"
-    ? selectedEpisode.id : undefined;
+  const director = useDirectorSetup(
+    user.id, projectId, snapshot, projectDraft, setProjectDraft, deliverables, selectedEpisode?.id,
+  );
+  useEffect(() => {
+    if (snapshot?.project.id === projectId && selectedEpisode && requestedEpisodeId === selectedEpisode.id &&
+        requestedStage === activeStage)
+      rememberPosition(user.id, projectId, searchParams.toString());
+  }, [activeStage, projectId, requestedEpisodeId, requestedStage, searchParams, selectedEpisode, snapshot?.project.id, user.id]);
+  const packageEpisodeId =
+    selectedEpisode?.activeSourceKind === "adapted" &&
+    !snapshot?.readiness?.episodes[selectedEpisode.id]?.storyboard &&
+    !snapshot?.readiness?.episodes[selectedEpisode.id]?.structuredScript
+      ? selectedEpisode.id
+      : undefined;
   const packageSourceId = selectedEpisode?.activeSourceId;
   const packageSyncKey = `${projectId}:${packageEpisodeId ?? ""}:${packageSourceId ?? ""}:${packageSyncRevision}`;
-  const packageSyncPending = Boolean(packageEpisodeId && packageSync.key !== packageSyncKey);
+  const packageSyncPending = Boolean(
+    packageEpisodeId && packageSync.key !== packageSyncKey,
+  );
   useEffect(() => {
     if (!packageEpisodeId) return;
     const controller = new AbortController();
     void (async () => {
       try {
-        const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(packageEpisodeId)}/reuse-package`, {
-          method: "POST", signal: controller.signal,
-        });
+        const response = await fetch(
+          `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(packageEpisodeId)}/reuse-package`,
+          {
+            method: "POST",
+            signal: controller.signal,
+          },
+        );
         const result = await response.json();
         if (!response.ok) throw new Error(result.message || "同步策划内容失败");
-        await refresh();
+        if (result.synced) await refresh();
         if (!controller.signal.aborted) setPackageSync({ key: packageSyncKey });
       } catch (error) {
-        if (!controller.signal.aborted) setPackageSync({ key: packageSyncKey,
-          error: error instanceof Error ? error.message : "同步策划内容失败" });
+        if (!controller.signal.aborted)
+          setPackageSync({
+            key: packageSyncKey,
+            error: error instanceof Error ? error.message : "同步策划内容失败",
+          });
       }
     })();
     return () => controller.abort();
@@ -183,6 +242,11 @@ export function WorkspacePage({
     : [];
   const selectedStage =
     stages.find((stage) => stage.id === activeStage) ?? stages[0];
+  const scope = [selectedEpisode?.id, activeStage, canvasOpen].join(":");
+  const selection = focus?.scope === scope ? focus.selection : undefined;
+  const setSelection = useCallback((value?: StudioSelectionContext) => {
+    setFocus({ scope, selection: value });
+  }, [scope]);
   const inspectorContext = useMemo(
     () => ({
       episodeId: selectedEpisode?.id,
@@ -190,16 +254,12 @@ export function WorkspacePage({
       stageId: activeStage,
       view: canvasOpen ? ("canvas" as const) : ("workflow" as const),
       canvasNodeId:
-        typeof selection?.metadata?.canvasNodeId === "string"
+        canvasOpen && typeof selection?.metadata?.canvasNodeId === "string"
           ? selection.metadata.canvasNodeId
           : undefined,
     }),
     [activeStage, selectedEpisode?.id, selection, canvasOpen],
   );
-
-  useEffect(() => {
-    setSelection(undefined);
-  }, [activeStage, selectedEpisode?.id]);
 
   useEffect(() => {
     if (analysisModels.some((model) => model.id === analysisModelId)) return;
@@ -237,19 +297,41 @@ export function WorkspacePage({
           previous !== state &&
           ["blocked", "failed"].includes(step.status)
         ) {
-          const title =
-            locale === "zh-CN"
-              ? `工作流第 ${step.attempt} 次运行失败，可手动重试`
-              : `Workflow run attempt ${step.attempt} failed; manual retry is available`;
+          const name = workflowLabel(locale, workflow.workflowType);
+          const blocked = step.status === "blocked";
+          const title = locale === "zh-CN"
+            ? `${name}${blocked ? "暂时无法继续" : "失败"}`
+            : `${name} ${blocked ? "is blocked" : "failed"}`;
           toast.error(title, {
             description: operationErrorMessage(step.error, locale),
             id: `workflow-failure-${step.id}-${step.attempt}`,
+            action: {
+              label: locale === "zh-CN" ? "查看任务" : "View task",
+              onClick: async () => {
+                const params = new URLSearchParams(window.location.search);
+                if (workflow.episodeId && workflow.episodeId !== params.get("episode")) {
+                  if (beforeCanvasLeave.current && !(await beforeCanvasLeave.current())) return;
+                  params.set("episode", workflow.episodeId);
+                  params.delete("panel");
+                  params.delete("scene");
+                  params.delete("asset");
+                  params.delete("fromShot");
+                  params.delete("media");
+                  params.delete("preview");
+                  setCanvasSelections([]);
+                }
+                params.delete("run");
+                params.set("task", step.id);
+                setActivityTab("operations");
+                router.replace(`${pathname}?${params}`, { scroll: false });
+              },
+            },
           });
         }
       }
     }
     previousWorkflowSteps.current = current;
-  }, [locale, snapshot]);
+  }, [locale, pathname, router, snapshot]);
 
   useEffect(() => {
     if (!snapshot || !selectedEpisode) return;
@@ -260,6 +342,8 @@ export function WorkspacePage({
       return;
     }
     const params = new URLSearchParams(searchParams.toString());
+    if (requestedEpisodeId && requestedEpisodeId !== selectedEpisode.id)
+      for (const key of ["scene", "panel", "asset", "fromShot", "media", "preview"]) params.delete(key);
     params.set("episode", selectedEpisode.id);
     params.set("stage", activeStage);
     router.replace(`${pathname}?${params}`, { scroll: false });
@@ -274,9 +358,46 @@ export function WorkspacePage({
     snapshot,
   ]);
 
+  function closeActivity() {
+    selectActivity(null);
+  }
+
+  function discussSetup(_brief: string, setup: StorySetup) {
+    director.apply(setup, "discuss");
+    selectActivity("agent");
+  }
+
+  function discussText(text: string) {
+    director.quote(locale === "en"
+      ? "Help me refine this passage. Suggest changes in the chat.\n\n" + text
+      : "请帮我推敲下面这段文字，先在对话里给修改建议。\n\n" + text);
+    selectActivity("agent");
+  }
+
+  function selectActivity(tab: InspectorTab | null) {
+    setActivityTab(tab);
+    if (!focusOperationId || tab === "operations") return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("task");
+    params.delete("run");
+    router.replace(`${pathname}?${params}`, { scroll: false });
+  }
+
+  function showWorkspaceOnNarrowScreens(params: URLSearchParams) {
+    if (!activityOpen || window.matchMedia("(min-width: 64rem)").matches) return;
+    setActivityTab(null);
+    params.delete("task");
+    params.delete("run");
+  }
+
   async function updateSelection(input: {
     episodeId?: string;
     stageId?: StudioStageId;
+    panelId?: string;
+    assetId?: string;
+    returnToShot?: boolean;
+    media?: "image" | "video";
+    preview?: boolean;
   }) {
     if (beforeCanvasLeave.current && !(await beforeCanvasLeave.current()))
       return;
@@ -284,9 +405,34 @@ export function WorkspacePage({
     params.delete("view");
     params.delete("task");
     params.delete("run");
-    if (input.episodeId) params.set("episode", input.episodeId);
+    params.delete("asset");
+    params.delete("fromShot");
+    if (input.preview) params.set("preview", "1");
+    else params.delete("preview");
+    if (input.assetId) params.set("asset", input.assetId);
+    if (input.returnToShot) params.set("fromShot", "1");
+    if (input.media === "image") params.set("media", "image");
+    else if (input.media === "video") params.delete("media");
+    if (input.episodeId && input.episodeId !== selectedEpisode?.id) {
+      params.set("episode", input.episodeId);
+      params.delete("panel");
+      params.delete("scene");
+      params.delete("media");
+    } else if (input.panelId) {
+      params.set("panel", input.panelId);
+    } else if (selection?.kind === "panel") {
+      params.set("panel", selection.id);
+    }
+    if (input.episodeId === undefined && selection?.kind === "panel" &&
+        params.get("panel") === selection.id && selection.metadata?.clipId !== undefined) {
+      const clipId = selection.metadata?.clipId;
+      if (typeof clipId === "string" && clipId) params.set("scene", clipId);
+      else params.delete("scene");
+    }
     if (input.stageId) params.set("stage", input.stageId);
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    showWorkspaceOnNarrowScreens(params);
+    setOpenDirectory(false);
+    router.push(`${pathname}?${params}`, { scroll: false });
   }
 
   async function changeCanvasView(open: boolean) {
@@ -299,34 +445,63 @@ export function WorkspacePage({
     const params = new URLSearchParams(searchParams.toString());
     if (open) params.set("view", "canvas");
     else params.delete("view");
+    showWorkspaceOnNarrowScreens(params);
     if (selection?.kind === "panel") params.set("panel", selection.id);
     router.replace(`${pathname}?${params}`, { scroll: false });
   }
 
   async function changeCanvasEpisode(episodeId: string) {
-    if (!snapshot?.project.episodes.some(episode => episode.id === episodeId) || episodeId === selectedEpisode?.id) return;
-    await switchCanvasEpisode(searchParams.toString(), episodeId,
-      async () => beforeCanvasLeave.current ? beforeCanvasLeave.current() : true,
-      query => {
+    if (
+      !snapshot?.project.episodes.some((episode) => episode.id === episodeId) ||
+      episodeId === selectedEpisode?.id
+    )
+      return;
+    await switchCanvasEpisode(
+      searchParams.toString(),
+      episodeId,
+      async () =>
+        beforeCanvasLeave.current ? beforeCanvasLeave.current() : true,
+      (query) => {
         setSelection(undefined);
         setCanvasSelections([]);
         router.replace(`${pathname}?${query}`, { scroll: false });
-      });
+      },
+    );
   }
 
   async function openPanel(panelId: string) {
-    if (beforeCanvasLeave.current && !(await beforeCanvasLeave.current()))
-      return;
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete("view");
-    params.delete("task");
-    params.delete("run");
-    params.set("stage", "shots");
-    params.set("panel", panelId);
-    router.replace(`${pathname}?${params}`, { scroll: false });
+    await updateSelection({ stageId: "shots", panelId });
   }
-  function openActivity() {
-    setActivityOpen(true);
+
+  function selectScene(clipId?: string, panelId?: string) {
+    const params = new URLSearchParams(window.location.search);
+    if (clipId) {
+      params.set("scene", clipId);
+      if (panelId) params.set("panel", panelId);
+      else params.delete("panel");
+    } else params.delete("scene");
+    window.history.replaceState(null, "", pathname + "?" + params);
+  }
+  function selectPanel(id: string) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("panel") === id) return;
+    params.set("panel", id);
+    params.delete("scene");
+    window.history.replaceState(null, "", pathname + "?" + params);
+  }
+
+  function configureModel() {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("settings", "runtime");
+    router.replace(pathname + "?" + params, { scroll: false });
+  }
+
+  function openActivity(runId: string) {
+    setActivityTab("operations");
+    const params = new URLSearchParams(window.location.search);
+    params.delete("task");
+    params.set("run", runId);
+    router.replace(`${pathname}?${params}`, { scroll: false });
   }
 
   if (isLoading && !snapshot) {
@@ -360,41 +535,47 @@ export function WorkspacePage({
     );
   }
 
-  const selectedReadiness = selectedEpisode ? snapshot.readiness?.episodes[selectedEpisode.id] : undefined;
-  const preparationNeedsReview = Boolean(selectedReadiness?.storyboard && !selectedReadiness.storyboardApproved);
-  async function prepareEpisode() {
-    if (preparationNeedsReview) {
-      await changeCanvasView(false);
-      await updateSelection({ stageId: "storyboard" });
-      return;
-    }
-    const model = analysisModels.find(item => item.id === analysisModelId);
-    if (!selectedEpisode || !model || startingPreparation) return;
-    setStartingPreparation(true);
-    try {
-      await startStudioEpisodePreproduction(projectId, selectedEpisode.id, {
-        channelId: model.channelId, model: model.modelId, locale: locale === "en" ? "en" : "zh",
-      });
-      toast.success(locale === "en" ? "Preproduction submitted. Review findings in the storyboard workspace before continuing." : "前期制作已提交。若有导演审核问题，请在分镜工作台确认后继续。");
+  const ready =
+    selectedEpisode && snapshot.readiness?.episodes[selectedEpisode.id];
+  const studioTarget = ready?.storyboard ? "shots" : "storyboard";
+  async function startShots(panelId?: string) {
+    if (!selectedEpisode) return;
+    if (!ready?.storyboard) {
+      const model = analysisModels.find((item) => item.id === analysisModelId);
+      if (!model) return configureModel();
+      const result = await startStudioStoryboardWorkflow(
+        projectId,
+        selectedEpisode.id,
+        {
+          channelId: model.channelId,
+          model: model.modelId,
+          locale: locale === "en" ? "en" : "zh",
+        },
+      );
+      toast.success(result.reused ? copy.workflowReused : copy.workflowStarted);
       await refreshStudioData();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : copy.actionFailed);
-      await refreshStudioData();
     }
-    finally { setStartingPreparation(false); }
+    await updateSelection({ stageId: studioTarget, panelId });
   }
+
+  const episodeLabel = selectedEpisode
+    ? locale === "en"
+      ? "Ep. " + selectedEpisode.episodeNumber
+      : "第 " + selectedEpisode.episodeNumber + " 集"
+    : "";
+  const episodeCreated = (episode: { id: string }) => {
+    void updateSelection({ episodeId: episode.id, stageId: "writing" });
+    setEpisodesOpen(false);
+  };
 
   const sidebar = (
     <EpisodeSidebar
       createEpisode={createEpisode}
       locale={locale}
       models={analysisModels}
-      onCreated={(episode) => {
-        updateSelection({ episodeId: episode.id, stageId: "writing" });
-        setEpisodesOpen(false);
-      }}
+      onCreated={episodeCreated}
       onSelect={(episodeId) => {
-        updateSelection({ episodeId, stageId: "writing" });
+        void updateSelection({ episodeId });
         setEpisodesOpen(false);
       }}
       onRefresh={refreshStudioData}
@@ -406,16 +587,30 @@ export function WorkspacePage({
 
   return (
     <TooltipProvider>
-      <div className="flex h-dvh min-h-0 flex-col bg-background">
+      <div className="studio-shell flex h-dvh min-h-0 flex-col overflow-clip bg-background">
         <WorkspaceTopbar
-          episodeName={selectedEpisode?.name}
+          episodeName={
+            selectedEpisode &&
+            (selectedEpisode.name === episodeLabel ||
+            selectedEpisode.name === "Episode " + selectedEpisode.episodeNumber
+              ? episodeLabel
+              : episodeLabel + " · " + selectedEpisode.name)
+          }
           episodeId={selectedEpisode?.id}
           panelId={selection?.kind === "panel" ? selection.id : undefined}
           isRefreshing={isRefreshing}
           locale={locale}
           onLocaleChange={toggleLocale}
-          onOpenActivity={() => void openActivity()}
-          onOpenEpisodes={() => setEpisodesOpen(true)}
+          activityTab={activityTab}
+          onOpenActivity={tab => selectActivity(activityTab === tab ? null : tab)}
+          onOpenEpisodes={() => {
+            if (canvasOpen || !wideLayout || !selectedEpisode)
+              setEpisodesOpen(true);
+            else if (activeStage === "writing")
+              setDirectoryHidden((value) => !value);
+            else setOpenDirectory((value) => !value);
+          }}
+          onModelsChange={() => void refreshModels()}
           onProjectConfigChange={() => refresh()}
           onRefresh={() => void refresh()}
           projectConfig={snapshot.project.config}
@@ -427,230 +622,333 @@ export function WorkspacePage({
         <StageNavigation
           activeStage={activeStage}
           locale={locale}
-          onSelect={(stageId) => updateSelection({ stageId })}
+          onSelect={(stageId) =>
+            void updateSelection({
+              stageId: stageId === "shots" ? studioTarget : stageId,
+            })
+          }
           stages={stages}
+          canvasOpen={canvasOpen}
+          onCanvas={() => void changeCanvasView(!canvasOpen)}
+          hasEpisode={Boolean(selectedEpisode)}
         />
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-1.5">
-          <Button
-            size="sm"
-            variant={!canvasOpen ? "secondary" : "ghost"}
-            onClick={() => void changeCanvasView(false)}
-          >
-            制作流程
-          </Button>
-          <Button
-            size="sm"
-            variant={canvasOpen ? "secondary" : "ghost"}
-            disabled={!selectedEpisode}
-            onClick={() => void changeCanvasView(true)}
-          >
-            无限画布
-          </Button>
-          <Button size="sm" variant="outline" disabled={startingPreparation || !selectedEpisode?.novelText || (!preparationNeedsReview && !analysisModelId)}
-            onClick={() => void prepareEpisode()}>
-            {startingPreparation && <LoaderCircle className="size-3.5 animate-spin" />}
-            {preparationNeedsReview ? (locale === "en" ? "Review existing storyboard" : "检查已有分镜草案") : (locale === "en" ? "Continue preproduction" : "继续本集前期制作")}
-          </Button>
-          {!canvasOpen && selection?.kind === "panel" && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void changeCanvasView(true)}
+        <div className="relative flex min-h-0 flex-1">
+          {wideLayout &&
+          (selectedEpisode || deliverables?.deliverables.length) ? (
+            <aside inert={!directoryPinned} className={cn("studio-dock shrink-0 overflow-hidden", directoryPinned ? "w-56" : "w-0")}>
+              <div className="h-full w-56 border-r">{sidebar}</div>
+            </aside>
+          ) : null}
+
+          <main className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", activityOpen && "max-lg:hidden")}>
+            {activeStage === "storyboard" && !canvasOpen && selectedEpisode && (
+              <div className="flex h-10 shrink-0 items-center gap-1 border-b bg-muted/20 px-3">
+                {(["storyboard", "shots"] as const).map((stageId) => (
+                  <Button
+                    size="sm"
+                    key={stageId}
+                    variant={activeStage === stageId ? "secondary" : "ghost"}
+                    aria-pressed={activeStage === stageId}
+                    onClick={() => void updateSelection({ stageId })}
+                  >
+                    {stageId === "storyboard"
+                      ? locale === "en"
+                        ? "Shot design"
+                        : "分镜设计"
+                      : locale === "en"
+                        ? "Produce"
+                        : "视频制作"}
+                  </Button>
+                ))}
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {ready?.panels
+                    ? locale === "en"
+                      ? ready.adoptedVideos + "/" + ready.panels + " videos"
+                      : "已选用 " +
+                        ready.adoptedVideos +
+                        " / " +
+                        ready.panels +
+                        " 镜"
+                    : null}
+                </span>
+              </div>
+            )}
+            <div
+              key={(selectedEpisode?.id ?? "new") + (canvasOpen ? "canvas" : activeStage)}
+              className={cn("studio-enter min-h-0 flex-1", canvasOpen ? "overflow-hidden" : "overflow-auto")}
             >
-              在画布中打开此镜头
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant={inspectorVisible ? "secondary" : "ghost"}
-            onClick={() =>
-              inspectorVisible
-                ? (setActivityOpen(false), setInspectorCollapsed(true))
-                : openActivity()
-            }
-          >
-            导演助手与任务
-          </Button>
-          {!canvasOpen && <DirectorWorkflowBar stage={activeStage} locale={locale} onSelect={(stageId) => updateSelection({ stageId })} compact />}
-        </div>
-
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <aside
-            className={
-              canvasOpen ? "hidden" : "hidden w-64 shrink-0 border-r lg:block"
-            }
-          >
-            {sidebar}
-          </aside>
-
-          <main
-            className={
-              canvasOpen
-                ? "min-h-0 min-w-0 flex-1 overflow-hidden"
-                : fixedHeightWorkspace
-                  ? "min-h-0 min-w-0 flex-1 overflow-y-auto xl:overflow-hidden"
-                  : "min-h-0 min-w-0 flex-1 overflow-y-auto"
-            }
-          >
-            {packageSync.error && packageSync.key === packageSyncKey && (
-              <div role="alert" className="flex flex-wrap items-center gap-3 border-b px-5 py-3 text-sm">
-                <p className="min-w-0 flex-1 text-destructive">{packageSync.error}</p>
-                <Button size="sm" variant="outline" onClick={() => setPackageSyncRevision(value => value + 1)}>{copy.retry}</Button>
-                <Button size="sm" variant="outline" onClick={() => setActivityOpen(true)}>{locale === "en" ? "View tasks" : "查看制作任务"}</Button>
-              </div>
-            )}
-            {packageSyncPending ? (
-              <div className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground" role="status">
-                <LoaderCircle className="size-4 animate-spin" />
-                {locale === "en" ? "Connecting existing package material…" : "正在接入已有场次、分镜提示词与台词…"}
-              </div>
-            ) : canvasOpen && selectedEpisode ? (
-              <CanvasWorkspace
-                key={selectedEpisode.id}
-                projectId={projectId}
-                episodeId={selectedEpisode.id}
-                onSelectEpisode={changeCanvasEpisode}
-                imageModels={imageModels}
-                videoModels={videoModels}
-                lipSyncModels={lipSyncModels}
-                snapshot={snapshot}
-                locale={locale}
-                focusedPanelId={searchParams.get("panel") ?? undefined}
-                onContextChange={setSelection}
-                onSelectionsChange={setCanvasSelections}
-                registerSelectNode={(handler) => {
-                  selectCanvasNode.current = handler;
-                }}
-                registerEditPanel={(handler) => {
-                  editCanvasPanel.current = handler;
-                }}
-                onOpenStage={(stageId) => void updateSelection({ stageId })}
-                onOpenPanel={(panelId) => void openPanel(panelId)}
-                onRefresh={() => refresh()}
-                registerBeforeLeave={(handler) => {
-                  beforeCanvasLeave.current = handler;
-                }}
-              />
-            ) : selectedStage?.id === "writing" && selectedEpisode ? (
-              <WritingWorkspace
-                canContinueOriginal={selectedEpisode.episodeNumber > 1 && Boolean(deliverables?.deliverables.some(row => {
-                  const adoption = row.payload.adoption as { episodeIds?: string[] } | undefined;
-                  return row.payload.packageFormat === "cyanyi-story-package-v1" && ["approved", "locked"].includes(row.status) &&
-                    adoption?.episodeIds?.includes(selectedEpisode.id);
-                }))}
-                analysisModelId={analysisModelId}
-                onAnalysisModelChange={changeAnalysisModel}
-                episode={selectedEpisode}
-                locale={locale}
-                models={analysisModels}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-              />
-            ) : selectedStage?.id === "assets" ? (
-              <AssetsWorkspace
-                analysisModels={analysisModels}
-                imageModels={imageModels}
-                locale={locale}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-              />
-            ) : selectedStage?.id === "storyboard" && selectedEpisode ? (
-              <StoryboardWorkspace
-                focusedPanelId={searchParams.get("panel") ?? undefined}
-                analysisModelId={analysisModelId}
-                models={analysisModels}
-                onAnalysisModelChange={changeAnalysisModel}
-                episode={selectedEpisode}
-                locale={locale}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-              />
-            ) : selectedStage?.id === "shots" && selectedEpisode ? (
-              <ShotsWorkspace
-                focusedPanelId={searchParams.get("panel") ?? undefined}
-                analysisModels={analysisModels}
-                episode={selectedEpisode}
-                imageModels={imageModels}
-                locale={locale}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-                videoModels={videoModels}
-              />
-            ) : selectedStage?.id === "audio" && selectedEpisode ? (
-              <AudioWorkspace
-                analysisModels={analysisModels}
-                audioModels={audioModels}
-                episode={selectedEpisode}
-                lipSyncModels={lipSyncModels}
-                locale={locale}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-              />
-            ) : selectedStage?.id === "delivery" && selectedEpisode ? (
-              <DeliveryWorkspace
-                episode={selectedEpisode}
-                locale={locale}
-                onContextChange={setSelection}
-                onRefresh={() => refresh()}
-                snapshot={snapshot}
-                videoModels={videoModels}
-              />
-            ) : selectedStage ? (
-              <StageOverview
-                episode={selectedEpisode}
-                locale={locale}
-                snapshot={snapshot}
-                stage={selectedStage}
-              />
-            ) : (
-              <Empty className="h-full rounded-none border-0">
-                <EmptyTitle>{copy.selectEpisode}</EmptyTitle>
-              </Empty>
-            )}
+              {packageSync.error && packageSync.key === packageSyncKey && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-3 border-b px-5 py-3 text-sm"
+                >
+                  <p className="min-w-0 flex-1 text-destructive">
+                    {packageSync.error}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPackageSyncRevision((value) => value + 1)}
+                  >
+                    {copy.retry}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActivityTab("operations")}
+                  >
+                    {locale === "en" ? "View tasks" : "查看制作任务"}
+                  </Button>
+                </div>
+              )}
+              {packageSyncPending && (activeStage !== "writing" || canvasOpen) ? (
+                <div
+                  className="flex min-h-64 items-center justify-center gap-2 text-sm text-muted-foreground"
+                  role="status"
+                >
+                  <LoaderCircle className="size-4 animate-spin" />
+                  {locale === "en"
+                    ? "Connecting existing package material…"
+                    : "正在接入已有场次、分镜提示词与台词…"}
+                </div>
+              ) : canvasOpen && selectedEpisode ? (
+                <CanvasWorkspace
+                  key={selectedEpisode.id}
+                  projectId={projectId}
+                  episodeId={selectedEpisode.id}
+                  onSelectEpisode={changeCanvasEpisode}
+                  imageModels={imageModels}
+                  videoModels={videoModels}
+                  lipSyncModels={lipSyncModels}
+                  snapshot={snapshot}
+                  locale={locale}
+                  focusedPanelId={searchParams.get("panel") ?? undefined}
+                  onContextChange={setSelection}
+                  onSelectionsChange={setCanvasSelections}
+                  registerSelectNode={(handler) => {
+                    selectCanvasNode.current = handler;
+                  }}
+                  registerEditPanel={(handler) => {
+                    editCanvasPanel.current = handler;
+                  }}
+                  onOpenStage={(stageId) => void updateSelection({ stageId })}
+                  onOpenPanel={(panelId) => void openPanel(panelId)}
+                  onRefresh={() => refresh()}
+                  registerBeforeLeave={(handler) => {
+                    beforeCanvasLeave.current = handler;
+                  }}
+                />
+              ) : selectedStage?.id === "writing" && selectedEpisode ? (
+                <WritingWorkspace
+                  onDiscussText={discussText}
+                  scriptSetup={<ScriptSetupDialog
+                    locale={locale}
+                    initialSetup={director.setup}
+                    adoptedSetup={director.adopted}
+                    projectArtStyle={snapshot.project.config.artStyle}
+                    projectSeconds={snapshot.project.config.episodeTargetDurationSeconds}
+                    applyLabel={locale === "en" ? "Discuss with director" : "带入导演助手"}
+                    onApply={discussSetup}
+                  />}
+                  onSaveCopy={async (novelText) => {
+                    const suffix = locale === "en" ? " (copy)" : "（修订稿）";
+                    const copy = await createEpisode({
+                      name:
+                        selectedEpisode.name.slice(0, 160 - suffix.length) +
+                        suffix,
+                      novelText,
+                    });
+                    episodeCreated(copy);
+                  }}
+                  draft={drafts[selectedEpisode.id]}
+                  onDraft={(value) =>
+                    setDrafts((previous) => ({
+                      ...previous,
+                      [selectedEpisode.id]: value,
+                    }))
+                  }
+                  onStartShots={startShots}
+                  onActivity={openActivity}
+                  focusedPanelId={searchParams.get("panel") ?? undefined}
+                  focusedClipId={searchParams.get("scene") ?? undefined}
+                  onSceneChange={selectScene}
+                  syncing={packageSyncPending}
+                  onConfigure={configureModel}
+                  canContinueOriginal={
+                    selectedEpisode.episodeNumber > 1 &&
+                    Boolean(
+                      deliverables?.deliverables.some((row) => {
+                        const adoption = row.payload.adoption as
+                          | { episodeIds?: string[] }
+                          | undefined;
+                        return (
+                          row.payload.packageFormat ===
+                            "cyanyi-story-package-v1" &&
+                          ["approved", "locked"].includes(row.status) &&
+                          adoption?.episodeIds?.includes(selectedEpisode.id)
+                        );
+                      }),
+                    )
+                  }
+                  analysisModelId={analysisModelId}
+                  onAnalysisModelChange={changeAnalysisModel}
+                  episode={selectedEpisode}
+                  locale={locale}
+                  models={analysisModels}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                />
+              ) : selectedStage?.id === "assets" ? (
+                <AssetsWorkspace
+                  episodeId={selectedEpisode?.id}
+                  focusedAssetId={searchParams.get("asset") ?? undefined}
+                  onSelectAsset={id => {
+                    const params = new URLSearchParams(window.location.search);
+                    if (id) params.set("asset", id);
+                    else params.delete("asset");
+                    window.history.replaceState(null, "", pathname + "?" + params);
+                  }}
+                  onReturnShot={searchParams.has("fromShot") && searchParams.has("panel")
+                    ? () => void updateSelection({ stageId: "shots" }) : undefined}
+                  extractEpisodeId={
+                    selectedEpisode?.novelText?.trim() &&
+                    !ready?.structuredScript &&
+                    !ready?.storyboard &&
+                    drafts[selectedEpisode.id] === undefined
+                      ? selectedEpisode.id
+                      : undefined
+                  }
+                  modelId={analysisModelId}
+                  onModelChange={changeAnalysisModel}
+                  onConfigure={configureModel}
+                  analysisModels={analysisModels}
+                  imageModels={imageModels}
+                  locale={locale}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                />
+              ) : selectedStage?.id === "storyboard" && selectedEpisode ? (
+                <StoryboardWorkspace
+                  key={selectedEpisode.id}
+                  onPanelChange={selectPanel}
+                  onProduce={openPanel}
+                  onConfigure={configureModel}
+                  focusedPanelId={searchParams.get("panel") ?? undefined}
+                  analysisModelId={analysisModelId}
+                  models={analysisModels}
+                  onAnalysisModelChange={changeAnalysisModel}
+                  episode={selectedEpisode}
+                  locale={locale}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                />
+              ) : selectedStage?.id === "shots" && selectedEpisode ? (
+                <ShotsWorkspace
+                  key={selectedEpisode.id}
+                  draftOwner={user.id}
+                  initialKind={searchParams.get("media") === "image" ? "image" : "video"}
+                  initialPreview={searchParams.get("preview") === "1"}
+                  onOpenAudio={(panelId, media) =>
+                    void updateSelection({ stageId: "audio", panelId, media, returnToShot: true })}
+                  onOpenAsset={(assetId, panelId, media) =>
+                    void updateSelection({ stageId: "assets", assetId, panelId, media, returnToShot: true })}
+                  onKindChange={kind => {
+                    const params = new URLSearchParams(window.location.search);
+                    params.delete("preview");
+                    if (kind === "video") params.delete("media");
+                    else params.set("media", kind);
+                    window.history.replaceState(null, "", pathname + "?" + params);
+                  }}
+                  onConfigure={configureModel}
+                  onPanelChange={selectPanel}
+                  onEditStoryboard={() =>
+                    void updateSelection({ stageId: "storyboard" })
+                  }
+                  focusedPanelId={searchParams.get("panel") ?? undefined}
+                  analysisModels={analysisModels}
+                  episode={selectedEpisode}
+                  imageModels={imageModels}
+                  locale={locale}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                  videoModels={videoModels}
+                />
+              ) : selectedStage?.id === "audio" && selectedEpisode ? (
+                <AudioWorkspace
+                  key={selectedEpisode.id + (searchParams.get("panel") ?? "")}
+                  focusedPanelId={searchParams.has("fromShot") ? searchParams.get("panel") ?? undefined : undefined}
+                  onReturnShot={searchParams.has("fromShot") && searchParams.has("panel")
+                    ? () => void updateSelection({ stageId: "shots" }) : undefined}
+                  analysisModels={analysisModels}
+                  audioModels={audioModels}
+                  episode={selectedEpisode}
+                  lipSyncModels={lipSyncModels}
+                  locale={locale}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                />
+              ) : selectedStage?.id === "delivery" && selectedEpisode ? (
+                <DeliveryWorkspace
+                  onOpenPanel={(panelId, preview) => void updateSelection({
+                    stageId: panelId ? "shots" : "storyboard", panelId, preview, media: "video",
+                  })}
+                  episode={selectedEpisode}
+                  locale={locale}
+                  onContextChange={setSelection}
+                  onRefresh={() => refresh()}
+                  snapshot={snapshot}
+                  videoModels={videoModels}
+                />
+              ) : (
+                <ProjectStart
+                  savedSetup={director.setup}
+                  onSaveSetup={setup => director.apply(setup, "save")}
+                  onDiscuss={discussSetup}
+                  onDiscussText={discussText}
+                  draft={projectDraft}
+                  onDraft={setProjectDraft}
+                  snapshot={snapshot}
+                  locale={locale}
+                  models={analysisModels}
+                  modelId={analysisModelId}
+                  onModelChange={changeAnalysisModel}
+                  createEpisode={createEpisode}
+                  onCreated={episodeCreated}
+                  onRefresh={refreshStudioData}
+                  onActivity={openActivity}
+                  onConfigure={configureModel}
+                />
+              )}
+            </div>
           </main>
 
           <aside
+            id="studio-activity"
             aria-label={
               locale === "en" ? "Director and tasks" : "导演助手与任务"
             }
-            className={
-              inspectorVisible
-                ? "flex h-[48%] min-h-0 w-full shrink-0 flex-col border-t bg-background md:h-auto md:w-80 md:border-t-0 md:border-l xl:w-96"
-                : "hidden"
-            }
+            inert={!activityOpen}
+            className={cn("studio-dock min-h-0 min-w-0 shrink-0 overflow-hidden bg-[var(--canvas)]",
+              activityOpen ? expanded ? "w-full lg:w-[clamp(26rem,42vw,40rem)]" : "w-full lg:w-96" : "w-0 max-lg:hidden")}
           >
-            <header className="flex h-10 shrink-0 items-center justify-between border-b px-3">
-              <span className="text-xs font-medium">
-                {copy.productionActivity}
-              </span>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={copy.close}
-                onClick={() => {
-                  setActivityOpen(false);
-                  setInspectorCollapsed(true);
-                  const params = new URLSearchParams(searchParams.toString());
-                  params.delete("task");
-                  params.delete("run");
-                  router.replace(`${pathname}?${params}`, { scroll: false });
-                }}
-              >
-                <X className="size-4" />
-              </Button>
-            </header>
-            <div className="min-h-0 flex-1">
+            <div className={cn("h-full w-full lg:border-l", expanded ? "lg:w-[clamp(26rem,42vw,40rem)]" : "lg:w-96")}>
               <StudioInspector
-                analysisModelId={analysisModelId}
+                activeTab={activityTab ?? "agent"}
+                onTabChange={selectActivity}
+                onClose={closeActivity}
+                expanded={expanded}
+                onExpand={() => setExpanded(value => !value)}
+                director={director}
+                analysisModelId={analysisModels.some(model => model.id === directorModelId) ? directorModelId : analysisModelId}
                 context={inspectorContext}
                 locale={locale}
                 models={analysisModels}
-                onAnalysisModelChange={changeAnalysisModel}
+                onAnalysisModelChange={setDirectorModelId}
                 onRefresh={refreshStudioData}
                 snapshot={snapshot}
                 selections={canvasOpen ? canvasSelections : undefined}

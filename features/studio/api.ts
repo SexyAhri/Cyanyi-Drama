@@ -1,4 +1,8 @@
 import type { MediaTask } from "@/lib/media/task-contract";
+import type { CreateProjectInput } from "@/lib/projects/creation";
+import type { StoryProgress } from "@/lib/workflow/story-progress";
+import type { StorySetup } from "@/lib/studio/production-input";
+import { getAutoDlWorkflow } from "@/lib/providers/media/autodl-comfyui-workflows";
 import { cachedStudioRequest, invalidateStudioCache, writeStudioCache } from "./request-cache";
 import { restoreWorkspaceEpisodeText } from "./workspace-episode-text";
 import {
@@ -85,13 +89,10 @@ export class StudioApiError extends Error {
 export async function listStudioProjects(search: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ page: "1", pageSize: "100" });
   if (search.trim()) params.set("search", search.trim());
-  return request<ProjectListResponse>(`/api/projects?${params}`, { signal });
+  return requestUncached<ProjectListResponse>(`/api/projects?${params}`, { signal, cache: "no-store" });
 }
 
-export async function createStudioProject(input: {
-  name: string;
-  description?: string;
-}) {
+export async function createStudioProject(input: CreateProjectInput) {
   return request<{ project: ProjectRecord }>("/api/projects", {
     body: JSON.stringify(input),
     headers: { "Content-Type": "application/json" },
@@ -104,6 +105,24 @@ export async function deleteStudioProject(projectId: string) {
     `/api/projects/${encodeURIComponent(projectId)}`,
     { method: "DELETE" },
   );
+}
+
+export async function loadStoryProgress(projectId: string, runId: string, locale: string, signal: AbortSignal) {
+  return requestUncached<StoryProgress>(
+    `/api/projects/${encodeURIComponent(projectId)}/workflows/${encodeURIComponent(runId)}/story-progress?locale=${encodeURIComponent(locale)}`,
+    { signal, cache: "no-store" },
+  );
+}
+
+export async function loadFirstEpisodeDraft(projectId: string, runId: string, signal: AbortSignal) {
+  const response = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/workflows/${encodeURIComponent(runId)}/first-episode-draft`,
+    { signal, cache: "no-store" },
+  );
+  if (response.status === 404) return null;
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("text/plain"))
+    throw new StudioApiError("FIRST_EPISODE_DRAFT_UNAVAILABLE", response.status);
+  return response.text();
 }
 
 export async function loadWorkspaceSnapshot(
@@ -203,11 +222,19 @@ export async function updateStudioProjectConfig(
   );
 }
 
-export async function loadStudioModels(signal?: AbortSignal) {
+export function loadStudioPricing(signal: AbortSignal) {
+  return requestUncached<{ prices: import("@/lib/billing/pricing-contract").ModelPriceEntry[] }>(
+    "/api/billing/prices", { signal, cache: "no-store" },
+  );
+}
+
+export async function loadStudioModels(signal?: AbortSignal, force = false) {
   const result = await request<{
     channels: Array<{
       id: string;
       name: string;
+      protocol?: string;
+      providerKey?: string;
       models: Array<{
         catalogModelId?: string | null;
         catalogModel?: { name: string; key: string; enabled: boolean } | null;
@@ -219,11 +246,13 @@ export async function loadStudioModels(signal?: AbortSignal) {
         capabilities?: {
           modalities?: string[];
           maxDurationSeconds?: number;
+          minDurationSeconds?: number;
+          durationOptions?: number[];
           maxReferenceImages?: number;
         };
       }>;
     }>;
-  }>("/api/channels", { signal });
+  }>("/api/channels", { signal, cache: force ? "no-store" : undefined });
 
   const models = result.channels.flatMap((channel) =>
     channel.models.flatMap((model): StudioModelOption[] =>
@@ -232,6 +261,7 @@ export async function loadStudioModels(signal?: AbortSignal) {
             {
               id: `${channel.id}::${model.modelId || model.id}`,
               channelId: channel.id,
+              providerKey: channel.providerKey,
               channelName: channel.name,
               modelId: model.modelId || model.id,
               catalogModelId: model.catalogModelId,
@@ -240,6 +270,10 @@ export async function loadStudioModels(signal?: AbortSignal) {
               type: model.type,
               modalities: model.capabilities?.modalities ?? [],
               maxDurationSeconds: model.capabilities?.maxDurationSeconds,
+              minDurationSeconds: model.capabilities?.minDurationSeconds,
+              durationOptions: model.capabilities?.durationOptions,
+              requiresReference: channel.protocol === "autodl-comfyui" &&
+                ["reference-video", "first-last-video", "audio-reference-video"].includes(getAutoDlWorkflow(model.modelId)?.kind ?? ""),
               maxReferenceImages: model.capabilities?.maxReferenceImages,
             },
           ]
@@ -442,17 +476,7 @@ export async function generateStudioStoryPackage(
     channelId: string;
     model: string;
     locale: "zh" | "en";
-    setup: {
-      storyIdea: string;
-      genres: string[];
-      audience: string[];
-      characters: string[];
-      eras: string[];
-      hooks: string[];
-      artStyle: string;
-      episodeCount: number;
-      structure: string;
-    };
+    setup: StorySetup;
   },
   onProgress?: (progress: { delta?: string; status?: string }) => void,
 ): Promise<{ submitted: true; workflowId: string; status: string; reused: boolean }> {
@@ -910,14 +934,39 @@ export async function loadStudioStoryboard(
   );
 }
 
+function storyboardHistoryUrl(projectId: string, episodeId: string) {
+  return `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/history`;
+}
+
+export type StudioStoryboardRevision = {
+  id: string;
+  version: number;
+  createdAt: string;
+  shotCount: number;
+};
+
+export function loadStoryboardRevisions(projectId: string, episodeId: string, signal: AbortSignal) {
+  return request<{ revisions: StudioStoryboardRevision[] }>(
+    storyboardHistoryUrl(projectId, episodeId), { signal, cache: "no-store" },
+  );
+}
+
+export function restoreStoryboardRevision(projectId: string, episodeId: string, revisionId: string, expectedVersion: number) {
+  return request<{ shotCount: number; missingAssets: number }>(storyboardHistoryUrl(projectId, episodeId), {
+    body: JSON.stringify({ revisionId, expectedVersion }),
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+  });
+}
+
 export async function saveStudioStoryboard(
   projectId: string,
   episodeId: string,
   input: {
-    expectedVersion?: number;
+    expectedVersion?: number | null;
     status: string;
     sourceHash: string | null;
-    panels: StudioStoryboardPanel[];
+    panels: Array<Pick<StudioStoryboardPanel, "panelIndex"> & Partial<StudioStoryboardPanel>>;
   },
 ) {
   return request<StudioStoryboardData>(
@@ -933,7 +982,7 @@ export async function saveStudioStoryboard(
 export async function startStudioStoryboardWorkflow(
   projectId: string,
   episodeId: string,
-  input: { locale: "en" | "zh"; channelId?: string; model?: string },
+  input: { locale: "en" | "zh"; channelId?: string; model?: string; options?: { reviewStoryboard?: boolean } },
 ) {
   return request<{ workflow: WorkflowRunSummary; reused: boolean }>(
     `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard`,

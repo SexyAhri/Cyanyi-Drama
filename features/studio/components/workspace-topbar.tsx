@@ -3,18 +3,18 @@
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
-  BellDot,
+  ChevronDown,
+  Clapperboard,
+  ListChecks,
   Languages,
   ListTree,
   LoaderCircle,
   MoreHorizontal,
   RefreshCw,
   Settings,
-  SunMoon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useTheme } from "next-themes";
 import { toast } from "sonner";
 
 import {
@@ -25,7 +25,7 @@ import {
 } from "@/components/agent/shell";
 import { AuthAccountMenu } from "@/components/auth/account-menu";
 import { ProductNavigation } from "@/components/navigation/product-navigation";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { ThemeChoices, ThemeToggle } from "@/components/theme-toggle";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -46,6 +46,7 @@ import {
 import { getStudioCopy } from "../i18n";
 import { updateStudioProjectConfig } from "../api";
 import type { StudioLocale } from "../types";
+import type { InspectorTab } from "../inspector/studio-inspector";
 
 export function WorkspaceTopbar({
   episodeName,
@@ -54,7 +55,9 @@ export function WorkspaceTopbar({
   isRefreshing,
   locale,
   onLocaleChange,
+  activityTab,
   onOpenActivity,
+  onModelsChange,
   onOpenEpisodes,
   onProjectConfigChange,
   onRefresh,
@@ -69,7 +72,9 @@ export function WorkspaceTopbar({
   isRefreshing: boolean;
   locale: StudioLocale;
   onLocaleChange: () => void;
-  onOpenActivity: () => void;
+  activityTab: InspectorTab | null;
+  onOpenActivity: (tab: InspectorTab) => void;
+  onModelsChange: () => void;
   onOpenEpisodes: () => void;
   onProjectConfigChange: () => Promise<unknown> | void;
   onRefresh: () => void;
@@ -184,7 +189,7 @@ export function WorkspaceTopbar({
 
   return (
     <>
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background px-2 sm:px-3">
+      <header className="flex h-12 shrink-0 items-center gap-1 border-b bg-background px-2 sm:px-3">
         <Tooltip>
           <TooltipTrigger
             render={
@@ -200,30 +205,25 @@ export function WorkspaceTopbar({
           <TooltipContent>{copy.backToProjects}</TooltipContent>
         </Tooltip>
 
+        {episodeName && (
+          <>
+            <span className="hidden max-w-[24vw] truncate text-sm font-semibold sm:block">{projectName}</span>
+            <span className="hidden text-border sm:block">/</span>
+          </>
+        )}
         <Button
           aria-label={copy.openEpisodes}
-          className="lg:hidden"
+          title={copy.openEpisodes}
+          className="min-w-0 max-w-[46vw] shrink gap-1 px-1 sm:max-w-[24vw] sm:gap-2 sm:px-2"
           onClick={onOpenEpisodes}
-          size="icon"
-          type="button"
+          size="sm"
           variant="ghost"
         >
-          <ListTree className="size-4" />
+          <ListTree className="size-4 shrink-0" />
+          <span className="truncate">{episodeName || projectName}</span>
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
         </Button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2 text-sm">
-            <span className="truncate font-semibold">{projectName}</span>
-            {episodeName ? (
-              <>
-                <span className="text-border">/</span>
-                <span className="hidden truncate text-muted-foreground sm:inline">
-                  {episodeName}
-                </span>
-              </>
-            ) : null}
-          </div>
-        </div>
+        <div className="flex-1" />
 
         <div className="flex shrink-0 items-center gap-0.5">
           <div className="hidden md:block">
@@ -268,14 +268,29 @@ export function WorkspaceTopbar({
             </Tooltip>
           </div>
           <Button
-            aria-label={copy.openActivity}
-            className="xl:hidden"
-            onClick={onOpenActivity}
-            size="icon"
-            type="button"
-            variant="ghost"
+            aria-expanded={activityTab === "agent"}
+            aria-controls="studio-activity"
+            aria-label={locale === "en" ? "Director" : "导演助手"}
+            title={locale === "en" ? "Director" : "导演助手"}
+            onClick={() => onOpenActivity("agent")}
+            size="sm"
+            variant={activityTab === "agent" ? "secondary" : "ghost"}
           >
-            <BellDot className="size-4" />
+            <Clapperboard className="size-4 text-primary" />
+            <span className="hidden lg:inline">{locale === "en" ? "Director" : "导演助手"}</span>
+          </Button>
+          <Button
+            aria-expanded={activityTab === "operations"}
+            aria-controls="studio-activity"
+            aria-label={locale === "en" ? "Tasks" : "任务"}
+            title={locale === "en" ? "Tasks" : "任务"}
+            className="hidden sm:inline-flex"
+            onClick={() => onOpenActivity("operations")}
+            size="sm"
+            variant={activityTab === "operations" ? "secondary" : "ghost"}
+          >
+            <ListChecks className="size-4" />
+            <span className="hidden xl:inline">{locale === "en" ? "Tasks" : "任务"}</span>
           </Button>
           <div
             aria-hidden="true"
@@ -287,7 +302,7 @@ export function WorkspaceTopbar({
             locale={locale}
           />
           <div className="hidden md:block">
-            <ThemeToggle label={copy.theme} />
+            <ThemeToggle label={copy.theme} locale={locale} />
           </div>
           <div className="hidden md:block">
             <Tooltip>
@@ -321,7 +336,10 @@ export function WorkspaceTopbar({
       <AgentSettingsDialog
         copy={shellCopy}
         models={runtime.models}
-        onModelsChange={runtime.addChannelModels}
+        onModelsChange={(update) => {
+          runtime.addChannelModels(update);
+          onModelsChange();
+        }}
         onOpenChange={changeSettingsOpen}
         onRuntimeConnectionChange={runtime.setConnection}
         onRuntimeConnectionClear={runtime.clearConnection}
@@ -360,7 +378,6 @@ function MobileWorkspaceActions({
   onRefresh: () => void;
 }) {
   const copy = getStudioCopy(locale);
-  const { resolvedTheme, setTheme } = useTheme();
   const moreActions = locale === "zh-CN" ? "更多操作" : "More actions";
 
   return (
@@ -392,19 +409,12 @@ function MobileWorkspaceActions({
           )}
           {copy.refresh}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() =>
-            setTheme(resolvedTheme === "dark" ? "light" : "dark")
-          }
-        >
-          <SunMoon />
-          {copy.theme}
-        </DropdownMenuItem>
         <DropdownMenuItem onClick={onLocaleChange}>
           <Languages />
           {copy.language}
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <ThemeChoices label={copy.theme} locale={locale} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

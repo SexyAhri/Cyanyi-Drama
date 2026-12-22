@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { StudioStageState } from "../types";
 
-import { getStageNavigationTarget, stageProgressLabel } from "./stage-navigation";
+import { getStageNavigationTarget, stageProgressLabel, studioNavigationStep } from "./stage-navigation";
 
 describe("stage navigation keyboard behavior", () => {
+  it("opens old shot design and production links under the same primary tab", () => {
+    expect(studioNavigationStep("storyboard")).toBe("shots");
+    expect(studioNavigationStep("shots")).toBe("shots");
+    expect(studioNavigationStep("delivery")).toBe("delivery");
+    expect(getStageNavigationTarget(3, "ArrowRight", 4)).toBe(0);
+  });
   it("labels server-derived stage totals and partial failures", () => {
     const stage = {
       id: "shots", status: "running", completedTasks: 18, failedTasks: 2, totalTasks: 24,

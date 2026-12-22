@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import type { StoryPackage } from "@/lib/production/story-package-contract";
 
 import { getStudioStageStates } from "../stage-state";
-import { getStudioCopy } from "../i18n";
+import { getStageStatusCopy, getStudioCopy } from "../i18n";
 import type {
   ProductionDeliverableCatalog,
   ProductionDeliverableRecord,
@@ -127,6 +127,13 @@ export function EpisodeSidebar({
       label: locale === "en" ? "Prop design" : "道具设计",
       tab: "props" as const,
     },
+    ...(storyPackage && !showDossier
+      ? [{
+          icon: ScrollText,
+          label: locale === "en" ? "Episode 1 draft" : "首集策划稿",
+          tab: "episode" as const,
+        }]
+      : []),
   ];
 
   return (
@@ -151,7 +158,7 @@ export function EpisodeSidebar({
       </div>
 
       <ScrollArea className="min-h-0 flex-1" scrollbarClassName="hidden">
-        <section className="border-b px-2 py-3">
+        {hasMaterials && <section className="border-b px-2 py-3">
           <h3 className="px-2 pb-1.5 text-[11px] font-semibold text-muted-foreground">
             {locale === "en" ? "Story materials" : "故事资料"}
           </h3>
@@ -189,60 +196,17 @@ export function EpisodeSidebar({
               </button>
             ))}
           </div>
-          {!hasMaterials ? (
-            <p className="px-2.5 pt-1.5 text-[10px] leading-4 text-muted-foreground">
-              {locale === "en"
-                ? "Generate a package to fill these sections."
-                : "上传后可建立原著资料，也可让导演助手“建立原著改编资料”；原创内容使用策划包。"}
-            </p>
-          ) : null}
-        </section>
+        </section>}
 
         <section className="px-2 py-3">
-          <div className="flex items-center justify-between px-2 pb-1.5">
-            <button
-              aria-current={
-                storyPackageOpen && storyPackageTab === "episode"
-                  ? "page"
-                  : undefined
-              }
-              className={cn(
-                "flex items-center gap-2 text-[11px] font-semibold text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50",
-                storyPackageOpen && storyPackageTab === "episode" &&
-                  "text-foreground",
-              )}
-              disabled={!storyPackage}
-              onClick={() => openStoryPackage("episode")}
-              type="button"
-            >
-              <ScrollText className="size-3.5" />
+          {storyPackage && episodes.length > 0 && (
+            <h3 className="flex items-center justify-between px-2 pb-1.5 text-[11px] font-semibold text-muted-foreground">
               {locale === "en" ? "Episode scripts" : "分集剧本"}
-            </button>
-            <span className="text-[10px] text-muted-foreground">
-              {episodes.length || storyPackage?.format.episodeCount || 0}
-            </span>
-          </div>
-          {storyPackage ? (
-            <button
-              className="mb-1 flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60"
-              onClick={() => openStoryPackage("episode")}
-              type="button"
-            >
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border bg-background font-mono text-[10px]">
-                01
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">
-                  {storyPackage.firstEpisode.title}
-                </span>
-                <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
-                  {locale === "en" ? "Package draft" : "策划包正文"}
-                </span>
-              </span>
-            </button>
-          ) : null}
+              <span className="text-[10px] tabular-nums">{episodes.length}</span>
+            </h3>
+          )}
           {episodes.length ? (
-            <div className="space-y-1 p-2">
+            <div className="space-y-1">
               {episodes.length > pageSize ? <>
                 <Input aria-label={locale === "en" ? "Search episodes" : "搜索分集"}
                   placeholder={locale === "en" ? "Episode number or title" : "集数或标题"}
@@ -265,6 +229,13 @@ export function EpisodeSidebar({
                   episode.id,
                 )[0];
                 const active = episode.id === selectedEpisodeId;
+                const writing = writingState.workflow;
+                const partial = writing?.storyPhaseCount && writing.status !== "succeeded";
+                const emptyLabel = partial
+                  ? locale === "en" ? "Draft available" : "已有草稿"
+                  : writing && ["running", "queued", "paused", "blocked", "failed"].includes(writing.status)
+                    ? getStageStatusCopy(locale, writingState.status)
+                    : copy.notStarted;
                 return (
                   <button
                     aria-current={active ? "page" : undefined}
@@ -293,7 +264,7 @@ export function EpisodeSidebar({
                         />
                         {episode.novelText
                           ? `${episode.novelText.length.toLocaleString()} ${copy.characters}`
-                          : copy.notStarted}
+                          : emptyLabel}
                       </span>
                     </span>
                   </button>

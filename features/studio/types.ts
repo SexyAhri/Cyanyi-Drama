@@ -14,6 +14,7 @@ import type {
   ProjectRecord,
 } from "@/lib/projects/types";
 import type { StoryPackage } from "@/lib/production/story-package-contract";
+import type { StorySetup } from "@/lib/studio/production-input";
 
 export type StudioLocale = "en" | "zh-CN";
 
@@ -53,7 +54,10 @@ export type StudioMediaTask = MediaTask & {
 };
 
 export type WorkflowRunSummary = {
+  storySetup?: StorySetup;
+  storyPhaseCount?: number;
   id: string;
+  hasFirstEpisodeDraft?: boolean;
   traceId: string;
   spanId: string;
   projectId: string;
@@ -83,6 +87,7 @@ export type StudioModelOption = {
   catalogModelId?: string | null;
   catalogModel?: { name: string; key: string; enabled: boolean } | null;
   id: string;
+  providerKey?: string;
   channelId: string;
   channelName: string;
   modelId: string;
@@ -90,6 +95,9 @@ export type StudioModelOption = {
   type: string;
   modalities: string[];
   maxDurationSeconds?: number;
+  minDurationSeconds?: number;
+  durationOptions?: number[];
+  requiresReference?: boolean;
   maxReferenceImages?: number;
 };
 
@@ -107,6 +115,7 @@ export type ProductionClipRecord = {
   locations: string[];
   props: string[];
   shotCount: number | null;
+  storyboardPanels?: { id: string; panelIndex: number }[];
   status: string;
   createdAt: string;
   updatedAt: string;
@@ -248,6 +257,7 @@ export type EpisodeSplitResult = {
 };
 
 export type EpisodeSourceListResult = {
+  hasProduction?: boolean;
   activeSourceId: string | null;
   activeSourceKind: "original" | "adapted";
   sources: EpisodeSourceVersionRecord[];

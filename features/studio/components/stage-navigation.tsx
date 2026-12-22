@@ -1,116 +1,127 @@
 import {
   AudioLines,
   BookOpenText,
-  Boxes,
-  Film,
-  PanelsTopLeft,
+  Clapperboard,
+  Download,
+  Network,
   UsersRound,
 } from "lucide-react";
-
 import { cn } from "@/lib/utils";
-
-import { getStageCopy, getStudioCopy } from "../i18n";
-import type {
-  StudioLocale,
-  StudioStageId,
-  StudioStageState,
-} from "../types";
-import { StatusIndicator } from "./status-indicator";
+import { Button } from "@/components/ui/button";
+import { getStudioCopy } from "../i18n";
+import type { StudioLocale, StudioStageId, StudioStageState } from "../types";
 
 const NAVIGATION_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End"]);
 
-const icons = {
-  writing: BookOpenText,
-  assets: UsersRound,
-  storyboard: PanelsTopLeft,
-  shots: Film,
-  audio: AudioLines,
-  delivery: Boxes,
-} as const;
+const steps = [
+  { id: "writing", icon: BookOpenText, zh: "剧本", en: "Script" },
+  { id: "assets", icon: UsersRound, zh: "资产", en: "Assets" },
+  { id: "shots", icon: Clapperboard, zh: "分镜与视频", en: "Shots" },
+  { id: "delivery", icon: Download, zh: "导出", en: "Export" },
+] as const;
+
+export function studioNavigationStep(stage: StudioStageId) {
+  return stage === "storyboard" ? "shots" : stage;
+}
 
 export function StageNavigation({
   activeStage,
   locale,
   onSelect,
   stages,
+  canvasOpen,
+  onCanvas,
+  hasEpisode,
 }: {
   activeStage: StudioStageId;
   locale: StudioLocale;
   onSelect: (stageId: StudioStageId) => void;
   stages: StudioStageState[];
+  canvasOpen: boolean;
+  onCanvas: () => void;
+  hasEpisode: boolean;
 }) {
-  const copy = getStudioCopy(locale);
+  const en = locale === "en";
+  const current = studioNavigationStep(activeStage);
   return (
-    <nav
-      aria-label={copy.productionStages}
-      className="shrink-0 overflow-x-auto border-b bg-background"
-    >
-      <div className="mx-auto flex h-14 min-w-max items-stretch px-2 sm:px-4">
-        {stages.map((stage, index) => {
-          const Icon = icons[stage.id];
-          const label = getStageCopy(locale, stage.id);
-          const active = activeStage === stage.id;
+    <div className="flex h-11 shrink-0 items-center gap-1 border-b bg-background px-1 sm:px-4">
+      <nav
+        aria-label={getStudioCopy(locale).productionStages}
+        className="flex h-full min-w-0 flex-1 items-stretch"
+      >
+        {steps.map(({ id, icon: Icon, zh, en: english }, index) => {
+          const active = !canvasOpen && current === id;
+          const status = stages.find((stage) => stage.id === id);
           return (
             <button
+              key={id}
+              disabled={!hasEpisode && (id === "shots" || id === "delivery")}
               aria-current={active ? "step" : undefined}
+              type="button"
+              title={
+                status
+                  ? (stageProgressLabel(status, locale) ?? undefined)
+                  : undefined
+              }
               className={cn(
-                "relative flex min-w-24 items-center justify-center gap-2 border-b-2 px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset sm:min-w-32",
+                "relative flex grow items-center justify-center gap-2 whitespace-nowrap border-b-2 px-1 text-xs font-medium transition-colors hover:text-foreground focus-visible:outline-ring disabled:opacity-50 sm:grow-0 sm:px-6 sm:text-sm",
                 active
-                  ? "border-foreground text-foreground"
-                  : "border-transparent",
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground",
               )}
-              key={stage.id}
-              onClick={() => onSelect(stage.id)}
+              onClick={() => onSelect(id)}
               onKeyDown={(event) => {
                 if (!NAVIGATION_KEYS.has(event.key)) return;
                 event.preventDefault();
-                const targetIndex = getStageNavigationTarget(
+                const next = getStageNavigationTarget(
                   index,
                   event.key,
-                  stages.length,
+                  hasEpisode ? steps.length : 2,
                 );
-                const buttons =
-                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-                    "button[data-stage-navigation-item]",
-                  );
-                buttons?.[targetIndex]?.focus();
-                onSelect(stages[targetIndex].id);
+                event.currentTarget.parentElement
+                  ?.querySelectorAll("button")
+                  [next]?.focus();
+                onSelect(steps[next].id);
               }}
-              data-stage-navigation-item
-              tabIndex={active ? 0 : -1}
-              type="button"
             >
-              <span className="text-[10px] text-muted-foreground">
-                {String(index + 1).padStart(2, "0")}
-              </span>
-              <Icon className="size-4" />
-              <span>{label.short}</span>
-              {stage.totalTasks > 0 ? (
-                <span
-                  aria-label={stageProgressLabel(stage, locale) ?? undefined}
-                  className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal tabular-nums text-foreground"
-                  title={stageProgressLabel(stage, locale) ?? undefined}
-                >
-                  <span aria-hidden="true">
-                    {stage.completedTasks}/{stage.totalTasks}
-                  </span>
-                  {stage.failedTasks > 0 ? (
-                    <span aria-hidden="true" className="text-destructive">
-                      +{stage.failedTasks}!
-                    </span>
-                  ) : null}
-                </span>
-              ) : null}
-              <StatusIndicator
-                compact
-                locale={locale}
-                status={stage.status}
-              />
+              <Icon className="hidden size-4 sm:block" />
+              {en ? english : zh}
             </button>
           );
         })}
+      </nav>
+      <div className="flex shrink-0 items-center gap-0.5 border-l pl-1 sm:gap-2 sm:pl-3">
+        {[
+          {
+            label: en ? "Sound" : "声音",
+            icon: AudioLines,
+            action: () => onSelect("audio"),
+            active: !canvasOpen && activeStage === "audio",
+          },
+          {
+            label: en ? "Canvas" : "画布",
+            icon: Network,
+            action: onCanvas,
+            active: canvasOpen,
+          },
+        ].map(({ label, icon: Icon, action, active }) => (
+          <Button
+            key={label}
+            className="max-sm:px-2"
+            variant={active ? "secondary" : "ghost"}
+            size="sm"
+            aria-pressed={active}
+            aria-label={label}
+            title={label}
+            disabled={!hasEpisode}
+            onClick={action}
+          >
+            <Icon className="size-4" />
+            <span className="hidden sm:inline">{label}</span>
+          </Button>
+        ))}
       </div>
-    </nav>
+    </div>
   );
 }
 
