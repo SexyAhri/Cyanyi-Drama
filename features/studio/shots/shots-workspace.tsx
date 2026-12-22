@@ -18,6 +18,7 @@ import { toast } from "sonner";
 
 import { ShotGenerator } from "./shot-generator";
 import { ShotMonitor } from "./shot-monitor";
+import { ShotLinkage } from "../shot-linkage";
 import { ShotContext } from "./shot-context";
 import { ShotFramePicker } from "./shot-frame-picker";
 import { Button } from "@/components/ui/button";
@@ -699,9 +700,10 @@ export function ShotsWorkspace({
             onCompleted={refreshAll}
             previewOpen={previewOpen}
             context={
+              <><ShotLinkage key={selectedPanel.id} projectId={projectId} panel={selectedPanel} locale={locale} onRefresh={refreshAll} />
               <ShotContext projectId={projectId} panel={selectedPanel} locale={locale} revision={revision}
                 onOpenAudio={() => onOpenAudio(selectedPanel.id, kind)}
-                onOpen={id => onOpenAsset(id, selectedPanel.id, kind)} />
+                onOpen={id => onOpenAsset(id, selectedPanel.id, kind)} /></>
             }
             monitor={
               <ShotMonitor panel={selectedPanel} kind={kind} locale={locale}

@@ -4,6 +4,9 @@ import { extensionDefaults } from "@/lib/production/story-extension-contract";
 import { getStudioAgentIntent } from "./agent-runtime";
 
 describe("director requests", () => {
+  it.each(["检查跨集道具和造型", "核对全剧口型", "制作检查", "同步外观提示"])("opens linkage review for %s", text => {
+    expect(directorIntent(text, true)).toBe("linkage");
+  });
   it.each([
     "全剧策划包现在只有20集，怎么加后面几十集策划包呢",
     "帮我把这部剧扩展到 80 集，前面 20 集不要动",

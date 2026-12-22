@@ -1,5 +1,7 @@
 "use client";
 
+import { LinkageNavigation } from "../shot-linkage";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderX, LoaderCircle, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
@@ -810,6 +812,7 @@ function WorkspaceProject({
                   snapshot={snapshot}
                 />
               ) : selectedStage?.id === "assets" ? (
+                <LinkageNavigation.Provider value={(episodeId, panelId, stageId) => void updateSelection({ episodeId, panelId, stageId })}>
                 <AssetsWorkspace
                   episodeId={selectedEpisode?.id}
                   focusedAssetId={searchParams.get("asset") ?? undefined}
@@ -839,6 +842,7 @@ function WorkspaceProject({
                   onRefresh={() => refresh()}
                   snapshot={snapshot}
                 />
+                </LinkageNavigation.Provider>
               ) : selectedStage?.id === "storyboard" && selectedEpisode ? (
                 <StoryboardWorkspace
                   key={selectedEpisode.id}

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookPlus, Clapperboard, ListChecks, ScanText } from "lucide-react";
+import { ArrowLeft, BookPlus, ScanLine, Clapperboard, ListChecks, ScanText } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { Button } from "@/components/ui/button";
 import type { DirectorTool } from "@/lib/studio/director-intent";
@@ -11,6 +11,7 @@ const tools = {
   extension: { icon: BookPlus, zh: "追加策划", en: "Extend outline", view: lazy(() => import("./director-extension").then(m => ({ default: m.DirectorExtension }))) },
   continuity: { icon: ScanText, zh: "剧本医生", en: "Script review", view: lazy(() => import("./director-continuity").then(m => ({ default: m.DirectorContinuity }))) },
   shot: { icon: Clapperboard, zh: "调整镜头", en: "Direct shot", view: lazy(() => import("./director-shot").then(m => ({ default: m.DirectorShot }))) },
+  linkage: { icon: ScanLine, zh: "制作检查", en: "Shot checks", view: lazy(() => import("../shot-linkage").then(m => ({ default: m.DirectorLinkage }))) },
   production: { icon: ListChecks, zh: "制作计划", en: "Production plan", view: lazy(() => import("./director-production").then(m => ({ default: m.DirectorProduction }))) },
 };
 
@@ -20,8 +21,8 @@ export function DirectorTools({ context, locale, snapshot, busy, onOpen, onLocat
     videoModel?: DirectorToolProps["model"];
   }) {
   const selected = context.episodeId && context.selection?.kind === "panel";
-  const order: DirectorTool[] = selected ? ["shot", "continuity", "production", "extension"]
-    : context.stageId === "writing" ? ["extension", "continuity", "production"] : ["production", "continuity", "extension"];
+  const order: DirectorTool[] = selected ? ["shot", "linkage", "continuity", "production", "extension"]
+    : context.stageId === "writing" ? ["extension", "continuity", "linkage", "production"] : ["linkage", "production", "continuity", "extension"];
   return <div className="shrink-0 px-3 pb-1">
     <div className="flex flex-wrap gap-1" role="group" aria-label={locale === "en" ? "Director tools" : "导演工具"}>
       {order.map(id => {
@@ -40,7 +41,7 @@ export function DirectorWorkbench({ tool, close, ...props }: DirectorToolProps &
   const en = props.locale === "en";
   const episode = props.snapshot.project.episodes.find(ep => ep.id === props.context.episodeId);
   const View = tools[tool].view;
-  const scope = tool === "extension" || tool === "continuity" || !episode
+  const scope = tool === "extension" || tool === "continuity" || tool === "linkage" || !episode
     ? en ? "Project" : "全项目"
     : [(en ? "Ep. " : "第 ") + episode.episodeNumber + (en ? "" : " 集"), tool === "shot" && props.context.selection?.label].filter(Boolean).join(" · ");
   return <>
