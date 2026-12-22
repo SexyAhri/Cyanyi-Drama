@@ -21,7 +21,7 @@ export default function RootLayout({
 }>) {
   return (
     <html
-      className="h-full overflow-hidden"
+      className="dark h-full overflow-hidden"
       lang="zh-CN"
       suppressHydrationWarning
     >

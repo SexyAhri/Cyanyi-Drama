@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *, .blue *));
 
 @theme inline {
   --color-background: var(--background);
@@ -52,94 +52,122 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Portals render under body, outside the recommended home surface. */
+:root,
+:root:has(main[data-recommended="light"]),
+.theme-swatch[data-palette="light"] {
+  --canvas: #f8f3ea;
+  --foreground: #332720;
+  --card: #fffcf6;
+  --muted-foreground: #725d51;
+  --primary: #a73220;
+  --primary-foreground: #fff9ec;
+  --swatch-end: #d66934;
+}
+
+.jade,
+.theme-swatch[data-palette="jade"] {
+  --canvas: #edf6f3;
+  --foreground: #133a38;
+  --card: #fafffd;
+  --muted-foreground: #426762;
+  --primary: #05675d;
+  --primary-foreground: #f2fffe;
+  --swatch-end: #11a08c;
+}
+
+.dark,
+:root:has(main[data-recommended="dark"]),
+.theme-swatch[data-palette="dark"] {
+  --canvas: #1c151e;
+  --foreground: #f9eff1;
+  --card: #291f29;
+  --muted-foreground: #c8b1bc;
+  --primary: #ff8772;
+  --primary-foreground: #381117;
+  --swatch-end: #ff5f58;
+}
+
+.blue,
+:root:has(main[data-recommended="blue"]),
+.theme-swatch[data-palette="blue"] {
+  --canvas: #15182b;
+  --foreground: #f1f2ff;
+  --card: #1e233e;
+  --muted-foreground: #b6bfdf;
+  --primary: #afa8ff;
+  --primary-foreground: #131538;
+  --swatch-end: #79ddff;
+}
+
+.theme-swatch {
+  display: inline-block;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--primary) 10%, var(--swatch-end) 50%, var(--canvas) 51%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 36%, transparent);
+}
+
 :root {
+  color-scheme: light;
   --app-font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --canvas: oklch(0.96 0.006 180);
   --ambient-background-image: linear-gradient(135deg,
-      oklch(0.955 0.012 165) 0%,
-      oklch(0.96 0.008 225) 36%,
-      oklch(0.955 0.012 315) 72%,
-      oklch(0.96 0.01 75) 100%);
-  --background: oklch(0.96 0.004 250 / 62%);
-  --foreground: oklch(0.24 0.012 255);
-  --card: oklch(0.985 0.004 250 / 64%);
-  --card-foreground: oklch(0.24 0.012 255);
-  --popover: oklch(0.99 0.004 250 / 92%);
-  --popover-foreground: oklch(0.24 0.012 255);
-  --primary: oklch(0.27 0.018 285);
-  --primary-foreground: oklch(0.975 0.005 180);
-  --secondary: oklch(0.925 0.005 250 / 70%);
-  --secondary-foreground: oklch(0.29 0.012 250);
-  --muted: oklch(0.93 0.004 250 / 65%);
-  --muted-foreground: oklch(0.48 0.012 250);
-  --accent: oklch(0.915 0.006 250 / 72%);
-  --accent-foreground: oklch(0.28 0.016 290);
+      color-mix(in srgb, var(--primary) 7%, var(--canvas)),
+      var(--canvas) 58%,
+      color-mix(in srgb, var(--swatch-end) 5%, var(--canvas)));
+  --background: color-mix(in srgb, var(--canvas) 90%, transparent);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: color-mix(in srgb, var(--foreground) 8%, var(--canvas));
+  --secondary-foreground: var(--foreground);
+  --muted: color-mix(in srgb, var(--foreground) 6%, var(--canvas));
+  --accent: color-mix(in srgb, var(--primary) 14%, var(--canvas));
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.76 0.01 245 / 34%);
-  --input: oklch(0.72 0.012 245 / 45%);
-  --ring: oklch(0.58 0.025 250);
+  --border: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --input: color-mix(in srgb, var(--foreground) 23%, transparent);
+  --ring: var(--primary);
   --chart-1: oklch(0.62 0.14 245);
   --chart-2: oklch(0.64 0.13 160);
   --chart-3: oklch(0.72 0.14 78);
   --chart-4: oklch(0.61 0.16 318);
-  --chart-5: oklch(0.61 0.15 28);
+  --chart-5: oklch(0.58 0.15 28);
   --status-info: oklch(0.54 0.15 245);
   --status-running: oklch(0.54 0.13 185);
   --status-success: oklch(0.5 0.14 150);
   --status-warning: oklch(0.58 0.15 74);
   --radius: 0.5rem;
-  --sidebar: oklch(0.94 0.004 250 / 56%);
-  --sidebar-foreground: oklch(0.29 0.012 250);
-  --sidebar-primary: oklch(0.32 0.04 275);
-  --sidebar-primary-foreground: oklch(0.975 0.005 180);
-  --sidebar-accent: oklch(0.89 0.006 250 / 68%);
-  --sidebar-accent-foreground: oklch(0.28 0.016 255);
-  --sidebar-border: oklch(0.76 0.01 245 / 34%);
-  --sidebar-ring: oklch(0.58 0.025 250);
+  --sidebar: color-mix(in srgb, var(--primary) 4%, var(--canvas));
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
-.dark {
-  --canvas: oklch(0.255 0.01 250);
-  --ambient-background-image: linear-gradient(135deg,
-      oklch(0.27 0.018 165) 0%,
-      oklch(0.255 0.012 225) 36%,
-      oklch(0.265 0.02 315) 72%,
-      oklch(0.27 0.018 75) 100%);
-  --background: oklch(0.245 0.004 250 / 56%);
-  --foreground: oklch(0.93 0.008 260);
-  --card: oklch(0.3 0.005 250 / 58%);
-  --card-foreground: oklch(0.93 0.008 260);
-  --popover: oklch(0.31 0.006 250 / 90%);
-  --popover-foreground: oklch(0.93 0.008 260);
-  --primary: oklch(0.91 0.01 270);
-  --primary-foreground: oklch(0.27 0.012 255);
-  --secondary: oklch(0.34 0.006 250 / 66%);
-  --secondary-foreground: oklch(0.92 0.008 260);
-  --muted: oklch(0.325 0.005 250 / 62%);
-  --muted-foreground: oklch(0.73 0.012 250);
-  --accent: oklch(0.355 0.007 250 / 68%);
-  --accent-foreground: oklch(0.95 0.008 300);
+:root:has(main[data-recommended="light"]) {
+  color-scheme: light;
+}
+
+.dark,
+.blue,
+:root:has(main:is([data-recommended="dark"], [data-recommended="blue"])) {
+  color-scheme: dark;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(0.75 0.01 245 / 18%);
-  --input: oklch(0.75 0.012 245 / 24%);
-  --ring: oklch(0.64 0.028 245);
   --chart-1: oklch(0.72 0.1 245);
   --chart-2: oklch(0.7 0.09 160);
   --chart-3: oklch(0.74 0.1 80);
   --chart-4: oklch(0.68 0.09 315);
-  --chart-5: oklch(0.68 0.1 28);
+  --chart-5: oklch(0.72 0.1 28);
   --status-info: oklch(0.72 0.12 245);
   --status-running: oklch(0.72 0.11 185);
   --status-success: oklch(0.72 0.13 150);
   --status-warning: oklch(0.78 0.12 78);
-  --sidebar: oklch(0.255 0.004 250 / 52%);
-  --sidebar-foreground: oklch(0.93 0.008 260);
-  --sidebar-primary: oklch(0.62 0.08 265);
-  --sidebar-primary-foreground: oklch(0.975 0.005 180);
-  --sidebar-accent: oklch(0.34 0.006 250 / 66%);
-  --sidebar-accent-foreground: oklch(0.95 0.008 250);
-  --sidebar-border: oklch(0.75 0.01 245 / 18%);
-  --sidebar-ring: oklch(0.64 0.028 245);
 }
 
 @layer base {
@@ -220,6 +248,76 @@
     width: 0;
     height: 0;
     background: transparent;
+  }
+}
+
+.studio-manuscript {
+  background-color: color-mix(in srgb, var(--canvas) 65%, var(--card));
+  color: var(--foreground);
+  border-color: var(--border);
+  caret-color: var(--primary);
+  scrollbar-color: color-mix(in srgb, var(--primary) 36%, transparent) transparent;
+}
+
+.studio-manuscript:focus {
+  border-color: color-mix(in srgb, var(--primary) 80%, var(--canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+@media (forced-colors: active) {
+  .studio-manuscript:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+.studio-manuscript:read-only {
+  background-color: var(--canvas);
+}
+
+.studio-manuscript:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--foreground) 76%, var(--canvas));
+}
+
+.studio-manuscript::selection {
+  background-color: color-mix(in srgb, var(--primary) 24%, var(--canvas));
+  color: var(--foreground);
+}
+
+@keyframes studio-enter {
+  from { opacity: 0.42; translate: 0 5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .studio-enter,
+  .studio-shell [role="tabpanel"]:not([hidden]) {
+    animation: studio-enter 175ms cubic-bezier(.2,.75,.25,1);
+  }
+
+  @media (width < 64rem) {
+    #studio-activity:not([inert]) {
+      animation: studio-enter 175ms cubic-bezier(.2,.75,.25,1);
+    }
+  }
+
+  .studio-dock {
+    transition: width 200ms cubic-bezier(.2,.75,.25,1);
+  }
+
+  .studio-shell [aria-current="step"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 -2px;
+    height: 2px;
+    background: var(--primary);
+    animation: studio-underline 190ms ease-out;
+  }
+  .studio-shell [aria-current="step"] { border-bottom-color: transparent; }
+  @keyframes studio-underline {
+    from { transform: scaleX(.45); opacity: .35; }
+    to { transform: scaleX(1); opacity: 1; }
   }
 }
 

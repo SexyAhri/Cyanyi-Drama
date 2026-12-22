@@ -3,6 +3,7 @@
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
+import { themeScheme } from "@/components/themes"
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
@@ -11,7 +12,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       position="top-center"
       offset={72}
-      theme={theme as ToasterProps["theme"]}
+      theme={themeScheme(theme)}
       className="toaster group"
       icons={{
         success: (
