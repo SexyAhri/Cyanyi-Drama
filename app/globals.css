@@ -63,6 +63,8 @@
   --primary: #a73220;
   --primary-foreground: #fff9ec;
   --swatch-end: #d66934;
+  --script-speaker: #854620;
+  --script-direction: #565597;
 }
 
 .jade,
@@ -74,6 +76,8 @@
   --primary: #05675d;
   --primary-foreground: #f2fffe;
   --swatch-end: #11a08c;
+  --script-speaker: #804619;
+  --script-direction: #295b8e;
 }
 
 .dark,
@@ -86,6 +90,8 @@
   --primary: #ff8772;
   --primary-foreground: #381117;
   --swatch-end: #ff5f58;
+  --script-speaker: #ffc488;
+  --script-direction: #92cfe2;
 }
 
 .blue,
@@ -98,6 +104,8 @@
   --primary: #afa8ff;
   --primary-foreground: #131538;
   --swatch-end: #79ddff;
+  --script-speaker: #ffb4c6;
+  --script-direction: #79ddff;
 }
 
 .theme-swatch {
@@ -251,11 +259,20 @@
   }
 }
 
+:where(textarea, [contenteditable="true"]) {
+  caret-color: var(--primary);
+}
+
+:where(textarea, [contenteditable="true"])::selection,
+[contenteditable="true"] ::selection {
+  background-color: color-mix(in srgb, var(--primary) 24%, var(--canvas));
+  color: var(--foreground);
+}
+
 .studio-manuscript {
   background-color: color-mix(in srgb, var(--canvas) 65%, var(--card));
   color: var(--foreground);
   border-color: var(--border);
-  caret-color: var(--primary);
   scrollbar-color: color-mix(in srgb, var(--primary) 36%, transparent) transparent;
 }
 
@@ -280,11 +297,6 @@
   color: color-mix(in srgb, var(--foreground) 76%, var(--canvas));
 }
 
-.studio-manuscript::selection {
-  background-color: color-mix(in srgb, var(--primary) 24%, var(--canvas));
-  color: var(--foreground);
-}
-
 .studio-script > textarea {
   transition-property: border-color, box-shadow;
 }
@@ -298,17 +310,16 @@
   background: transparent;
 }
 
-.studio-script [data-tone="heading"] {
+.studio-script [data-tone="heading"],
+.studio-script [data-tone="time"] {
   color: var(--primary);
   text-shadow: 0.25px 0 currentColor;
 }
 
 .studio-script [data-tone="cast"] { color: var(--primary); }
 .studio-script [data-tone="action"] { color: var(--muted-foreground); }
-.studio-script [data-tone="speaker"] { color: #854620; }
-.studio-script [data-tone="direction"] { color: #565597; }
-:is(.dark, .blue) .studio-script [data-tone="speaker"] { color: #ffc488; }
-:is(.dark, .blue) .studio-script [data-tone="direction"] { color: #92cfe2; }
+.studio-script [data-tone="speaker"] { color: var(--script-speaker); }
+.studio-script [data-tone="direction"] { color: var(--script-direction); }
 
 :root:not(.dark, .blue) .studio-script > textarea:has(+ [aria-hidden])::selection {
   background-color: color-mix(in srgb, var(--primary) 14%, var(--canvas));

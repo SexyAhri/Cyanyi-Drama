@@ -76,10 +76,10 @@ export function ProductNavigation({
             return (
               <Link
                 aria-current={active ? "page" : undefined}
-                className={buttonVariants({
-                  size: "sm",
-                  variant: active ? "secondary" : "ghost",
-                })}
+                className={cn(
+                  buttonVariants({ size: "sm", variant: active ? "secondary" : "ghost" }),
+                  active && "bg-accent text-primary hover:bg-accent",
+                )}
                 href={item.href}
                 key={item.id}
               >
@@ -115,6 +115,7 @@ export function ProductNavigation({
               return (
                 <DropdownMenuItem
                   key={item.id}
+                  className={active ? "bg-accent text-primary" : undefined}
                   render={
                     <Link
                       aria-current={active ? "page" : undefined}

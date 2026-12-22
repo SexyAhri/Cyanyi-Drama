@@ -22,8 +22,7 @@ const HomeTheme = createContext<{
   setGlobal: (global: boolean) => void;
 } | null>(null);
 
-// Older workspaces store a light/dark choice. Only opt the public pages into
-// a uniform palette when a visitor explicitly chooses one in the new picker.
+// Keep the public page recommendation until a palette is explicitly selected.
 export function HomeSurface({ children, className, recommended, initialGlobal }: {
   children: ReactNode;
   className: string;
@@ -52,10 +51,8 @@ export function ThemeChoices({ label, locale = "zh-CN" }: ThemeOptions) {
 
   function select(value: string) {
     const global = value !== "recommended";
-    if (home) {
-      home.setGlobal(global);
-      document.cookie = "cyanyi_home_theme=global; Path=/; SameSite=Lax; Max-Age=" + (global ? 31536000 : 0);
-    }
+    home?.setGlobal(global);
+    document.cookie = "cyanyi_home_theme=global; Path=/; SameSite=Lax; Max-Age=" + (global ? 31536000 : 0);
     if (global) setTheme(value);
   }
 
