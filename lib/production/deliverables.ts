@@ -66,6 +66,8 @@ export async function createProductionDeliverable(
     throw new ProductionDeliverableError("PRODUCTION_DEPARTMENT_INVALID");
   if (!departmentOwnsDeliverableType(input.department, input.deliverableType))
     throw new ProductionDeliverableError("PRODUCTION_DELIVERABLE_TYPE_INVALID");
+  if (input.deliverableType === "story_bible" && ("adoption" in input.payload || "extension" in input.payload))
+    throw new ProductionDeliverableError("策划采用记录只能由服务端生成");
   const title = input.title.trim();
   const scopeType = input.scopeType.trim();
   const scopeId = input.scopeId.trim();
@@ -116,10 +118,11 @@ export async function createProductionDeliverable(
         deliverableType: input.deliverableType,
       },
       orderBy: { version: "desc" },
-      select: { id: true, version: true },
+      select: { id: true, version: true, status: true },
     });
     const now = new Date();
-    if (previous) {
+    // A draft is not a replacement for the active story. Adoption retires it atomically.
+    if (previous && !retainsAdoptedStory(input.deliverableType, previous.status)) {
       await tx.productionDeliverable.update({
         where: { id: previous.id },
         data: { status: "superseded", supersededAt: now },
@@ -181,7 +184,7 @@ export async function listProductionDeliverables(
     where: {
       userId,
       projectId,
-      deliverableType: { not: STORYBOARD_REVISION },
+      deliverableType: { notIn: [STORYBOARD_REVISION, "story_extension"] },
       ...(filter?.department ? { department: filter.department } : {}),
       ...(filter?.episodeId ? { episodeId: filter.episodeId } : {}),
       ...(filter?.status ? { status: filter.status } : {}),
@@ -204,7 +207,7 @@ export async function transitionProductionDeliverable(
 ) {
   return prisma.$transaction(async (tx) => {
     const current = await tx.productionDeliverable.findFirst({
-      where: { id: deliverableId, projectId, userId, deliverableType: { not: STORYBOARD_REVISION } },
+      where: { id: deliverableId, projectId, userId, deliverableType: { notIn: [STORYBOARD_REVISION, "story_extension"] } },
       include: deliverableInclude,
     });
     if (!current) throw new ProductionDeliverableError("交付物不存在", 404);
@@ -227,12 +230,18 @@ export async function transitionProductionDeliverable(
           "PRODUCTION_DELIVERABLE_RESTORE_INVALID",
           409,
         );
-      if (latest.status !== "superseded") {
+      if (latest.status !== "superseded" && !retainsAdoptedStory(latest.deliverableType, latest.status)) {
         await tx.productionDeliverable.update({
           where: { id: latest.id },
           data: { status: "superseded", supersededAt: now },
         });
         await markDependentDeliverablesStale(tx, latest.id);
+      }
+      const payload = toJson(current.payload);
+      if (current.deliverableType === "story_bible" && typeof payload === "object" && !Array.isArray(payload)) {
+        // A restored draft must go through real adoption again.
+        Reflect.deleteProperty(payload, "adoption");
+        Reflect.deleteProperty(payload, "extension");
       }
       const restored = await tx.productionDeliverable.create({
         data: {
@@ -247,7 +256,7 @@ export async function transitionProductionDeliverable(
           title: current.title,
           status: "draft",
           version: latest.version + 1,
-          payload: toJson(current.payload),
+          payload,
           sourceRefs:
             current.sourceRefs === null ? undefined : toJson(current.sourceRefs),
           promptTrace:
@@ -463,7 +472,11 @@ export function canTransitionProductionDeliverable(
   return ["draft", "review", "approved", "locked", "stale"].includes(status);
 }
 
-async function markDependentDeliverablesStale(
+function retainsAdoptedStory(type: string, status: string) {
+  return type === "story_bible" && ["approved", "locked"].includes(status);
+}
+
+export async function markDependentDeliverablesStale(
   tx: Prisma.TransactionClient,
   sourceId: string,
 ) {

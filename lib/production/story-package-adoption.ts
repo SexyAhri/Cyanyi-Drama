@@ -8,6 +8,7 @@ import {
   type AssetVisualProfileSpec,
 } from "@/lib/assets/visual-profile";
 import { StoryPackageSchema } from "./story-package-contract";
+import { markDependentDeliverablesStale } from "./deliverables";
 import { renderPackageScene, syncAdoptedPackageProduction } from "./story-package-production";
 import { resolveStoryProductionConstraints, validateStoryProductionConstraints } from "./story-quality-contract";
 
@@ -58,7 +59,7 @@ async function commitStoryPackage(input: AdoptionInput) {
           });
           if (!row) throw new Error("策划包不存在");
           const payload = row.payload as Record<string, Prisma.JsonValue>;
-          if (payload.adoption)
+          if (payload.adoption && !row.supersededAt && ["approved", "locked"].includes(row.status))
             return { adoption: payload.adoption, reused: true, firstEpisodeId: undefined };
           const latest = await tx.productionDeliverable.findFirst({
             where: {
@@ -94,6 +95,22 @@ async function commitStoryPackage(input: AdoptionInput) {
           )
             throw new Error("逐集大纲数量或集号不完整，请修复策划包后再采用");
           const now = new Date();
+          const previous = await tx.productionDeliverable.findFirst({
+            where: {
+              id: { not: row.id }, projectId: input.projectId, userId: input.userId,
+              scopeType: "project", scopeId: input.projectId, deliverableType: "story_bible",
+              status: { in: ["approved", "locked"] }, supersededAt: null,
+              payload: { path: ["adoption", "episodeIds"], not: Prisma.AnyNull },
+            },
+            orderBy: { version: "desc" },
+            select: { id: true },
+          });
+          if (previous && previous.id !== row.id) {
+            await tx.productionDeliverable.update({
+              where: { id: previous.id }, data: { status: "superseded", supersededAt: now },
+            });
+            await markDependentDeliverablesStale(tx, previous.id);
+          }
           const visual = (
             imagePrompt: string,
             visualProfile?: AssetVisualProfileSpec,

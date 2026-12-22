@@ -136,7 +136,12 @@ export async function syncAdoptedPackageProduction(input: { userId: string; proj
     const activeSource = source?.activeSourceId ? await tx.episodeSourceVersion.findUnique({ where: { id: source.activeSourceId } }) : null;
     const deliverableId = activeSource?.instructions?.match(/^策划包 (\S+) v\d+(?:；原创续写 \S+)?$/)?.[1];
     if (!deliverableId) return { synced: false };
-    const row = await tx.productionDeliverable.findFirst({ where: { id: deliverableId,
+    // An appended story preserves the script sources and asset registry of every ancestor.
+    const row = await tx.productionDeliverable.findFirst({ where: {
+      OR: [{ id: deliverableId }, {
+        deliverableType: "story_bible",
+        payload: { path: ["extension", "sourcePackageIds"], array_contains: [deliverableId] },
+      }],
       projectId: input.projectId, userId: input.userId, status: { in: ["approved", "locked"] }, supersededAt: null } });
     const payload = row?.payload as Record<string, Prisma.JsonValue> | undefined;
     if (!payload?.adoption || payload.packageFormat !== "cyanyi-story-package-v1") return { synced: false };
