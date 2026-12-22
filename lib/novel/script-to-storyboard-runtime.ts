@@ -2,6 +2,7 @@ import { reconcileEpisodeVoiceLines } from "@/lib/voice/reconcile";
 import { createHash } from "node:crypto";
 
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
+import { initialVideoPrompt } from "@/lib/production/initial-video-prompt";
 import { projectShotRange } from "@/lib/production/project-shot-range";
 import { groupShotUnits, speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
 import {
@@ -546,13 +547,13 @@ export function buildSceneStoryboardPanels(
           startingFraming(units[0].camera, context.locale),
           stateBody(startState),
         ].filter(Boolean).join(context.locale === "en" ? ", " : "，");
-        const videoPrompt = [
-          ...units.map(({ action, camera }, index) =>
-            camera === units[index - 1]?.camera
-              ? action
-              : [camera, action].join(context.locale === "en" ? ", " : "，")),
-          ...assignedVfx.map(cue => cue.description),
-        ].join(context.locale === "en" ? " " : "");
+        const videoPrompt = initialVideoPrompt({
+          locale: context.locale,
+          durationSeconds,
+          heading: [context.artStyle, scene.heading.location, scene.heading.time],
+          beats: motionBeats,
+          effects: assignedVfx.map(cue => cue.description),
+        });
         const panel = {
           clipId: clip.id,
           clipPanelIndex: currentClipPanelIndex,

@@ -176,6 +176,8 @@ describe("scene storyboard runtime", () => {
     expect(panel.imagePrompt).toContain("低角度中景");
     expect(panel.imagePrompt).toContain("双手悬在面前的铁石上方");
     expect(panel.imagePrompt).not.toMatch(/t=0|起始姿态|缓慢向上推镜|韩宇双手紧握铁石|约120秒/);
+    expect(panel.videoPrompt).toMatch(/^0–\d+秒/mu);
+    expect(panel.videoPrompt).toMatch(/^\d+–15秒/mu);
     expect(panel.videoPrompt).toContain("韩宇猛然发力。");
     expect(panel.videoPrompt).toContain("铁石缓缓离地。");
     expect(panel.videoPrompt).not.toMatch(/参考画面|生成完整|台词|我一定要变强|寒夜见证|凛冽寒风|可见动作：/);
@@ -228,6 +230,7 @@ describe("scene storyboard runtime", () => {
     expect(panels).toHaveLength(1);
     expect(panels[0]).toMatchObject({
       description: "韩宇抬头。",
+      videoPrompt: expect.not.stringMatching(/\d+–\d+秒/u),
       durationSeconds: 5,
       linkedToNextPanel: false,
     });

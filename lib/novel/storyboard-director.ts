@@ -110,7 +110,7 @@ export async function directStoryboard(input: {
   const contract = `Each shots item is ONE video request. ${durationRule} Group 2–4 connected camera beats of roughly 2–6s where possible. Cut at an action boundary or change of scene. The model limits take priority over pacing targets.
 scene.units is authoritative. Cover every unit in source_unit_ids in order. speech is an ordered array of {source_id,text} fragments, [] for silence. Multiple speakers, repeated lines, off-screen narration and inner monologue may coexist. Do not invent IDs, move a line to another speaker or paraphrase. Joined fragments per source must equal the original including punctuation and whitespace.
 Plan about 4.5 Chinese characters per second plus 2s per segment for acting when possible. Use speech_timing to split at replies and natural pauses. Visible speakers belong in characters. Off-screen voices have no lip movement.
-Use exact asset names. image_prompt describes one opening image. video_prompt describes visible actions, reactions and camera moves in order. Keep dialogue only in speech, timing only in motionBeats. Omit reference slots, timecodes, instructions, and sound settings from both prompts.
+Use exact asset names. image_prompt describes one opening image. Write video_prompt as a continuous performance with clear subjects, camera movement, reactions and the final visible pose. Each motionBeats item must also work as one line of the final video prompt. In action, name who moves or reacts, what they touch, and the visible change. Identify hand and prop ownership. Separate events on a screen from those in the room. In camera, give concise framing and motion, keeping one take when appropriate. Never guess missing identities or introduce story facts. Keep dialogue only in speech, timing only in motionBeats. Omit reference slots, timecodes, instructions, and sound settings from both prompts.
 ${soundPolicyInstructions(currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY, input.locale)}
 Describe the opening pose in startState.body. Cover the segment from 0 to duration_seconds with connected, non-overlapping motionBeats. Give camera and acting details that affect the performance. Omit irrelevant fields, especially unsupported world rules, powers and effects. Time any effects to visible action and cite the source.
 Write startState and motionBeats only in productionDesign. Return JSON matching ${JSON.stringify(z.toJSONSchema(schema))}`;
@@ -190,7 +190,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
       sceneId: scene.id,
       sceneNumber: scene.sceneNumber,
       shots,
-      panels: directorScenePanels(scene, shots, input.locale),
+      panels: directorScenePanels(scene, shots, input.locale, input.style),
       traces: sceneTraces.get(scene.id) ?? [],
       review,
       reviewState: !review
@@ -419,7 +419,7 @@ Write startState and motionBeats only in productionDesign. Return JSON matching 
   const clipCounts = new Map<string, number>();
   const panels = input.scenes
     .flatMap((scene) =>
-      directorScenePanels(scene, results.get(scene.id)!, input.locale),
+      directorScenePanels(scene, results.get(scene.id)!, input.locale, input.style),
     )
     .map((panel, panelIndex) => {
       const clipPanelIndex = clipCounts.get(panel.clipId) ?? 0;

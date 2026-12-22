@@ -1,3 +1,4 @@
+import { initialVideoPrompt, restoreActionSubject } from "./initial-video-prompt";
 import type { StoryPackage } from "./story-package-contract";
 import type { PanelProductionDesign } from "./panel-production-design";
 import { canonicalSceneDialogue } from "./story-quality-contract";
@@ -224,6 +225,12 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
     else lines.push({ ...turn });
   }
   const motionBeats = cameraBeats(units, duration);
+  const promptBeats = motionBeats.map(beat => ({
+    ...beat,
+    action: restoreActionSubject(visibleAction(beat.action, lines), scene.characters, scene.action),
+    camera: beat.camera === scene.camera && beat.camera.length > 40
+      ? beat.camera.split(/[，,；;。]/u)[0] : beat.camera,
+  }));
   const sfx = design?.sfxCues.flatMap(cue => {
     if (cue.startSecond >= to || cue.endSecond <= from) return [];
     const startSecond = Math.min(duration - 1, time(cue.startSecond));
@@ -246,7 +253,8 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
     ending => ending === "特写起" ? "特写" : "");
   const visual = [heading, stillFraming, clean(body), photo?.lighting && clean(photo.lighting.split(/[；;。]/u)[0])].filter(Boolean).join(sep);
   const characters = scene.characters.filter(name => scene.characters.length === 1 || lines.some(t => t.speaker === name) ||
-    motionBeats.some(b => b.action.includes(name) || b.camera.includes(name)) || body.includes(name));
+    motionBeats.some(b => b.action.includes(name) || b.camera.includes(name)) ||
+    promptBeats.some(b => b.action.includes(name)) || body.includes(name));
   // Legacy scenes without individual cues use their sole prop throughout.
   // In directed scenes carry a prop across shots only when it is actually on set.
   const props = scene.props.filter(name =>
@@ -262,8 +270,10 @@ function localDesign(scene: Scene, segment: Segment, first: boolean, last: boole
     start: start ?? { body },
     end: last ? scene.continuity?.endState ?? { body: scene.endState } : { body: motionBeats.at(-1)!.action },
     imagePrompt: visual,
-    videoPrompt: [heading, ...motionBeats.map(b => b.startSecond + "–" + b.endSecond + (english ? "s " : "秒　") +
-      b.camera.split(/[，,；;。]/u)[0] + (english ? ". " : "，") + visibleAction(b.action, lines))].join("\n"),
+    videoPrompt: initialVideoPrompt({
+      durationSeconds: duration, locale: english ? "en" : "zh",
+      heading: [heading, photo?.lighting], beats: promptBeats,
+    }),
   };
 }
 

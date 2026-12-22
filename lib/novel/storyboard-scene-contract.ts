@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
+import { initialVideoPrompt, restoreActionSubject } from "@/lib/production/initial-video-prompt";
 import { visualVideoPrompt } from "@/lib/media/director-prompt-locks";
 import { speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
 import { MAX_STORYBOARD_SHOT_SECONDS } from "./storyboard-dialogue-timing";
@@ -311,6 +312,7 @@ export function directorScenePanels(
   scene: DirectorScene,
   shots: DirectorShot[],
   locale: "zh" | "en",
+  style?: string,
 ) {
   const cueShot = (unitId: string, phase: string) => {
     const indices = shots.flatMap((shot, index) =>
@@ -349,6 +351,12 @@ export function directorScenePanels(
     const speakers = new Set(dialogue.map(line => line.speaker));
     const speakingCharacter = speakers.size === 1 ? dialogue[0].speaker : null;
     const voiceoverText = dialogueLedger.filter(line => line.delivery !== "dialogue").map(line => line.content).join("\n") || null;
+    const motionBeats = shot.motion_beats.map(beat => ({
+      startSecond: beat.start_second,
+      endSecond: beat.end_second,
+      action: beat.action,
+      camera: beat.camera,
+    }));
     return {
       previewId: `${scene.id}:shot:${localIndex}`,
       sceneId: scene.id,
@@ -364,7 +372,17 @@ export function directorScenePanels(
       characters: shot.characters,
       props: scene.props.filter((name) => shot.asset_names.includes(name)),
       imagePrompt: shot.image_prompt.trim(),
-      videoPrompt: visualVideoPrompt(shot.video_prompt) || shot.action_description,
+      videoPrompt: initialVideoPrompt({
+        locale,
+        durationSeconds: shot.duration_seconds,
+        heading: [style, scene.heading.location, shot.productionDesign?.photography?.lighting],
+        narrative: visualVideoPrompt(shot.video_prompt) || shot.action_description,
+        beats: motionBeats.map(beat => ({
+          ...beat,
+          camera: beat.camera || shot.shot_type,
+          action: restoreActionSubject(visualVideoPrompt(beat.action), shot.characters, shot.action_description),
+        })),
+      }),
       durationSeconds: shot.duration_seconds,
       subtitleText: dialogueLedger.map(line => `${line.speaker}：${line.content}`).join("\n") || null,
       speakingCharacter,
@@ -372,12 +390,7 @@ export function directorScenePanels(
       voiceoverText,
       startState: shot.productionDesign?.startState ?? { body: shot.start_state },
       endState: { body: shot.end_state },
-      motionBeats: shot.motion_beats.map((beat) => ({
-        startSecond: beat.start_second,
-        endSecond: beat.end_second,
-        action: beat.action,
-        camera: beat.camera,
-      })),
+      motionBeats,
       actingNotes: {
         title: shot.title,
         sourceSceneId: scene.id,

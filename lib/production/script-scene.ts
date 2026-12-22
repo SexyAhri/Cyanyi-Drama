@@ -31,8 +31,8 @@ export const scriptEpisodeSchema = z.object({
 
 export function scriptEpisodeInstructions(locale: "zh" | "en") {
   return locale === "en"
-    ? "Write the episode as dramatic scenes in story order. Use the actual opening location, including temporary sets. Give each scene a timeOfDay, approximate durationSeconds, cast, visible props, action, ordered dialogue (speaker and line once), sound and endState. Describe a single visible instant in opening. In beats give short visible actions and camera angles at changes in action or speaker, typically 2–6 seconds per beat. Do not repeat dialogue in action or camera. No numbering, timecodes, reference bindings or generation prompts."
-    : "按剧情顺序写连续场次，场数和镜头数分开。location 写开场实际地点，临时地点照实写，不借用相邻建筑或目的地。timeOfDay 只写时段。估算每场 durationSeconds，列出实际出场的人物、可见道具、动作、环境声和结束状态。对白只写在 dialogue，按顺序写 speaker 和 line。opening 描述一个静止的开场瞬间。beats 在动作转折、视线或接话变化时换镜，每拍以 2–6 秒为主，写可见动作和简短景别或机位。action 和 camera 不写对白原文或复述。不输出编号、时间码、图片槽位和生成提示词。";
+    ? "Write the episode as dramatic scenes in story order. Use the actual opening location, including temporary sets. Give each scene a timeOfDay, approximate durationSeconds, cast, visible props, action, ordered dialogue (speaker and line once), sound and endState. Describe a single visible instant in opening. Give each beat a named subject, visible action or reaction, and a brief framing or camera movement. For a hand, expression or prop contact, name the person it belongs to. Preserve screen direction and show where the movement lands. Group related changes into 2–6 second beats without forcing a cut. Do not repeat dialogue in action or camera. No numbering, timecodes, reference bindings or generation prompts."
+    : "按剧情顺序写连续场次，场数和镜头数分开。location 写开场实际地点，临时地点照实写，不借用相邻建筑或目的地。timeOfDay 只写时段。估算每场 durationSeconds，列出实际出场的人物、可见道具、动作、环境声和结束状态。对白只写在 dialogue，按顺序写 speaker 和 line。opening 描述一个静止的开场瞬间。beats 按动作、视线和接话变化组织，每拍以 2–6 秒为主，同一机位可以连续表演。每拍写明人物原名、动作对象、可见反应或落点，手部、神情和道具接触要有明确归属。保持视线和动作方向连续，空镜写清物象变化。camera 简写景别与运镜。action 和 camera 不写对白原文或复述。不输出编号、时间码、图片槽位和生成提示词。";
 }
 
 type Row = Record<string, unknown>;

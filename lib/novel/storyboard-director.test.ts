@@ -162,7 +162,8 @@ describe("director production contract regressions", () => {
     expect(panel.speakingCharacter).toBeNull();
     expect(panel.lipSyncText).toBeNull();
     expect(panel.worldContext.dialogueLedger.map(line => [line.speaker, line.content])).toEqual(turns);
-    expect(panel.videoPrompt).toBe(segment.video_prompt);
+    expect(panel.videoPrompt).toBe("庭院，日光\n0–4秒　中景，甲发问，乙抬头。\n4–10秒　反打，乙回答，甲再次发问。");
+    expect(panel.videoPrompt).not.toMatch(/走吗|再等一下|声音与台词/u);
     expect(panel.subtitleText).toBe(turns.map(([name, content]) => `${name}：${content}`).join("\n"));
     expect(validateDirectorShots(exchange, [{ ...shots[0], speech: [...speech].reverse() }]))
       .toContain("shots.0: dialogue order changed");
