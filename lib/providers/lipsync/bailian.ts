@@ -34,6 +34,7 @@ export const bailianLipSyncProvider: LipSyncProviderAdapter = {
           },
         }),
       },
+      { baseUrl: trimmed },
     );
     const payload = await readObject(response);
     if (!response.ok)
@@ -48,6 +49,7 @@ export const bailianLipSyncProvider: LipSyncProviderAdapter = {
       const statusResponse = await fetchWithProviderRetry(
         `${apiBase}/tasks/${encodeURIComponent(taskId)}`,
         { headers: { Authorization: `Bearer ${input.apiKey}` } },
+        { baseUrl: trimmed },
       );
       const statusPayload = await readObject(statusResponse);
       if (!statusResponse.ok)

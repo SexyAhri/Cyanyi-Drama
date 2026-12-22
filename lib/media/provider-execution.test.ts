@@ -14,7 +14,7 @@ const row = (started = false) => ({ taskId: "task", version: 1, credentialFinger
 describe("durable media execution", () => {
   beforeEach(() => {
     vi.resetAllMocks(); mocks.task.mockResolvedValue(task);
-    mocks.channel.mockResolvedValue({ id: "channel", encryptedApiKeys: encryptSecret(JSON.stringify(["new-key", "original-key"])) });
+    mocks.channel.mockResolvedValue({ id: "channel", baseUrl: context.baseUrl, encryptedApiKeys: encryptSecret(JSON.stringify(["new-key", "original-key"])) });
     mocks.saved.mockResolvedValue(row()); mocks.update.mockResolvedValue({ count: 1 });
   });
   it("keeps the original Key and endpoint after reordering keys and editing the candidate", async () => {
@@ -32,7 +32,7 @@ describe("durable media execution", () => {
     expect(input.skipDuplicates).toBe(true);
   });
   it("does not select a replacement Key after the original Key is removed", async () => {
-    mocks.channel.mockResolvedValue({ id: "channel", encryptedApiKeys: encryptSecret('["new-key"]') });
+    mocks.channel.mockResolvedValue({ id: "channel", baseUrl: context.baseUrl, encryptedApiKeys: encryptSecret('["new-key"]') });
     await expect(prepareMediaProviderExecution({ userId: "user", taskId: "task", candidate: context })).rejects.toMatchObject({ code: "MEDIA_RECOVERY_CREDENTIAL_REVOKED" });
   });
   it("does not bypass channel authorization with a saved execution", async () => {
@@ -56,6 +56,17 @@ describe("durable media execution", () => {
     mocks.task.mockResolvedValue(null);
     await expect(prepareMediaProviderExecution({ userId: "other", taskId: "task", candidate: context })).rejects.toThrow("TASK_MISMATCH");
     expect(mocks.channel).not.toHaveBeenCalled();
+  });
+  it("blocks a changed channel endpoint for the initial submission, preview and resume", async () => {
+    mocks.channel.mockResolvedValue({ id: "channel", baseUrl: "https://other.test",
+      encryptedApiKeys: encryptSecret(JSON.stringify(["original-key"])) });
+    mocks.saved.mockResolvedValueOnce(null);
+    await expect(prepareMediaProviderExecution({ userId: "user", taskId: "task", candidate: context })).rejects.toThrow("地址已变更");
+    expect(mocks.create).not.toHaveBeenCalled();
+    await expect(prepareMediaProviderExecution({ userId: "user", taskId: "task", candidate: context })).rejects.toThrow("地址已变更");
+    await expect(mediaExecutionRetryBlocker(task as unknown as MediaTask, "user")).resolves.toMatchObject({ code: "MEDIA_RECOVERY_ENDPOINT_CHANGED" });
+    await expect(claimMediaProviderSubmission("user", "task")).rejects.toThrow("地址已变更");
+    expect(mocks.update).not.toHaveBeenCalled();
   });
   it("claims submission exactly once with a database condition", async () => {
     mocks.update.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });

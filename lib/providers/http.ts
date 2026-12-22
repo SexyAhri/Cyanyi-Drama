@@ -1,4 +1,8 @@
+import { assertProviderDestination, ProviderEndpointError } from "@/lib/server/provider-policy";
+import { protectProviderResponse, providerCredential } from "./provider-response";
+
 export type ProviderFetchOptions = {
+  baseUrl?: string;
   maxAttempts?: number;
   baseDelayMs?: number;
   maxBackoffMs?: number;
@@ -6,6 +10,11 @@ export type ProviderFetchOptions = {
   sleep?: (delayMs: number) => Promise<void>;
   now?: () => number;
 };
+
+/** Hand the SDK the same bound transport used by the built-in adapters. */
+export function providerFetch(baseUrl: string): typeof fetch {
+  return (url, init) => fetchWithProviderRetry(url, init, { baseUrl });
+}
 
 export async function fetchWithProviderRetry(
   input: RequestInfo | URL,
@@ -17,15 +26,32 @@ export async function fetchWithProviderRetry(
   const maxBackoffMs = Math.max(baseDelayMs, options.maxBackoffMs ?? 30_000);
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
+  const url = input instanceof Request ? input.url : input.toString();
+  const credential = providerCredential(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  if (credential && !options.baseUrl) throw new ProviderEndpointError("缺少渠道绑定地址");
+  if (credential || options.baseUrl !== undefined) {
+    assertProviderDestination(url, options.baseUrl);
+    if (credential && (url.includes(credential) || url.includes(encodeURIComponent(credential)))) {
+      throw new ProviderEndpointError("请求地址中不能包含渠道密钥");
+    }
+  }
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response: Response;
     try {
-      response = await fetchImpl(input, init);
+      response = await fetchImpl(input, credential || options.baseUrl !== undefined
+        ? { ...init, redirect: "error", cache: "no-store" }
+        : init);
     } catch (error) {
-      if (!isPreTlsDisconnect(error)) throw error;
+      if (!isPreTlsDisconnect(error)) {
+        if (!credential) throw error;
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        if (signal?.aborted) signal.throwIfAborted();
+        if (error instanceof Error && error.name === "TimeoutError") throw new DOMException("Provider timeout", "TimeoutError");
+        throw new Error("Provider fetch failed");
+      }
       if (attempt >= maxAttempts)
-        throw new Error("PROVIDER_TLS_CONNECTION_RESET", { cause: error });
+        throw new Error("PROVIDER_TLS_CONNECTION_RESET");
       const delayMs = Math.min(
         maxBackoffMs,
         baseDelayMs * 2 ** Math.max(0, attempt - 1),
@@ -34,7 +60,9 @@ export async function fetchWithProviderRetry(
       else await abortableSleep(delayMs, init?.signal);
       continue;
     }
-    if (response.status !== 429 || attempt >= maxAttempts) return response;
+    if (response.status !== 429 || attempt >= maxAttempts) {
+      return credential ? protectProviderResponse(response, credential) : response;
+    }
 
     const retryAfterMs = parseRetryAfterMs(
       response.headers.get("retry-after"),
@@ -45,7 +73,7 @@ export async function fetchWithProviderRetry(
       baseDelayMs * 2 ** Math.max(0, attempt - 1),
     );
     const delayMs = Math.max(retryAfterMs ?? 0, backoffMs);
-    await response.arrayBuffer().catch(() => undefined);
+    await response.body?.cancel().catch(() => undefined);
     if (options.sleep) await options.sleep(delayMs);
     else await abortableSleep(delayMs, init?.signal);
   }

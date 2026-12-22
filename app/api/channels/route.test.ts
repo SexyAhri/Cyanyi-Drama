@@ -64,6 +64,38 @@ describe("channel administration", () => {
     );
   });
 
+  it("omits legacy inline credentials without breaking the channel list", async () => {
+    mocks.channelFindMany.mockResolvedValue([{
+      id: "id", providerKey: "custom", name: "Example", protocol: "openai-compatible", baseUrl: "https://provider.invalid",
+      models: [{ id: "img", modelId: "img", modelType: "image", name: "Sample", selected: true, capabilitiesJson: JSON.stringify({
+        modalities: ["image"], mediaTemplate: { version: 1, mediaType: "image", mode: "sync",
+          create: { method: "POST", path: "create", headers: { Authorization: "Bearer inline-private-value" } },
+          response: { outputUrlPath: "$.url" } },
+      }) }],
+    }]);
+    const response = await GET();
+    const payload = await response.json();
+    expect(payload.channels[0].models[0].capabilities.mediaTemplateInvalid).toBe(true);
+    expect(JSON.stringify(payload)).not.toContain("inline-private-value");
+  });
+
+  it("hides old embedded credentials and refuses to save a key in a channel path", async () => {
+    const urls = ["https://user:legacy-private@provider.invalid", "https://provider.invalid/v1?token=legacy-private"];
+    mocks.channelFindMany.mockResolvedValue(urls.map((baseUrl, id) => ({
+      baseUrl, id, name: "channel", protocol: "openai-compatible", models: [],
+    })));
+    const data = await (await GET()).json();
+    expect(data.channels.map((channel: { baseUrl: string }) => channel.baseUrl)).toEqual(["", ""]);
+    expect(JSON.stringify(data)).not.toContain("legacy-private");
+    const save = await PUT(new Request("http://localhost/api/channels", {
+      method: "PUT", body: JSON.stringify({ name: "Example", protocol: "openai-compatible",
+        baseUrl: "https://provider.invalid/v1/fixture-key", apiKeys: ["fixture-key"] }),
+    }));
+    expect(save.status).toBe(400);
+    expect(await save.text()).not.toContain("fixture-key");
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
   it("never returns plaintext API keys, including to administrators", async () => {
     mocks.channelFindMany.mockResolvedValue([
       {
@@ -104,6 +136,38 @@ describe("channel administration", () => {
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
+  it("keeps private capability data and the key count out of the public view", async () => {
+    mocks.ensureAnonymousUser.mockResolvedValue({ user: { id: "viewer", role: "USER" }, sessionId: null });
+    mocks.channelFindMany.mockResolvedValue([{
+      id: "id", providerKey: "custom", protocol: "openai-compatible", name: "example",
+      baseUrl: "https://private.test/v1", encryptedApiKeys: "ciphertext",
+      models: [{ id: "m", modelId: "custom-image", modelType: "image", name: "Custom", selected: true,
+        capabilitiesJson: JSON.stringify({ modalities: ["image"], privateField: "internal",
+          mediaTemplate: { version: 1, mediaType: "image", mode: "sync", create: { method: "POST",
+            path: "images", headers: { "X-Internal": "internal" } }, response: { outputUrlPath: "$.url" } } }) }],
+    }]);
+    const response = await GET();
+    const payload = await response.json();
+    expect(payload.channels[0].models[0].capabilities.modalities).toContain("image");
+    expect(JSON.stringify(payload)).not.toMatch(/private\.test|internal|ciphertext|mediaTemplate|apiKeyCount/);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+  });
+
+  it("does not move stored credentials to a new base URL", async () => {
+    mocks.txChannelFindFirst.mockResolvedValue({ id: "channel-1", baseUrl: "https://one.test/v1", encryptedApiKeys: "ciphertext" });
+    const save = (apiKeys?: string[]) => PUT(new Request("http://localhost/api/channels", {
+      method: "PUT", body: JSON.stringify({ id: "channel-1", name: "Channel", protocol: "openai-compatible",
+        baseUrl: "https://two.test/v1", apiKeys }),
+    }));
+    expect((await save()).status).toBe(400);
+    expect(mocks.txChannelUpdate).not.toHaveBeenCalled();
+    mocks.txChannelUpdate.mockResolvedValue({ id: "channel-1" });
+    const result = await save(["fixture-rotation"]);
+    expect(result.status).toBe(200);
+    expect(await result.text()).not.toContain("fixture-rotation");
+    expect(mocks.txChannelUpdate.mock.calls[0][0].data.encryptedApiKeys).toBeTruthy();
+  });
+
   it("returns 400 when a new channel has no API key", async () => {
     mocks.txChannelFindFirst.mockResolvedValue(null);
 
@@ -130,6 +194,7 @@ describe("channel administration", () => {
   it("preserves stored API keys when an existing channel is saved blank", async () => {
     mocks.txChannelFindFirst.mockResolvedValue({
       id: "channel-1",
+      baseUrl: "https://upstream.example.com/v1/",
       encryptedApiKeys: "ciphertext",
     });
     mocks.txChannelUpdate.mockResolvedValue({ id: "channel-1" });

@@ -1,11 +1,12 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { providerFetch } from "@/lib/providers/http";
 import { wrapLanguageModel } from "ai";
 import { TextCompletionError } from "./completion-contract";
 
 // The SDK normalizes finish reasons; retain a transport-level check so an
 // incomplete event with no reason cannot be normalized into a successful stop.
-const responsesFetch: typeof fetch = async (url, init) => {
-  const response = await fetch(url, init);
+const responsesFetch = (baseUrl: string): typeof fetch => async (url, init) => {
+  const response = await providerFetch(baseUrl)(url, init);
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return response;
   const decoder = new TextDecoder();
   let buffer = "", terminal = false;
@@ -37,7 +38,7 @@ const responsesFetch: typeof fetch = async (url, init) => {
 /** Explicit Responses endpoint, with application-owned conversation history. */
 export function createResponsesLanguageModel(input: { apiKey: string; baseUrl: string; model: string }) {
   return wrapLanguageModel({
-    model: createOpenAI({ apiKey: input.apiKey, baseURL: input.baseUrl.replace(/\/+$/, ""), fetch: responsesFetch }).responses(input.model),
+    model: createOpenAI({ apiKey: input.apiKey, baseURL: input.baseUrl.replace(/\/+$/, ""), fetch: responsesFetch(input.baseUrl) }).responses(input.model),
     middleware: {
       specificationVersion: "v4",
       transformParams: async ({ params }) => ({ ...params, providerOptions: {

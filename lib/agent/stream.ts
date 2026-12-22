@@ -13,8 +13,8 @@ export function createAgentEventStreamResponse(
         for await (const event of events) {
           controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
         }
-      } catch (error) {
-        controller.error(error);
+      } catch {
+        controller.error(new Error("Agent stream interrupted"));
         return;
       }
 
@@ -25,7 +25,7 @@ export function createAgentEventStreamResponse(
   return new Response(stream, {
     headers: {
       "Content-Type": AGENT_EVENT_STREAM_CONTENT_TYPE,
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": "private, no-store, no-transform",
     },
   });
 }

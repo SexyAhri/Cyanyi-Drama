@@ -28,6 +28,26 @@ afterEach(() => {
 });
 
 describe("models route", () => {
+  it("requires fresh credentials before using a different endpoint", async () => {
+    mocks.channelFindFirst.mockResolvedValue({
+      baseUrl: "https://original.test/v1", protocol: "openai-compatible", encryptedApiKeys: "ciphertext",
+    });
+    const upstream = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected fetch"));
+    const response = await POST(new Request("http://localhost/api/models", {
+      method: "POST", body: JSON.stringify({ channelId: "channel", baseUrl: "https://replacement.test/v1" }),
+    }));
+    expect(response.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("returns an actionable failure without echoing provider diagnostics", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ error: "private upstream details with fixture-token" }, { status: 401 }));
+    const response = await POST(new Request("http://localhost/api/models", {
+      method: "POST", body: JSON.stringify({ apiKey: "fixture-token", baseUrl: "https://provider.test/v1", protocol: "anthropic" }),
+    }));
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toMatch(/fixture-token|private upstream/);
+  });
   it("uses the saved channel key and ElevenLabs model response format", async () => {
     mocks.channelFindFirst.mockResolvedValue({
       baseUrl: "https://api.elevenlabs.io/v1",

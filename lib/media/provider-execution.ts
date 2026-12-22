@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/server/prisma";
 import { getAppSecret } from "@/lib/server/app-secret";
+import { boundProviderBaseUrl, ProviderEndpointError } from "@/lib/server/provider-policy";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { parseOpenAiCompatibleMediaTemplate } from "@/lib/providers/openai-compatible-media-template";
@@ -15,6 +16,7 @@ const messages = {
   MEDIA_RECOVERY_CREDENTIAL_REVOKED: "此任务原来使用的 Key 已从渠道移除，恢复已阻止。请管理员核对原账户并恢复原 Key；不会切换到其他 Key 查询。",
   MEDIA_RECOVERY_CREDENTIAL_UNKNOWN: "此旧任务没有保存原凭据引用，无法确认查询账户。请先核对上游任务，系统不会使用当前 Key 猜测恢复。",
   MEDIA_RECOVERY_CHANNEL_UNAVAILABLE: "原渠道已停用、删除或无权访问，无法继续上游任务。",
+  MEDIA_RECOVERY_ENDPOINT_CHANGED: "原任务地址已变更或不再允许使用，请核对渠道后重新创建任务。",
 } as const;
 export type MediaExecutionBlocker = { code: keyof typeof messages; message: string };
 export class MediaProviderExecutionError extends Error {
@@ -45,6 +47,7 @@ export async function prepareMediaProviderExecution(input: { userId: string; tas
     let saved = await tx.mediaProviderExecution.findUnique({ where: { taskId: task.id } });
     if (!saved) {
       if (task.providerTaskId) fail("MEDIA_RECOVERY_CREDENTIAL_UNKNOWN");
+      boundProviderBaseUrl(channel.baseUrl, input.candidate.baseUrl);
       if (!keys[0]) throw new Error("MEDIA_TASK_API_KEY_MISSING");
       // createMany/skipDuplicates is atomic even when two processes prepare together.
       await tx.mediaProviderExecution.createMany({ data: [{ taskId: task.id, version: 1,
@@ -55,6 +58,7 @@ export async function prepareMediaProviderExecution(input: { userId: string; tas
     if (saved.submissionStartedAt && !task.providerTaskId) fail("MEDIA_PROVIDER_SUBMISSION_UNKNOWN");
     const context = readContext(saved.encryptedContext);
     if (context.channelId !== task.channelId || context.model !== task.model) throw new Error("MEDIA_EXECUTION_TASK_MISMATCH");
+    boundProviderBaseUrl(channel.baseUrl, context.baseUrl);
     const apiKey = keys.find(key => mediaCredentialFingerprint(channel.id, key) === saved.credentialFingerprint);
     if (!apiKey) fail("MEDIA_RECOVERY_CREDENTIAL_REVOKED");
     return { ...context, apiKey };
@@ -71,6 +75,7 @@ export async function claimMediaProviderSubmission(userId: string, taskId: strin
     const channel = await tx.channel.findFirst({ where: accessibleChannelWhere(userId, task.channelId) });
     if (!channel) fail("MEDIA_RECOVERY_CHANNEL_UNAVAILABLE");
     if (!channelKeys(channel.encryptedApiKeys).some(key => mediaCredentialFingerprint(channel.id, key) === saved.credentialFingerprint)) fail("MEDIA_RECOVERY_CREDENTIAL_REVOKED");
+    boundProviderBaseUrl(channel.baseUrl, readContext(saved.encryptedContext).baseUrl);
     const result = await tx.mediaProviderExecution.updateMany({ where: {
       taskId, version: 1, submissionStartedAt: null,
       task: { userId, status: "running", cancelRequestedAt: null, providerTaskId: null },
@@ -88,6 +93,12 @@ export async function mediaExecutionRetryBlocker(task: MediaTask, userId: string
   if (saved.submissionStartedAt && !task.providerTaskId) return blocker("MEDIA_PROVIDER_SUBMISSION_UNKNOWN");
   const channel = task.channelId ? await prisma.channel.findFirst({ where: accessibleChannelWhere(userId, task.channelId) }) : null;
   if (!channel) return blocker("MEDIA_RECOVERY_CHANNEL_UNAVAILABLE");
+  try {
+    boundProviderBaseUrl(channel.baseUrl, readContext(saved.encryptedContext).baseUrl);
+  } catch (error) {
+    if (error instanceof ProviderEndpointError) return blocker("MEDIA_RECOVERY_ENDPOINT_CHANGED");
+    throw error;
+  }
   return channelKeys(channel.encryptedApiKeys).some(key => mediaCredentialFingerprint(channel.id, key) === saved.credentialFingerprint)
     ? null : blocker("MEDIA_RECOVERY_CREDENTIAL_REVOKED");
 }

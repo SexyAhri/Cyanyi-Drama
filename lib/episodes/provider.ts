@@ -9,6 +9,7 @@ import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { EpisodeSplitError } from "./errors";
 import { billingSnapshotExecution, resolveBillingModel } from "@/lib/model-catalog/resolver";
 import { currentModelBilling } from "@/lib/billing/context";
+import { boundProviderBaseUrl } from "@/lib/server/provider-policy";
 
 export async function resolveEpisodeTextProvider(input: {
   userId: string;
@@ -47,7 +48,7 @@ export async function resolveEpisodeTextProvider(input: {
       billingSnapshots: frozenContext?.billingSnapshots ?? { schemaVersion: 1 as const, models: [billingSnapshot] } },
     channelId: effectiveChannelId,
     protocol: billingSnapshot.protocol ?? channel.protocol,
-    baseUrl: execution.baseUrl ?? channel.baseUrl,
+    baseUrl: boundProviderBaseUrl(channel.baseUrl, execution.baseUrl),
     apiKeys,
     model: billingSnapshot.upstreamModel,
     provider: billingSnapshot.provider,

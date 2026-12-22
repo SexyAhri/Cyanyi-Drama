@@ -121,7 +121,7 @@ async function generateAgnesImage(
       cache: "no-store",
       signal: input.signal,
     },
-    { maxAttempts: 1 },
+    { baseUrl: input.baseUrl, maxAttempts: 1 },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -162,7 +162,7 @@ function requestImage(
       body: form,
       cache: "no-store",
       signal: input.signal,
-    }, { maxAttempts: 1 });
+    }, { baseUrl: input.baseUrl, maxAttempts: 1 });
   }
   return fetchWithProviderRetry(joinUrl(input.baseUrl, endpoint), {
     method: "POST",
@@ -176,7 +176,7 @@ function requestImage(
     }),
     cache: "no-store",
     signal: input.signal,
-  }, { maxAttempts: 1 });
+  }, { baseUrl: input.baseUrl, maxAttempts: 1 });
 }
 
 function normalizeImageCount(value?: number) {
@@ -212,6 +212,7 @@ async function generateVideo(
       ),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -297,6 +298,7 @@ async function generateAudio(
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const contentType = response.headers.get("content-type") ?? "audio/mpeg";
   if (!response.ok) {
@@ -335,6 +337,7 @@ async function generateLipSync(
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -353,7 +356,7 @@ async function pollVideoResult(input: {
     throw new Error(initial.error || providerErrorMessage(
       input.initialPayload,
       200,
-      `VIDEO_PROVIDER_FAILED:${initial.status}`,
+      "VIDEO_PROVIDER_FAILED",
     ));
   if (initial.url) return [videoAsset(input.input, initial.url)];
   if (!initial.taskId) throw new Error("VIDEO_TASK_ID_MISSING");
@@ -375,6 +378,7 @@ async function pollVideoResult(input: {
         headers: { Authorization: `Bearer ${input.input.apiKey}` },
         signal: input.input.signal,
       },
+      { baseUrl: input.input.baseUrl },
     );
     const payload = await readProviderJson(response);
     if (!response.ok)
@@ -384,7 +388,7 @@ async function pollVideoResult(input: {
       throw new Error(state.error || providerErrorMessage(
         payload,
         response.status,
-        `VIDEO_PROVIDER_FAILED:${state.status}`,
+        "VIDEO_PROVIDER_FAILED",
       ));
     if (state.url) return [videoAsset(input.input, state.url, initial.taskId)];
   }
@@ -403,6 +407,7 @@ async function pollLipSyncResult(
     const response = await fetchWithProviderRetry(
       joinUrl(input.baseUrl, `videos/${encodeURIComponent(initial.taskId)}`),
       { headers: { Authorization: `Bearer ${input.apiKey}` }, signal: input.signal },
+      { baseUrl: input.baseUrl },
     );
     const payload = await readProviderJson(response);
     if (!response.ok)
@@ -410,7 +415,7 @@ async function pollLipSyncResult(
     const state = extractVideoState(payload);
     if (state.url) return [lipSyncAsset(input, state.url, initial.taskId)];
     if (/failed|error|canceled/i.test(state.status ?? ""))
-      throw new Error(`LIP_SYNC_PROVIDER_FAILED:${state.status}`);
+      throw new Error("LIP_SYNC_PROVIDER_FAILED");
   }
   throw new Error("LIP_SYNC_POLL_TIMEOUT");
 }

@@ -1,6 +1,7 @@
 import { accessibleChannelWhere } from "./channel-access";
 import { decryptSecret } from "./crypto";
 import { prisma } from "./prisma";
+import { boundProviderBaseUrl } from "./provider-policy";
 import { billingSnapshotExecution, resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 export async function resolveChannelRuntime(
@@ -27,6 +28,7 @@ export async function resolveChannelRuntime(
   if (model && channel.models.length === 0 && !billingSnapshot?.bindingId) {
     throw new Error("MODEL_NOT_CONFIGURED");
   }
+  const baseUrl = boundProviderBaseUrl(channel.baseUrl, execution?.baseUrl);
   const apiKeys = parseApiKeys(channel.encryptedApiKeys);
   if (!apiKeys.length) throw new Error("CHANNEL_API_KEY_MISSING");
   return {
@@ -34,7 +36,7 @@ export async function resolveChannelRuntime(
     model: billingSnapshot?.upstreamModel ?? model,
     billingSnapshot,
     apiKeys,
-    baseUrl: execution?.baseUrl ?? channel.baseUrl,
+    baseUrl,
     channelId: channel.id,
     protocol: billingSnapshot?.protocol ?? channel.protocol,
     providerKey: billingSnapshot?.provider ?? channel.providerKey,

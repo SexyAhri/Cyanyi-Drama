@@ -214,6 +214,7 @@ export async function generateStructuredOutput<T>(input: {
   systemPrompt?: string;
   validate?: (data: T) => StructuredValidationIssue[];
   normalizeRaw?: (value: unknown) => unknown;
+  prepareCorrection?: () => Promise<string | undefined>;
   maxCorrectionAttempts?: number;
 }) {
   const maxCorrectionAttempts = Math.max(
@@ -250,11 +251,14 @@ export async function generateStructuredOutput<T>(input: {
       )
         throw error;
       correctionAttempts += 1;
+      // Let a caller checkpoint usable work and narrow the next request.
+      // This hook runs only inside the configured correction allowance.
+      const task = await input.prepareCorrection?.();
       messages.push(
         { role: "assistant", content: outputText.slice(0, 30_000) },
         {
           role: "user",
-          content: [
+          content: task ?? [
             "Your previous response failed the required JSON contract.",
             ...error.details.map((detail) => `- ${detail}`),
             "Return the corrected JSON only. Do not add markdown or explanation.",

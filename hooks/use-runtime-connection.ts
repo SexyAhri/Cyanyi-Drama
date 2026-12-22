@@ -8,7 +8,8 @@ import type {
   RuntimeChannel,
   RuntimeConnectionSettings,
 } from "@/components/agent/shell";
-import { inferModelCapabilities } from "@/lib/agent/provider-types";
+import { inferModelCapabilities, publicCapabilities } from "@/lib/agent/provider-types";
+import { submitCredentials } from "@/lib/auth/credential-request";
 
 const STORAGE_KEY = "agent-ui-runtime-connection";
 const LEGACY_DEMO_MODEL_IDS = new Set([
@@ -17,12 +18,10 @@ const LEGACY_DEMO_MODEL_IDS = new Set([
 ]);
 
 type StoredRuntimeConnection = {
-  apiKey?: string;
-  baseUrl?: string;
   protocol?: RuntimeConnectionSettings["protocol"];
   modelId?: string;
   models?: ModelOption[];
-  channelRoutes?: Record<string, RuntimeChannel>;
+  channelRoutes?: Record<string, Pick<RuntimeChannel, "channelId" | "channelName" | "protocol">>;
 };
 
 type ModelsResponse = {
@@ -34,8 +33,6 @@ type RuntimeApiChannel = {
   id: string;
   name: string;
   protocol: RuntimeChannel["protocol"];
-  baseUrl: string;
-  apiKeys: string[];
   models?: Array<ModelOption & { selected?: boolean }>;
 };
 
@@ -68,7 +65,7 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
 
       setConnection({
         apiKey: "",
-        baseUrl: stored.baseUrl ?? "",
+        baseUrl: "",
         protocol: stored.protocol ?? "openai-compatible",
         status: "idle",
       });
@@ -82,7 +79,8 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
           Object.fromEntries(
             Object.entries(stored.channelRoutes).map(([id, route]) => [
               id,
-              { ...route, apiKey: "", apiKeys: [] },
+              { channelId: route.channelId, channelName: route.channelName, protocol: route.protocol,
+                baseUrl: "", apiKey: "", apiKeys: [] },
             ]),
           ),
         );
@@ -139,9 +137,9 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
               channelId: channel.id,
               channelName: channel.name,
               protocol: channel.protocol,
-              baseUrl: channel.baseUrl,
-              apiKey: channel.apiKeys[0] ?? "",
-              apiKeys: channel.apiKeys,
+              baseUrl: "",
+              apiKey: "",
+              apiKeys: [],
             },
           ]),
         );
@@ -174,23 +172,22 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        apiKey: "",
-        baseUrl: connection.baseUrl,
         protocol: connection.protocol,
         modelId: selectedModel,
-        models,
+        models: models.map(({ id, modelId, name, type, protocol, channelId, channelName, capabilities }) => ({
+          id, modelId, name, type, protocol, channelId, channelName,
+          capabilities: capabilities ? publicCapabilities(capabilities) : undefined,
+        })),
         channelRoutes: Object.fromEntries(
           Object.entries(channelRoutes).map(([id, route]) => [
             id,
-            { ...route, apiKey: "", apiKeys: [] },
+            { channelId: route.channelId, channelName: route.channelName, protocol: route.protocol },
           ]),
         ),
       } satisfies StoredRuntimeConnection),
     );
   }, [
     channelRoutes,
-    connection.apiKey,
-    connection.baseUrl,
     connection.protocol,
     hasHydrated,
     models,
@@ -239,16 +236,10 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     }));
 
     try {
-      const response = await fetch("/api/models", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          apiKey: connection.apiKey,
-          baseUrl: connection.baseUrl,
-          protocol: connection.protocol,
-        }),
+      const response = await submitCredentials("/api/models", {
+        apiKey: connection.apiKey,
+        baseUrl: connection.baseUrl,
+        protocol: connection.protocol,
       });
       const payload = (await response.json()) as ModelsResponse;
 
@@ -324,7 +315,7 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
         channelId: update.channelId,
         channelName: update.channelName,
         protocol: update.protocol,
-        baseUrl: update.baseUrl,
+        baseUrl: "",
         apiKey: "",
         apiKeys: [],
       },
@@ -336,8 +327,6 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     const route = selected?.channelId
       ? channelRoutes[selected.channelId]
       : undefined;
-    const baseUrl = route?.baseUrl || connection.baseUrl.trim();
-    const apiKey = route ? getPrimaryApiKey(route) : connection.apiKey.trim();
     const protocol =
       route?.protocol || connection.protocol || "openai-compatible";
     const modelRoutes = Object.fromEntries(
@@ -351,16 +340,12 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
               model: model.modelId || model.id,
               channelId: modelRoute.channelId,
               protocol: modelRoute.protocol,
-              baseUrl: modelRoute.baseUrl,
-              apiKey: getPrimaryApiKey(modelRoute),
             },
           ];
         }),
     );
 
     return {
-      ...(baseUrl ? { baseUrl } : {}),
-      ...(apiKey ? { apiKey } : {}),
       protocol,
       model: selected?.modelId || selectedModel,
       modelKey: selectedModel,
@@ -369,8 +354,6 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     };
   }, [
     channelRoutes,
-    connection.apiKey,
-    connection.baseUrl,
     connection.protocol,
     models,
     selectedModel,
@@ -387,10 +370,6 @@ export function useRuntimeConnection(initialModels: ModelOption[]) {
     setConnection,
     setSelectedModel,
   };
-}
-
-function getPrimaryApiKey(route: RuntimeChannel) {
-  return route.apiKeys?.find((apiKey) => apiKey.trim())?.trim() || route.apiKey;
 }
 
 function composeChannelModelId(channelId: string, modelId: string) {

@@ -13,6 +13,7 @@ import type { ProductionFallbackProvider } from "@/lib/production-configuration/
 import { z } from "zod";
 
 import { fetchWithProviderRetry } from "@/lib/providers/http";
+import { providerFailureSummary } from "@/lib/providers/provider-response";
 import type { RenderedPrompt } from "@/lib/prompts";
 import { assertTextCompletion, TextCompletionError } from "./completion-contract";
 import {
@@ -173,6 +174,7 @@ export async function requestOpenAiStructured<T>(input: {
   schema: z.ZodType<T>;
   validate?: (data: T) => StructuredValidationIssue[];
   normalizeRaw?: (value: unknown) => unknown;
+  prepareCorrection?: () => Promise<string | undefined>;
   structuredOutputMode?: StructuredOutputMode;
   imageUrls?: string[];
   requireVisionModel?: boolean;
@@ -214,6 +216,7 @@ export async function requestOpenAiStructured<T>(input: {
     systemPrompt: input.prompt.systemText,
     validate: input.validate,
     normalizeRaw: input.normalizeRaw,
+    prepareCorrection: input.prepareCorrection,
     maxCorrectionAttempts: Math.max(
       0,
       Math.min(2, Math.floor(input.maxCorrectionAttempts ?? 0)),
@@ -437,7 +440,7 @@ async function requestTextAttempt(input: {
         signal: AbortSignal.timeout(timeoutMs),
         cache: "no-store",
       },
-      { maxAttempts: 1 },
+      { baseUrl: input.baseUrl, maxAttempts: 1 },
     );
   } catch (error) {
     await settleModelRequestCharge(charge, false);
@@ -468,7 +471,7 @@ async function requestTextAttempt(input: {
   if (!response.ok) {
     await settleModelRequestCharge(charge, false);
     throw new Error(
-      `STRUCTURED_PROVIDER_FAILED:${response.status}:${providerMessage(payload)}`,
+      `STRUCTURED_PROVIDER_FAILED:${response.status}:${providerMessage(payload, response.status)}`,
     );
   }
   let parsed: { text: string; tokenUsage: PromptTokenUsage | null; finishReason?: string };
@@ -729,19 +732,18 @@ function diagnosticPartialBytes(error: unknown): number {
 
 function diagnosticErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
-  return sanitizeDiagnosticValue(message || "unknown");
+  if (isTimeoutError(error)) return "provider timeout";
+  if (/^(?:terminated|socket closed|fetch failed|Provider fetch failed|PROVIDER_TLS_CONNECTION_RESET)$/.test(message)) return message;
+  return "provider transport failed";
 }
 
 function diagnosticErrorCode(error: unknown): string {
   if (isRecord(error) && typeof error.code === "string" && error.code.trim())
-    return sanitizeDiagnosticValue(error.code);
+    return /^(?:UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|ABORT_ERR)$/.test(error.code)
+      ? error.code : "unknown";
   if (isRecord(error) && error.cause && error.cause !== error)
     return diagnosticErrorCode(error.cause);
   return "unknown";
-}
-
-function sanitizeDiagnosticValue(value: string) {
-  return value.replace(/[;\r\n]+/g, " ").trim().slice(0, 240) || "unknown";
 }
 
 function buildOpenAiMessages(
@@ -896,27 +898,16 @@ function extractStreamText(payload: unknown) {
   return "";
 }
 
-function providerMessage(payload: unknown) {
+function providerMessage(payload: unknown, status = 200) {
   if (isRecord(payload) && typeof payload.message === "string")
-    return sanitizeProviderMessage(payload.message);
+    return providerFailureSummary(status, payload.message);
   if (
     isRecord(payload) &&
     isRecord(payload.error) &&
     typeof payload.error.message === "string"
   )
-    return sanitizeProviderMessage(payload.error.message);
+    return providerFailureSummary(status, payload.error.message);
   return "unknown";
-}
-
-function sanitizeProviderMessage(message: string) {
-  const normalized = message.trim();
-  if (!normalized) return "unknown";
-  if (/<(?:!doctype|html|head|body)\b/i.test(normalized)) {
-    if (/a timeout occurred/i.test(normalized))
-      return "Provider gateway timeout";
-    return "Provider returned an HTML error page";
-  }
-  return normalized.slice(0, 1_000);
 }
 
 function normalizeTokenUsage(payload: unknown): PromptTokenUsage | null {

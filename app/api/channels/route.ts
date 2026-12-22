@@ -12,17 +12,21 @@ import {
   manageableChannelWhere,
 } from "@/lib/server/channel-access";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
+import { assertStoredKeyDestination, ProviderEndpointError, requireProviderBaseUrl } from "@/lib/server/provider-policy";
 import { prisma } from "@/lib/server/prisma";
 import { CatalogError } from "@/lib/model-catalog/contract";
 import { billingTransaction } from "@/lib/billing/transaction";
 import {
   getPrimaryModelCapability,
+  publicCapabilities,
   inferModelCapabilities,
   type ChannelProtocol,
   type ModelCapabilities,
   type ModelCapability,
 } from "@/lib/agent/provider-types";
 import { parseOpenAiCompatibleMediaTemplate } from "@/lib/providers/openai-compatible-media-template";
+import { endpointForEditor } from "@/lib/providers/endpoint";
+import { resolveVideoModelLimits } from "@/lib/media/video-segment-plan";
 
 type ChannelInput = {
   id?: string;
@@ -45,7 +49,7 @@ type ChannelInput = {
 
 export async function GET() {
   const { user, sessionId } = await ensureAnonymousUser();
-  const isAdmin = user.role === "ADMIN";
+  const isAdmin = !user.anonymous && user.role === "ADMIN";
   const channels = await prisma.channel.findMany({
     where: isAdmin
       ? manageableChannelWhere(user.id)
@@ -60,18 +64,18 @@ export async function GET() {
         name: channel.name,
         providerKey: channel.providerKey,
         protocol: channel.protocol,
-        baseUrl: isAdmin ? channel.baseUrl : "",
+        baseUrl: isAdmin ? endpointForEditor(channel.baseUrl) : "",
         apiKeys: [],
-        apiKeyCount: encryptedKeyCount(channel.encryptedApiKeys),
+        ...(isAdmin ? { apiKeyCount: encryptedKeyCount(channel.encryptedApiKeys) } : {}),
         models: channel.models.map((model) => ({
-          ...normalizeStoredModel(model, channel.protocol),
+          ...normalizeStoredModel(model, channel.protocol, isAdmin),
           selected: model.selected,
           channelId: channel.id,
           channelName: channel.name,
           protocol: channel.protocol,
         })),
       })),
-    }),
+    }, { headers: { "Cache-Control": "private, no-store" } }),
     sessionId,
   );
 }
@@ -84,9 +88,19 @@ export async function PUT(request: Request) {
     return channelAdminError(error);
   }
   const sessionId = null;
-  const body = (await request.json()) as ChannelInput;
+  const body = (await request.json().catch(() => null)) as ChannelInput | null;
+  if (!body || typeof body.name !== "string" || typeof body.baseUrl !== "string" ||
+      [body.id, body.protocol, body.providerKey].some(value => value !== undefined && typeof value !== "string") ||
+      (body.models !== undefined && (!Array.isArray(body.models) || body.models.some(model =>
+        !model || typeof model.id !== "string" || typeof model.name !== "string" ||
+        [model.type, model.modelId].some(value => value !== undefined && typeof value !== "string")))) ||
+      (body.modelIds !== undefined && (!Array.isArray(body.modelIds) || body.modelIds.some(id => typeof id !== "string"))) ||
+      (body.apiKeys !== undefined && (!Array.isArray(body.apiKeys) || body.apiKeys.some(key =>
+        typeof key !== "string" || key.length > 8192 || /[\r\n,]/.test(key))))) {
+    return Response.json({ message: "渠道参数无效" }, { status: 400 });
+  }
   const name = body.name?.trim();
-  const baseUrl = body.baseUrl?.trim();
+  let baseUrl = body.baseUrl.trim();
   const protocolValue = body.protocol?.trim();
   const protocol = isChannelProtocol(protocolValue) ? protocolValue : undefined;
   const providerKey =
@@ -109,6 +123,9 @@ export async function PUT(request: Request) {
   const selectedIds = new Set(body.modelIds ?? []);
   const models = body.models ?? [];
   try {
+    baseUrl = requireProviderBaseUrl(baseUrl);
+    if (apiKeys.some(key => baseUrl.includes(key) || baseUrl.includes(encodeURIComponent(key))))
+      throw new ProviderEndpointError("渠道地址中不能包含密钥");
     for (const model of models)
       normalizeModelMetadata(
         model.modelId?.trim() || model.id.trim(),
@@ -121,8 +138,8 @@ export async function PUT(request: Request) {
       Response.json(
         {
           message:
-            error instanceof Error
-              ? `模型能力或媒体模板无效：${error.message}`
+            error instanceof ProviderEndpointError || error instanceof CatalogError
+              ? error.message
               : "模型能力或媒体模板无效",
         },
         { status: 400 },
@@ -140,6 +157,7 @@ export async function PUT(request: Request) {
       if (!existing && apiKeys.length === 0) {
         throw new Error("CHANNEL_API_KEYS_REQUIRED");
       }
+      if (existing && !apiKeys.length) assertStoredKeyDestination(existing.baseUrl, baseUrl);
       const encryptedApiKeys = apiKeys.length
         ? encryptSecret(JSON.stringify(apiKeys))
         : undefined;
@@ -236,6 +254,7 @@ export async function PUT(request: Request) {
       };
     });
   } catch (error) {
+    if (error instanceof ProviderEndpointError) return Response.json({ message: error.message }, { status: 400 });
     if (error instanceof CatalogError) return Response.json({ message: error.message }, { status: error.status });
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return Response.json({ message: "渠道内的上游模型名已存在，请刷新后检查重复绑定" }, { status: 409 });
     if (error instanceof Error && error.message === "CHANNEL_API_KEYS_REQUIRED") {
@@ -244,7 +263,7 @@ export async function PUT(request: Request) {
         { status: 400 },
       );
     }
-    throw error;
+    return Response.json({ message: "渠道保存失败，请稍后重试" }, { status: 500 });
   }
   return attachSessionCookie(
     Response.json({
@@ -275,12 +294,14 @@ function normalizeStoredModel(
     catalogModel?: { id: string; key: string; name: string; enabled: boolean } | null;
   },
   protocol: string,
+  forAdmin = true,
 ) {
   const metadata = normalizeModelMetadata(
     model.modelId || model.id,
     protocol,
     model.modelType,
     parseCapabilities(model.capabilitiesJson),
+    true,
   );
 
   return {
@@ -288,7 +309,7 @@ function normalizeStoredModel(
     modelId: model.modelId,
     name: model.name,
     type: metadata.type,
-    capabilities: metadata.capabilities,
+    capabilities: forAdmin ? metadata.capabilities : publicCapabilities(metadata.capabilities),
     catalogModelId: model.catalogModelId,
     bindingVersion: model.bindingVersion,
     catalogModel: model.catalogModel,
@@ -300,6 +321,7 @@ function normalizeModelMetadata(
   protocolValue: string,
   declaredType: string | undefined,
   declaredCapabilities: unknown,
+  readingStored = false,
 ) {
   const protocol = normalizeProtocol(protocolValue);
   const inferred = inferModelCapabilities(modelId, protocol);
@@ -309,6 +331,8 @@ function normalizeModelMetadata(
   const declaredRecord = isRecord(declaredCapabilities)
     ? declaredCapabilities
     : undefined;
+  if (declaredRecord?.mediaTemplateInvalid && !declaredRecord.mediaTemplate && !readingStored)
+    throw new CatalogError("该模型的历史媒体模板不符合密钥安全要求，请重新配置模板或移除该绑定");
   const mediaTemplate =
     declaredRecord?.mediaTemplate === undefined
       ? undefined
@@ -324,11 +348,11 @@ function normalizeModelMetadata(
   ];
   const mediaModalities = modalities.filter((item) => item !== "text");
   if (protocol === "openai-responses" && mediaModalities.length)
-    throw new Error("Responses 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
+    throw new CatalogError("Responses 渠道仅支持文本和工具调用，请为媒体模型选择对应协议。");
   if (protocol === "anthropic" && mediaModalities.length)
-    throw new Error("Anthropic 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
+    throw new CatalogError("Anthropic 渠道仅支持文本和工具调用，请为媒体模型选择对应协议。");
   if (protocol === "google-gemini" && mediaModalities.length)
-    throw new Error("Gemini 渠道目前只支持文本和工具调用；媒体模型请使用对应媒体协议。");
+    throw new CatalogError("Gemini 渠道仅支持文本和工具调用，请为媒体模型选择对应协议。");
   const normalizedModalities: ModelCapability[] = mediaModalities.length
     ? [
         ...mediaModalities,
@@ -338,6 +362,7 @@ function normalizeModelMetadata(
   const capabilities: ModelCapabilities = {
     ...inferred,
     ...(declared ?? {}),
+    ...(normalizedModalities.includes("video") ? resolveVideoModelLimits({ model: modelId, protocol, capabilities: declaredRecord }) : {}),
     modalities: normalizedModalities,
     supportsToolCalling: mediaModalities.length
       ? false
@@ -377,7 +402,17 @@ function toModelCapability(
 
 function parseCapabilities(value: string) {
   try {
-    return JSON.parse(value) as unknown;
+    const parsed: unknown = JSON.parse(value);
+    if (isRecord(parsed) && parsed.mediaTemplate !== undefined) {
+      try {
+        parsed.mediaTemplate = parseOpenAiCompatibleMediaTemplate(parsed.mediaTemplate);
+      } catch {
+        // Legacy inline credentials must never be returned, even to an editor.
+        delete parsed.mediaTemplate;
+        parsed.mediaTemplateInvalid = true;
+      }
+    }
+    return parsed;
   } catch {
     return undefined;
   }

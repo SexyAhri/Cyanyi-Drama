@@ -25,7 +25,7 @@ export const viduLipSyncProvider: LipSyncProviderAdapter = {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ video_url: videoUrl, audio_url: audioUrl }),
-    });
+    }, { baseUrl: trimmed });
     const payload = await readObject(response);
     if (!response.ok)
       throw new Error(
@@ -39,6 +39,7 @@ export const viduLipSyncProvider: LipSyncProviderAdapter = {
       const statusResponse = await fetchWithProviderRetry(
         `${apiBase}/tasks/${encodeURIComponent(taskId)}/creations`,
         { headers: { Authorization: `Token ${input.apiKey}` } },
+        { baseUrl: trimmed },
       );
       const statusPayload = await readObject(statusResponse);
       if (!statusResponse.ok)
@@ -46,7 +47,7 @@ export const viduLipSyncProvider: LipSyncProviderAdapter = {
       const state = stringAt(statusPayload, "state").toLowerCase();
       if (state === "failed")
         throw new Error(
-          `VIDU_LIPSYNC_FAILED:${stringAt(statusPayload, "err_code")}`,
+          `VIDU_LIPSYNC_FAILED:${message(statusPayload)}`,
         );
       if (state !== "success") continue;
       const creations = statusPayload.creations;

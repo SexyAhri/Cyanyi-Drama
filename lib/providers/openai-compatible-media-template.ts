@@ -5,6 +5,8 @@ import { z } from "zod";
 import type { MediaAsset, MediaTaskExecutionPhase } from "@/lib/media/task-contract";
 import { fetchWithProviderRetry } from "@/lib/providers/http";
 import { providerErrorMessage, waitForProviderPoll } from "@/lib/providers/media/shared";
+import { providerAuthHeaders, providerFailureSummary } from "@/lib/providers/provider-response";
+import { hasCredentialQuery } from "@/lib/server/provider-policy";
 
 export type TemplateBodyValue =
   | string
@@ -50,6 +52,35 @@ export type OpenAiCompatibleMediaTemplate = {
 
 type TemplateVariables = Record<string, TemplateBodyValue | undefined>;
 
+const keyVariable = /\{\{\s*api_?key\s*\}\}/i;
+const privateField = /(?:^|[-_])(?:api[-_]?key|token|secret|password|authorization|cookie)(?:$|[-_])/i;
+
+function safeTemplateEndpoint(endpoint: TemplateEndpoint) {
+  if (keyVariable.test(endpoint.path) || /[\\#\r\n]/.test(endpoint.path)) return false;
+  try {
+    if (hasCredentialQuery(new URL(endpoint.path, "https://template.invalid/"))) return false;
+  } catch { return false; }
+  const body = JSON.stringify(endpoint.bodyTemplate ?? null);
+  if (keyVariable.test(body) || /"(?:api[_-]?key|access[_-]?token|authorization|password|client[_-]?secret)"\s*:/i.test(body)) return false;
+  let auth = false;
+  const seen = new Set<string>();
+  for (const [key, value] of Object.entries(endpoint.headers ?? {})) {
+    const name = key.toLowerCase();
+    if (!/^[a-z0-9_-]+$/.test(name) || seen.has(name) || /[\r\n]/.test(value)) return false;
+    seen.add(name);
+    if (providerAuthHeaders.includes(name)) {
+      const pattern = name === "authorization"
+        ? /^(?:(?:Bearer|Key|Token) +)?\{\{\s*api_key\s*\}\}$/
+        : /^\{\{\s*api_key\s*\}\}$/;
+      if (auth || !pattern.test(value.trim())) return false;
+      auth = true;
+    } else if (keyVariable.test(value) || privateField.test(name) ||
+      /^(?:host|origin|referer|forwarded|x-forwarded-.*|proxy-.*|connection|content-length|transfer-encoding|upgrade|te|trailer|expect|via|x-real-ip|x-original-url|x-rewrite-url)$/.test(name) ||
+      /^(?:(?:Bearer|Basic|Key|Token)\s+|sk-[a-z0-9_-]{8,})/i.test(value.trim())) return false;
+  }
+  return true;
+}
+
 const endpointSchema = z
   .object({
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -67,6 +98,8 @@ const endpointSchema = z
   })
   .strict()
   .superRefine((endpoint, context) => {
+    if (!safeTemplateEndpoint(endpoint as TemplateEndpoint))
+      context.addIssue({ code: "custom", message: "OPENAI_COMPAT_TEMPLATE_CREDENTIAL_POLICY" });
     if (
       (endpoint.method === "GET" || endpoint.method === "DELETE") &&
       endpoint.bodyTemplate !== undefined
@@ -131,7 +164,9 @@ export function parseOpenAiCompatibleMediaTemplate(
   value: unknown,
   expectedMediaType?: "image" | "video",
 ): OpenAiCompatibleMediaTemplate {
-  const parsed = mediaTemplateSchema.parse(value) as OpenAiCompatibleMediaTemplate;
+  const result = mediaTemplateSchema.safeParse(value);
+  if (!result.success) throw new Error("OPENAI_COMPAT_TEMPLATE_INVALID");
+  const parsed = result.data as OpenAiCompatibleMediaTemplate;
   if (expectedMediaType && parsed.mediaType !== expectedMediaType)
     throw new Error(
       `OPENAI_COMPAT_TEMPLATE_MEDIA_TYPE_MISMATCH:${expectedMediaType}:${parsed.mediaType}`,
@@ -160,7 +195,6 @@ export async function executeOpenAiCompatibleMediaTemplate(input: MediaTemplateE
   const variables = buildTemplateVariables({
     ...input.request,
     model: input.model,
-    api_key: input.apiKey,
   });
   const created = await requestEndpoint({
     baseUrl: input.baseUrl,
@@ -209,7 +243,7 @@ export async function resumeOpenAiCompatibleMediaTemplate(
   const template = parseOpenAiCompatibleMediaTemplate(input.template, input.kind);
   if (template.mode !== "async") throw new Error("OPENAI_COMPAT_TEMPLATE_RESUME_NOT_SUPPORTED");
   if (!providerTaskId.trim()) throw new Error("OPENAI_COMPAT_TEMPLATE_TASK_ID_MISSING");
-  const variables = buildTemplateVariables({ ...input.request, model: input.model, api_key: input.apiKey });
+  const variables = buildTemplateVariables({ ...input.request, model: input.model });
   return pollMediaTemplate(input, template, variables, providerTaskId);
 }
 
@@ -345,10 +379,12 @@ async function requestEndpoint(input: {
   const headers = Object.fromEntries(
     Object.entries(input.endpoint.headers ?? {}).map(([key, value]) => [
       key,
-      renderString(value, input.variables),
+      providerAuthHeaders.includes(key.toLowerCase())
+        ? renderString(value, { api_key: input.apiKey })
+        : renderString(value, input.variables),
     ]),
   );
-  if (!hasHeader(headers, "authorization"))
+  if (!providerAuthHeaders.some(name => hasHeader(headers, name)))
     headers.Authorization = `Bearer ${input.apiKey}`;
   const renderedBody = renderTemplateBody(input.endpoint, input.variables);
   const body = buildBody(input.endpoint, renderedBody, headers);
@@ -358,7 +394,7 @@ async function requestEndpoint(input: {
     ...(body !== undefined ? { body } : {}),
     cache: "no-store",
     signal: input.signal,
-  });
+  }, { baseUrl: input.baseUrl });
   const text = await response.text();
   let payload: unknown = null;
   try {
@@ -434,8 +470,9 @@ function renderString(value: string, variables: TemplateVariables) {
 function buildTemplateVariables(
   request: Record<string, unknown>,
 ): TemplateVariables {
-  const variables: TemplateVariables = {};
+  const variables: TemplateVariables = Object.create(null);
   for (const [key, value] of Object.entries(request)) {
+    if (toSnakeCase(key) === "api_key" || privateField.test(key)) continue;
     const converted = jsonValue(value);
     if (converted !== undefined) {
       variables[key] = converted;
@@ -458,7 +495,6 @@ function buildTemplateVariables(
   variables.duration = jsonValue(request.duration) ?? null;
   variables.generate_audio = request.audioMode !== "none";
   variables.task_id ??= "";
-  variables.api_key = stringValue(request.api_key) ?? "";
   return variables;
 }
 
@@ -513,8 +549,8 @@ function templateProviderError(
   const mapped = readJsonPath(payload, template.response.errorPath);
   const mappedMessage = typeof mapped === "string" ? mapped.trim() : "";
   const standardMessage = providerErrorMessage(payload, status, "");
-  const detail = [...new Set([mappedMessage, standardMessage].filter(Boolean))].join(": ");
-  return `OPENAI_COMPAT_TEMPLATE_PROVIDER_FAILED:${status}:${(detail || fallback).slice(0, 1000)}`;
+  const detail = mappedMessage ? providerFailureSummary(status, mappedMessage) : standardMessage;
+  return `OPENAI_COMPAT_TEMPLATE_PROVIDER_FAILED:${status}:${detail || fallback}`;
 }
 
 function resolveEndpointUrl(baseUrl: string, path: string) {

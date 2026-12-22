@@ -56,6 +56,7 @@ async function generateQwenAudioTts(
       cache: "no-store",
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)

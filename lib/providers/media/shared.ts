@@ -1,3 +1,5 @@
+import { providerFailureSummary } from "../provider-response";
+
 export async function readProviderJson(response: Response) {
   const text = await response.text();
   try {
@@ -15,7 +17,7 @@ export function providerErrorMessage(
   if (payload && typeof payload === "object") {
     const value = payload as Record<string, unknown>;
     const error = value.error;
-    if (typeof error === "string" && error.trim()) return error;
+    if (typeof error === "string" && error.trim()) return providerFailureSummary(status, error);
     const source =
       error && typeof error === "object"
         ? (error as Record<string, unknown>)
@@ -27,7 +29,7 @@ export function providerErrorMessage(
         : typeof source.msg === "string"
           ? source.msg.trim()
           : "";
-    if (code || message) return [...new Set([code, message].filter(Boolean))].join(": ");
+    if (code || message) return providerFailureSummary(status, `${code} ${message}`);
     if (value.data && typeof value.data === "object") {
       return providerErrorMessage(value.data, status, fallback);
     }

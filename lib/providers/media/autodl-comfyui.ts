@@ -99,6 +99,7 @@ async function executeWorkflow(
         cache: "no-store",
         signal: input.signal,
       },
+      { baseUrl },
     );
     const payload = await readProviderJson(response);
     assertAutoDlResponse(response, payload, "SUBMIT");
@@ -122,6 +123,7 @@ async function executeWorkflow(
         cache: "no-store",
         signal: input.signal,
       },
+      { baseUrl },
     );
     const resultPayload = await readProviderJson(resultResponse);
     assertAutoDlResponse(resultResponse, resultPayload, "QUERY");
@@ -350,7 +352,7 @@ function autoDlErrorMessage(payload: unknown, status: number) {
   for (const source of [data, root]) {
     for (const key of ["message", "msg", "error", "reason", "error_detail"]) {
       const value = stringAt(source, key);
-      if (value) return value;
+      if (value) return providerErrorMessage({ error: value }, status);
     }
   }
   return providerErrorMessage(payload, status);

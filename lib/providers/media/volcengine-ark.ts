@@ -53,6 +53,7 @@ async function generateImage(input: GenerateProviderMediaInput) {
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -100,6 +101,7 @@ async function generateVideo(input: GenerateProviderMediaInput) {
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -130,6 +132,7 @@ async function generateAudio(input: GenerateProviderMediaInput) {
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const contentType = response.headers.get("content-type") ?? "audio/mpeg";
   if (!response.ok) {
@@ -166,6 +169,7 @@ async function generateLipSync(input: GenerateProviderLipSyncInput) {
       }),
       signal: input.signal,
     },
+    { baseUrl: input.baseUrl },
   );
   const payload = await readProviderJson(response);
   if (!response.ok)
@@ -182,7 +186,7 @@ async function pollArkVideo(
     throw new Error(initial.error || providerErrorMessage(
       initialPayload,
       200,
-      `VIDEO_PROVIDER_FAILED:${initial.status}`,
+      "VIDEO_PROVIDER_FAILED",
     ));
   if (initial.url) return [videoAsset(input, initial.url)];
   if (!initial.taskId) throw new Error("VIDEO_TASK_ID_MISSING");
@@ -195,6 +199,7 @@ async function pollArkVideo(
         `contents/generations/tasks/${encodeURIComponent(initial.taskId)}`,
       ),
       { headers: { Authorization: `Bearer ${input.apiKey}` }, signal: input.signal },
+      { baseUrl: input.baseUrl },
     );
     const payload = await readProviderJson(response);
     if (!response.ok)
@@ -204,7 +209,7 @@ async function pollArkVideo(
       throw new Error(state.error || providerErrorMessage(
         payload,
         response.status,
-        `VIDEO_PROVIDER_FAILED:${state.status}`,
+        "VIDEO_PROVIDER_FAILED",
       ));
     if (state.url) return [videoAsset(input, state.url, initial.taskId)];
   }
@@ -226,6 +231,7 @@ async function pollArkLipSync(
         `contents/generations/tasks/${encodeURIComponent(initial.taskId)}`,
       ),
       { headers: { Authorization: `Bearer ${input.apiKey}` }, signal: input.signal },
+      { baseUrl: input.baseUrl },
     );
     const payload = await readProviderJson(response);
     if (!response.ok)
@@ -233,7 +239,7 @@ async function pollArkLipSync(
     const state = videoState(payload);
     if (state.url) return [lipSyncAsset(input, state.url, initial.taskId)];
     if (/failed|error|canceled/i.test(state.status ?? ""))
-      throw new Error(`LIP_SYNC_PROVIDER_FAILED:${state.status}`);
+      throw new Error("LIP_SYNC_PROVIDER_FAILED");
   }
   throw new Error("LIP_SYNC_POLL_TIMEOUT");
 }

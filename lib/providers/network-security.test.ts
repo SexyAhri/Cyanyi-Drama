@@ -1,0 +1,128 @@
+// @vitest-environment node
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { boundProviderBaseUrl, requireProviderBaseUrl } from "@/lib/server/provider-policy";
+import { fetchWithProviderRetry, providerFetch } from "./http";
+import { createBailianVoiceDesign } from "./voice-design";
+
+const key = "fixture-only-private-key.927";
+const base = "https://provider.invalid/v1";
+const headers = { Authorization: "Bearer " + key };
+const servers: Server[] = [];
+
+async function listen(server: Server) {
+  servers.push(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+}
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  })));
+});
+
+describe("credential transport boundaries", () => {
+  it("permits development loopback only and validates the whole saved destination", () => {
+    for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+      expect(requireProviderBaseUrl(`http://${host}:3333/v1/`)).toBe(`http://${host}:3333/v1`);
+    }
+    for (const target of ["http://public.invalid", "http://127.0.0.1.invalid", "http://192.168.1.2",
+      "https://user:pass@provider.invalid", base + "?api_key=abc", base + "#key", base + "\\next"]) {
+      expect(() => requireProviderBaseUrl(target)).toThrow();
+    }
+    expect(boundProviderBaseUrl(base, base + "/")).toBe(base);
+    expect(() => boundProviderBaseUrl(base, base + "/tenant")).toThrow();
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => requireProviderBaseUrl("http://127.0.0.1")).toThrow();
+    expect(() => requireProviderBaseUrl("http://localhost")).toThrow();
+    expect(requireProviderBaseUrl(base)).toBe(base);
+  });
+
+  it("rejects unexpected hosts, ports, plaintext and query credentials before any I/O", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("PROVIDER_ALLOWED_ORIGINS", "https://provider.invalid, https://second.invalid:443");
+    for (const url of ["https://second.invalid/endpoint", "https://provider.invalid:444/", "http://provider.invalid/",
+      "https://provider.invalid.invalid/", base + "?access_token=anything", base + "?id=" + key, base + "/" + key]) {
+      await expect(providerFetch(base)(url, { headers })).rejects.toThrow();
+    }
+    await expect(providerFetch("https://unlisted.invalid")("https://unlisted.invalid/models", { headers })).rejects.toThrow();
+    await expect(fetchWithProviderRetry(new Request(base, { headers }))).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("never follows redirects, including a same-origin 307 with a secret body", async () => {
+    let deliveries = 0, accepted = 0;
+    const target = await listen(createServer((_req, res) => { deliveries++; res.end(); }));
+    const original = await listen(createServer((req, res) => {
+      if (req.url === "/unexpected") { deliveries++; res.end(); return; }
+      if (req.headers.authorization === headers.Authorization) accepted++;
+      res.writeHead(307, { Location: req.url === "/local" ? "/unexpected" : target });
+      res.end();
+    }));
+    for (const path of ["/local", "/other"]) {
+      await expect(providerFetch(original)(original + path, {
+        method: "POST", headers, body: "sensitive", redirect: "follow",
+      })).rejects.toThrow("fetch failed");
+    }
+    expect(accepted).toBe(2);
+    expect(deliveries).toBe(0);
+  });
+
+  it("does not expose malformed header values or send HTTPS traffic when certificate checks are disabled", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(providerFetch(base)(base, { headers: { Authorization: key + "\ninvalid" } })).rejects.toThrow(/^渠道鉴权头无效$/);
+    vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+    await expect(providerFetch(base)(base, { headers })).rejects.toThrow("已阻止");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["Authorization", "X-API-Key", "X-Goog-Api-Key", "xi-api-key"])("filters echoed %s in split streams and strips upstream headers", async name => {
+    const raw = "data: " + key + key + " 中文 " + key + "\n\ndata: [DONE]\n\n";
+    const bytes = new TextEncoder().encode(raw);
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
+        controller.close();
+      },
+    }), { headers: { "Content-Type": "text/event-stream; charset=utf-8", "X-Trace": key, "Set-Cookie": key } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await providerFetch(base)(new Request(base, {
+      headers: { [name]: name === "Authorization" ? "Key " + key : key },
+    }));
+    expect(await response.text()).toBe(raw.replaceAll(key, "[redacted]"));
+    expect([...response.headers]).toEqual([["content-type", "text/event-stream"]]);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "error", cache: "no-store" });
+  });
+
+  it("does not expose provider errors, header trace data or arbitrary network exceptions", async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("internal private diagnostics " + key, { status: 403, headers: { "X-Error": key } }))
+      .mockRejectedValueOnce(new Error("secret details " + key));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await providerFetch(base)(base, { headers });
+    expect(result.status).toBe(403);
+    expect(await result.json()).toEqual({ message: "unauthorized", error: { message: "unauthorized" } });
+    expect(result.headers.has("X-Error")).toBe(false);
+    await expect(providerFetch(base)(base, { headers })).rejects.toThrow(/^Provider fetch failed$/);
+  });
+
+  it.each([200, 401, 500])("discards voice provider errors even for HTTP %i", async status => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ code: key, message: "internal server details " + key }, { status })));
+    const error = await createBailianVoiceDesign({ voicePrompt: "清晰温柔", previewText: "这是隔离测试文本", preferredName: "sample", language: "zh" }, key, base)
+      .catch((reason: Error) => reason.message);
+    expect(error).toContain("VOICE_DESIGN_PROVIDER_FAILED:" + status);
+    expect(error).not.toContain("internal");
+    expect(error).not.toContain(key);
+  });
+});

@@ -1,6 +1,7 @@
 import { createToolExecutionGuard } from "@/lib/agent/tool-execution";
 import { imageToolInputSchema, videoToolInputSchema, imageToolOutputSchema, videoToolOutputSchema } from "@/lib/agent/media-tool-contract";
 import { createResponsesLanguageModel } from "@/lib/llm/responses-model";
+import { providerFetch } from "@/lib/providers/http";
 import { Buffer } from "node:buffer";
 
 import { createAnthropicLanguageModel } from "@/lib/llm/anthropic-text";
@@ -10,7 +11,7 @@ import {
   type OpenAICompatibleProvider,
 } from "@ai-sdk/openai-compatible";
 import {
-  gateway,
+  createGateway,
   isStepCount,
   streamText,
   tool,
@@ -84,8 +85,6 @@ type ChatRequestBody = {
   projectId?: string;
   episodeId?: string;
   metadata?: {
-    apiKey?: string;
-    baseUrl?: string;
     protocol?: ChannelProtocol;
     composer?: AgentComposerMetadata;
     model?: string;
@@ -96,8 +95,6 @@ type ChatRequestBody = {
 };
 
 type ProviderRuntime = {
-  apiKey?: string;
-  baseUrl?: string;
   protocol?: ChannelProtocol;
   channelId?: string;
   userId?: string;
@@ -350,8 +347,6 @@ async function resolveLanguageModel(
       model: channel.model ?? model,
       runtime: protocol,
       providerRuntime: {
-        apiKey: channel.apiKey,
-        baseUrl: channel.baseUrl,
         protocol,
         channelId: channel.channelId,
       },
@@ -360,28 +355,9 @@ async function resolveLanguageModel(
   }
   const protocol =
     route?.protocol || body.metadata?.protocol || "openai-compatible";
-  const baseUrl = (route?.baseUrl || body.metadata?.baseUrl)?.trim();
-  const apiKey = (route?.apiKey || body.metadata?.apiKey)?.trim();
-
-  if (user.role === "ADMIN" && baseUrl && apiKey) {
-    const languageModel = billedLanguageModel(createLanguageModel(protocol, apiKey, baseUrl, model), { ...identity, provider: protocol }, model);
-
-    return {
-      languageModel,
-      model,
-      runtime: protocol,
-      providerRuntime: {
-        apiKey,
-        baseUrl,
-        protocol,
-        channelId,
-      },
-      hasCredentials: true,
-    };
-  }
 
   return {
-    languageModel: billedLanguageModel(gateway(model), { ...identity, provider: "ai-sdk-gateway" }, model),
+    languageModel: billedLanguageModel(createGateway({ fetch: providerFetch("https://ai-gateway.vercel.sh") })(model), { ...identity, provider: "ai-sdk-gateway" }, model),
     model,
     runtime: "ai-sdk-gateway",
     providerRuntime: { protocol, channelId },
@@ -410,6 +386,7 @@ function createLanguageModel(
     apiKey,
     baseURL: baseUrl,
     name: "agent-ui-runtime",
+    fetch: providerFetch(baseUrl),
   });
   return provider(model);
 }
@@ -423,8 +400,6 @@ function resolveModelRoute(
   return {
     model: route?.model || model || "",
     runtime: {
-      apiKey: route?.apiKey || fallback.apiKey,
-      baseUrl: route?.baseUrl || fallback.baseUrl,
       protocol: route?.protocol || fallback.protocol || "openai-compatible",
       channelId: route?.channelId || fallback.channelId,
       userId: fallback.userId,
@@ -451,9 +426,7 @@ function resolveComposerRoutes(
 
 
 function hasMediaGenerationRuntime(runtime: ProviderRuntime) {
-  return Boolean(
-    runtime.channelId || (runtime.baseUrl?.trim() && runtime.apiKey?.trim()),
-  );
+  return Boolean(runtime.channelId);
 }
 
 function resolveMediaToolRoute(
@@ -647,7 +620,6 @@ function createAiSdkTools({
           "image_generation",
           { count, format, prompt, quality, ratio, resolution, style },
           resolveComposerRoutes(composer, modelRoutes),
-          imageRoute.runtime,
         ) as ResolvedImageGenerationToolInput;
 
         return executionGuard.run("image_generation", { channelId: imageRoute.runtime.channelId, model: imageRoute.model, args: finalArgs }, options.toolCallId, async () => {
@@ -693,7 +665,6 @@ function createAiSdkTools({
           "video_generation",
           { duration, format, prompt, ratio, resolution },
           resolveComposerRoutes(composer, modelRoutes),
-          videoRoute.runtime,
         ) as ResolvedVideoGenerationToolInput;
 
         return executionGuard.run("video_generation", { channelId: videoRoute.runtime.channelId, model: videoRoute.model, args: finalArgs }, options.toolCallId, async () => {
@@ -726,7 +697,6 @@ function resolveMediaToolArgs(
   toolName: string,
   args: unknown,
   composer?: AgentComposerMetadata,
-  runtime?: ProviderRuntime,
 ): unknown {
   if (toolName === "image_generation") {
     const input = (args ?? {}) as Partial<ImageGenerationToolInput>;
@@ -754,7 +724,6 @@ function resolveMediaToolArgs(
             mediaComposer!,
             input.prompt ?? "",
             referenceImages.length,
-            runtime?.baseUrl,
           )
         : undefined,
       resolution: mediaComposer?.resolution ?? input.resolution,
@@ -784,7 +753,6 @@ function resolveMediaToolArgs(
         ? createVideoRequestParamsForComposer(
             mediaComposer!,
             input.prompt ?? "",
-            runtime?.baseUrl,
           )
         : undefined,
       ratio: mediaComposer?.ratio ?? input.ratio,
@@ -878,10 +846,9 @@ async function* createMediaGenerationEvents({
         composer,
         prompt,
         getComposerReferenceImages(composer).length,
-        runtime.baseUrl,
       );
   const videoRequestParams = isVideo
-    ? createVideoRequestParamsForComposer(composer, prompt, runtime.baseUrl)
+    ? createVideoRequestParamsForComposer(composer, prompt)
     : undefined;
   const toolMessage: AgentMessage = {
     id: createId("msg"),
@@ -937,23 +904,6 @@ async function* createMediaGenerationEvents({
   };
 
   if (
-    !runtime.channelId &&
-    (!runtime.baseUrl?.trim() || !runtime.apiKey?.trim())
-  ) {
-    const mediaLabel = isVideo ? "Video" : "Image";
-    const error = `${mediaLabel} generation requires a Base URL and API Key.`;
-    await failMediaTask(mediaTask, error, taskStore);
-
-    yield {
-      type: "tool.error",
-      messageId: toolMessage.id,
-      toolCallId: toolCall.id,
-      error,
-    };
-    return;
-  }
-
-  if (
     runtime.protocol !== "openai-compatible" &&
     runtime.protocol !== "volcengine-ark"
   ) {
@@ -1006,7 +956,7 @@ async function* createMediaGenerationEvents({
         requestParams: isVideo ? videoRequestParams : imageRequestParams,
         mediaTaskId,
         status: "error",
-        providerError: toErrorMessage(error),
+        providerError: errorMessage,
         ...(safetyRetry ? { safetyRetry } : {}),
       },
     };
@@ -1806,7 +1756,7 @@ async function requestOpenAICompatibleImagePayload({
   baseUrl: string;
   body: Record<string, unknown>;
 }) {
-  const response = await fetch(createApiUrl(baseUrl, IMAGE_GENERATION_PATH), {
+  const response = await providerFetch(baseUrl)(createApiUrl(baseUrl, IMAGE_GENERATION_PATH), {
     method: "POST",
     headers: {
       Authorization: createBearerAuthHeader(apiKey),
@@ -1836,7 +1786,7 @@ async function requestChatCompletionsImageResult({
   prompt: string;
   referenceImages: NonNullable<AgentComposerMetadata["referenceImages"]>;
 }) {
-  const response = await fetch(
+  const response = await providerFetch(baseUrl)(
     createApiUrl(baseUrl, IMAGE_CHAT_COMPLETIONS_PATH),
     {
       method: "POST",
@@ -2021,7 +1971,7 @@ async function requestOpenAICompatibleImageEditPayload({
     );
   }
 
-  const response = await fetch(createApiUrl(baseUrl, IMAGE_EDIT_PATH), {
+  const response = await providerFetch(baseUrl)(createApiUrl(baseUrl, IMAGE_EDIT_PATH), {
     method: "POST",
     headers: {
       Authorization: createBearerAuthHeader(apiKey),
@@ -2738,7 +2688,7 @@ async function generateImageWithArk({
     ...(referenceImages.length ? { image: referenceImages } : {}),
   };
   const endpoint = "images/generations";
-  const response = await fetch(createApiUrl(baseUrl, endpoint), {
+  const response = await providerFetch(baseUrl)(createApiUrl(baseUrl, endpoint), {
     method: "POST",
     headers: {
       Authorization: createBearerAuthHeader(apiKey),
@@ -2842,7 +2792,7 @@ async function requestOpenAICompatibleVideoCreatePayload({
   let response: Response;
 
   try {
-    response = await fetch(createApiUrl(baseUrl, VIDEO_CREATE_PATH), {
+    response = await providerFetch(baseUrl)(createApiUrl(baseUrl, VIDEO_CREATE_PATH), {
       method: "POST",
       headers: {
         Authorization: createBearerAuthHeader(apiKey),
@@ -3054,7 +3004,7 @@ async function requestOpenAICompatibleVideoContent({
   composer: AgentComposerMetadata;
   taskId: string;
 }): Promise<Pick<VideoGenerationState, "format" | "url">> {
-  const response = await fetch(
+  const response = await providerFetch(baseUrl)(
     createApiUrl(baseUrl, resolvePathWithTaskId(VIDEO_CONTENT_PATH, taskId)),
     {
       method: "GET",
@@ -3123,7 +3073,7 @@ async function requestProviderPayload({
   method: "GET" | "POST";
   path: string;
 }) {
-  const response = await fetch(createApiUrl(baseUrl, path), {
+  const response = await providerFetch(baseUrl)(createApiUrl(baseUrl, path), {
     method,
     headers: {
       Authorization: createBearerAuthHeader(apiKey),
@@ -3151,7 +3101,7 @@ async function requestAgnesVideoStatusPayload({
   model: string;
   videoId: string;
 }) {
-  const response = await fetch(agnesVideoStatusUrl(baseUrl, videoId, model), {
+  const response = await providerFetch(baseUrl)(agnesVideoStatusUrl(baseUrl, videoId, model), {
     method: "GET",
     headers: { Authorization: createBearerAuthHeader(apiKey) },
     cache: "no-store",
@@ -3679,12 +3629,8 @@ function sanitizeProviderErrorMessage(
     return "Authentication failed. Check API Key, Base URL, plan permissions, or this video model permission.";
   }
 
-  return text
-    .replace(/\s*\(?request\s*id\s*[:锛歖\s*[^)\s]+[)]?/gi, "")
-    .replace(/\s*\(?璇锋眰\s*id\s*[:锛歖\s*[^)\s]+[)]?/gi, "")
-    .replace(/\bmodel\s+[-\w.:/]+\b/gi, "model")
-    .replace(/\$[0-9]+(?:\.[0-9]+)?/g, "***")
-    .trim();
+  if (/timeout|timed out/i.test(text)) return "请求超时，请检查任务状态后再重试。";
+  return "模型请求未完成，请检查渠道配置和服务状态。";
 }
 
 function createBase64ImageUrl(base64: string, format: string) {
@@ -3805,6 +3751,8 @@ async function* createAiSdkEvents({
       runtime: providerRuntime,
     });
     const result = streamText({
+      // The default SDK logger prints upstream exceptions. Report controlled events below.
+      onError: () => undefined,
       model: languageModel,
       abortSignal,
       maxRetries: 0,
@@ -3846,20 +3794,10 @@ async function* createAiSdkEvents({
         toolNames.set(toolCallId, toolName);
         activeToolCalls.set(toolCallId, toolMessage.id);
 
-        const selectedToolModel =
-          toolName === "video_generation"
-            ? composer?.videoModel
-            : composer?.imageModel;
-        const toolRoute = resolveModelRoute(
-          selectedToolModel,
-          modelRoutes,
-          providerRuntime,
-        );
         const resolvedArgs = resolveMediaToolArgs(
           toolName,
           getInputFromPart(part),
           resolveComposerRoutes(composer, modelRoutes),
-          toolRoute.runtime,
         );
 
         toolArgs.set(toolCallId, resolvedArgs);
@@ -4042,10 +3980,10 @@ export async function POST(request: Request) {
   let resolved;
   try {
     resolved = await resolveLanguageModel(body, user);
-  } catch (error) {
+  } catch {
     return attachSessionCookie(
       createAgentEventStreamResponse(
-        createRuntimeErrorEvents(toErrorMessage(error)),
+        createRuntimeErrorEvents("无法使用所选模型，请检查渠道、地址和模型配置。"),
       ),
       sessionId,
     );
@@ -4060,9 +3998,9 @@ export async function POST(request: Request) {
           user.id,
           new URL(request.url).origin,
         );
-  } catch (error) {
+  } catch {
     return attachSessionCookie(
-      createAgentEventStreamResponse(createAssistantNoticeEvents(toErrorMessage(error))),
+      createAgentEventStreamResponse(createAssistantNoticeEvents("无法读取参考图片，请检查图片与访问权限。")),
       sessionId,
     );
   }
@@ -4144,8 +4082,6 @@ export async function POST(request: Request) {
       const selectedMediaModel =
         composer.mode === "video" ? composer.videoModel : composer.imageModel;
       const mediaRoute = resolveModelRoute(selectedMediaModel, modelRoutes, {
-        apiKey: body.metadata?.apiKey,
-        baseUrl: body.metadata?.baseUrl,
         protocol: body.metadata?.protocol,
         channelId: body.metadata?.channelId,
       });
@@ -4252,7 +4188,7 @@ export async function POST(request: Request) {
   } catch (error) {
     return attachSessionCookie(
       createAgentEventStreamResponse(
-        createRuntimeErrorEvents(toErrorMessage(error)),
+        createRuntimeErrorEvents(toProviderErrorMessage(error, "chat-tool")),
       ),
       sessionId,
     );

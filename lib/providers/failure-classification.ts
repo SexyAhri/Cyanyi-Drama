@@ -12,7 +12,7 @@ export type ProviderFailureCategory =
 export function classifyProviderFailure(message: string): ProviderFailureCategory | null {
   const normalized = message.trim().toLowerCase();
   const status = normalized.match(/(?:structured_provider_failed:|http\s|http_|provider request failed\s*\()\s*(\d{3})/)?.[1];
-  if (/insufficient[_ ]quota|quota[_ ]exceeded|out of credits|balance insufficient|余额不足|额度不足/.test(normalized) || status === "402") return "quota";
+  if (/insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)|out of credits|balance insufficient|余额不足|额度不足/.test(normalized) || status === "402") return "quota";
   if (/content[_ -]policy|content[_ -]filter|safety[_ -]refusal|refused by policy|内容违规|安全策略拒绝/.test(normalized)) return "content_rejected";
   if (status === "401" || status === "403" || /unauthorized|invalid api key|api[_ -]?key (?:missing|required|invalid)|鉴权失败|密钥无效|api_key_missing/.test(normalized)) return "authentication";
   if (status === "429" || /rate[_ -]?limit|too many requests|请求过于频繁|触发限流/.test(normalized)) return "rate_limit";

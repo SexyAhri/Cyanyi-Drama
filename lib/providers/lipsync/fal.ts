@@ -29,6 +29,7 @@ export const falLipSyncProvider: LipSyncProviderAdapter = {
         },
         body: JSON.stringify({ video_url: videoUrl, audio_url: audioUrl }),
       },
+      { baseUrl },
     );
     const payload = await readObject(response);
     if (!response.ok)
@@ -45,6 +46,7 @@ export const falLipSyncProvider: LipSyncProviderAdapter = {
       const statusResponse = await fetchWithProviderRetry(
         `${baseUrl}/${owner}/${alias}/requests/${encodeURIComponent(requestId)}/status?logs=0`,
         { headers: { Authorization: `Key ${input.apiKey}` } },
+        { baseUrl },
       );
       if (!statusResponse.ok) continue;
       const statusPayload = await readObject(statusResponse);
@@ -62,6 +64,7 @@ export const falLipSyncProvider: LipSyncProviderAdapter = {
             Accept: "application/json",
           },
         },
+        { baseUrl },
       );
       const result = await readObject(resultResponse);
       if (!resultResponse.ok)

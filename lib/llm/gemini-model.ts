@@ -1,5 +1,6 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { wrapLanguageModel } from "ai";
+import { providerFetch } from "@/lib/providers/http";
 import { TextCompletionError } from "./completion-contract";
 import { prepareGeminiImages } from "./gemini-images";
 
@@ -22,8 +23,8 @@ function measuredUsage(usage: Usage): Usage {
 
 // A successful candidate followed by an error must not be swallowed by the SDK's
 // permissive chunk schema. Usage-only trailing events remain valid.
-const geminiFetch: typeof fetch = async (url, init) => {
-  const response = await fetch(url, init);
+const geminiFetch = (baseUrl: string): typeof fetch => async (url, init) => {
+  const response = await providerFetch(baseUrl)(url, init);
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) return response;
   const decoder = new TextDecoder();
   let buffer = "", terminal = false;
@@ -48,7 +49,7 @@ const geminiFetch: typeof fetch = async (url, init) => {
 export function createGeminiLanguageModel(input: { apiKey: string; baseUrl: string; model: string }) {
   const baseUrl = input.baseUrl.replace(/\/+$/, "") || "https://generativelanguage.googleapis.com/v1beta";
   return wrapLanguageModel({
-    model: createGoogleGenerativeAI({ apiKey: input.apiKey, baseURL: /\/v1(?:beta)?$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1beta`, name: "agent-ui-google", fetch: geminiFetch }).languageModel(input.model),
+    model: createGoogleGenerativeAI({ apiKey: input.apiKey, baseURL: /\/v1(?:beta)?$/i.test(baseUrl) ? baseUrl : `${baseUrl}/v1beta`, name: "agent-ui-google", fetch: geminiFetch(baseUrl) }).languageModel(input.model),
     middleware: {
       specificationVersion: "v4",
       transformParams: async ({ params }) => prepareGeminiImages(params),

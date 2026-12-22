@@ -14,6 +14,8 @@ import { AdminRequiredError, requireAdmin } from "@/lib/server/auth";
 import { manageableChannelWhere } from "@/lib/server/channel-access";
 import { decryptSecret } from "@/lib/server/crypto";
 import { prisma } from "@/lib/server/prisma";
+import { assertStoredKeyDestination, ProviderEndpointError, requireProviderBaseUrl } from "@/lib/server/provider-policy";
+import { fetchWithProviderRetry } from "@/lib/providers/http";
 import type { ChannelProtocol } from "@/lib/agent/provider-types";
 
 type ModelsRequestBody = {
@@ -51,11 +53,17 @@ export async function POST(request: Request) {
       { status: error instanceof AdminRequiredError ? 403 : 500 },
     );
   }
-  const body = (await request.json()) as ModelsRequestBody;
+  const body = (await request.json().catch(() => null)) as ModelsRequestBody | null;
+  if (!body || [body.channelId, body.apiKey, body.baseUrl, body.protocol].some(value =>
+    value !== undefined && typeof value !== "string")) {
+    return Response.json({ message: "模型请求参数无效" }, { status: 400 });
+  }
+  const channelId = body.channelId?.trim();
+  const suppliedKey = body.apiKey?.trim();
   const storedChannel =
-    body.channelId && !body.apiKey?.trim()
+    channelId && !suppliedKey
       ? await prisma.channel.findFirst({
-          where: manageableChannelWhere(user.id, body.channelId.trim()),
+          where: manageableChannelWhere(user.id, channelId),
           select: {
             baseUrl: true,
             encryptedApiKeys: true,
@@ -63,8 +71,15 @@ export async function POST(request: Request) {
           },
         })
       : null;
-  const baseUrl = body.baseUrl?.trim() || storedChannel?.baseUrl.trim();
-  const apiKey = body.apiKey?.trim() || firstStoredApiKey(storedChannel?.encryptedApiKeys);
+  let baseUrl: string;
+  try {
+    const proposed = body.baseUrl?.trim();
+    baseUrl = requireProviderBaseUrl(storedChannel?.baseUrl ?? proposed ?? "");
+    if (storedChannel && proposed) assertStoredKeyDestination(baseUrl, proposed);
+  } catch (error) {
+    return Response.json({ message: error instanceof ProviderEndpointError ? error.message : "渠道地址无效" }, { status: 400 });
+  }
+  const apiKey = suppliedKey || firstStoredApiKey(storedChannel?.encryptedApiKeys);
   const protocol = normalizeProtocol(body.protocol || storedChannel?.protocol);
 
   if (!protocol) {
@@ -103,19 +118,22 @@ export async function POST(request: Request) {
   }
 
   try {
-    const response = await fetch(
+    const response = await fetchWithProviderRetry(
       createApiUrl(baseUrl, getModelsPath(protocol, baseUrl)),
       {
         headers: getModelRequestHeaders(protocol, apiKey),
         cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
       },
+      { baseUrl },
     );
 
     if (!response.ok) {
-      return Response.json(
-        { message: await response.text() },
-        { status: response.status },
-      );
+      await response.body?.cancel();
+      const message = response.status === 401 || response.status === 403
+        ? "渠道鉴权失败，请检查 API Key 和模型权限"
+        : `获取模型列表失败（HTTP ${response.status}）`;
+      return Response.json({ message }, { status: response.status });
     }
 
     const payload = (await response.json()) as
@@ -138,15 +156,9 @@ export async function POST(request: Request) {
         };
       });
 
-    return Response.json({ models });
-  } catch (error) {
-    return Response.json(
-      {
-        message:
-          error instanceof Error ? error.message : "Failed to fetch models.",
-      },
-      { status: 500 },
-    );
+    return Response.json({ models }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return Response.json({ message: "无法获取模型列表，请检查渠道地址与连接" }, { status: 502 });
   }
 }
 

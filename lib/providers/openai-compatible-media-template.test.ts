@@ -164,6 +164,38 @@ describe("OpenAI-compatible media templates", () => {
       }),
     ).toThrow();
   });
+
+  it.each([
+    { path: "jobs/{{api_key}}" },
+    { path: "jobs?api%5Fkey=inline" },
+    { bodyTemplate: { options: [{ tokenValue: "{{ api_key }}" }] } },
+    { bodyTemplate: { apiKey: "inline" } },
+    { headers: { Authorization: "Bearer inline" } },
+    { headers: { "X-Trace": "{{api_key}}" } },
+    { headers: { "X-Auth-Token": "inline" } },
+    { headers: { "X-Api-Key": "{{api_key}}", Authorization: "{{api_key}}" } },
+    { headers: { Host: "another.invalid" } },
+    { headers: { Cookie: "private=inline" } },
+    { headers: { "Proxy-Authorization": "inline" } },
+  ])("rejects unsafe template settings before execution %#", override => {
+    const template = syncTemplate();
+    expect(() => parseOpenAiCompatibleMediaTemplate({
+      ...template, create: { ...template.create, ...override },
+    })).toThrow("OPENAI_COMPAT_TEMPLATE_INVALID");
+  });
+
+  it("only expands the credential inside the selected auth header", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data: ["https://cdn.test/image.png"] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const template = syncTemplate();
+    template.create.headers = { "X-Api-Key": "{{api_key}}", "X-Model": "{{model}}" };
+    await executeOpenAiCompatibleMediaTemplate({ template, baseUrl: "https://provider.test/v1", kind: "image",
+      model: "sample", apiKey: "fixture-private", request: { prompt: "landscape", api_key: "ignored" } });
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(request?.headers).toMatchObject({ "X-Api-Key": "fixture-private", "X-Model": "sample" });
+    expect(request?.headers).not.toHaveProperty("Authorization");
+    expect([url, request?.body].join("")).not.toContain("fixture-private");
+  });
 });
 
 function syncTemplate(): OpenAiCompatibleMediaTemplate {

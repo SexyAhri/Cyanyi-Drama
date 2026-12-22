@@ -47,6 +47,8 @@ function createProviderInputBaseUrl() {
 
   if (isLocalHostname(origin.hostname))
     throw new Error("PROVIDER_INPUT_PUBLIC_APP_URL_REQUIRED");
+  if (origin.protocol !== "https:" || origin.username || origin.password || origin.search || origin.hash)
+    throw new Error("PROVIDER_INPUT_PUBLIC_APP_URL_INVALID");
 
   const url = new URL("/api/media/provider-input", origin);
   return url;

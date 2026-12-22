@@ -1,4 +1,5 @@
 import { fetchWithProviderRetry } from "@/lib/providers/http";
+import { providerFailureSummary } from "@/lib/providers/provider-response";
 
 export async function toDataUrl(url: string) {
   if (url.startsWith("data:")) return url;
@@ -85,7 +86,7 @@ export function firstResultUrl(value: Record<string, unknown>) {
 }
 
 export function message(value: Record<string, unknown>) {
-  return (
+  return providerFailureSummary(200,
     stringAt(value, "message") ||
     stringAt(value, "error") ||
     nestedString(value, ["output", "message"]) ||

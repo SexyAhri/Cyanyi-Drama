@@ -1,4 +1,5 @@
 import { fetchWithProviderRetry } from "./http";
+import { providerFailureSummary } from "./provider-response";
 
 export type VoiceDesignInput = {
   voicePrompt: string;
@@ -48,6 +49,7 @@ export async function createBailianVoiceDesign(
       parameters: { sample_rate: 24000, response_format: "wav" },
     }),
     },
+    { baseUrl },
   );
   const payload = (await response.json().catch(() => ({}))) as {
     output?: {
@@ -66,7 +68,7 @@ export async function createBailianVoiceDesign(
   };
   if (!response.ok || !payload.output?.voice)
     throw new Error(
-      `VOICE_DESIGN_PROVIDER_FAILED:${payload.code || response.status}:${payload.message || "unknown"}`,
+      `VOICE_DESIGN_PROVIDER_FAILED:${response.status}:${providerFailureSummary(response.status, `${payload.code} ${payload.message}`)}`,
     );
   return {
     voiceId: payload.output.voice,

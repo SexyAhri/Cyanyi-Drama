@@ -11,11 +11,11 @@ export function useStudioModels() {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(() => !peekStudioCache("/studio/model-options"));
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, force = false) => {
     setIsLoading(!peekStudioCache("/studio/model-options"));
     setError(null);
     try {
-      const result = await loadStudioModels(signal);
+      const result = await loadStudioModels(signal, force);
       if (!signal?.aborted) setModels(result);
     } catch (requestError) {
       if (!signal?.aborted) {
@@ -77,7 +77,7 @@ export function useStudioModels() {
     isLoading,
     lipSyncModels,
     models,
-    refresh: () => load(),
+    refresh: () => load(undefined, true),
     videoModels,
   };
 }

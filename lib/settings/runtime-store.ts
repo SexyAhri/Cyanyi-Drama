@@ -5,6 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import {
   DEFAULT_RUNTIME_SETTINGS,
   runtimeSettingsSchema,
+  type MediaGenerationDefaults,
   type RuntimeSettings,
 } from "./runtime-contract";
 
@@ -15,6 +16,29 @@ export async function loadUserRuntimeSettings(
     where: { userId },
   });
   return row ? toRuntimeSettings(row) : DEFAULT_RUNTIME_SETTINGS;
+}
+
+export async function loadProjectMediaDefaults(
+  userId: string,
+  projectId: string,
+): Promise<MediaGenerationDefaults> {
+  const [settings, project] = await Promise.all([
+    loadUserRuntimeSettings(userId),
+    prisma.projectConfig.findFirst({
+      where: { projectId, project: { userId } },
+      select: { videoRatio: true, videoResolution: true },
+    }),
+  ]);
+  if (!project) return settings;
+
+  const { videoGenerationRatio, videoGenerationResolution } = runtimeSettingsSchema.shape;
+  return {
+    ...settings,
+    videoGenerationRatio:
+      videoGenerationRatio.safeParse(project.videoRatio).data ?? settings.videoGenerationRatio,
+    videoGenerationResolution:
+      videoGenerationResolution.safeParse(project.videoResolution).data ?? settings.videoGenerationResolution,
+  };
 }
 
 export async function saveUserRuntimeSettings(

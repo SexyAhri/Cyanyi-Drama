@@ -31,9 +31,29 @@ export type ModelCapabilities = {
   supportsReferenceVideo: boolean;
   supportsReferenceAudio: boolean;
   maxDurationSeconds?: number;
+  minDurationSeconds?: number;
+  durationOptions?: number[];
   maxReferenceImages?: number;
   mediaTemplate?: OpenAiCompatibleMediaTemplate;
 };
+
+// Templates may contain private headers. New provider fields stay server-side by default.
+export function publicCapabilities(value: ModelCapabilities): ModelCapabilities {
+  return {
+    modalities: value.modalities,
+    supportsToolCalling: !!value.supportsToolCalling,
+    supportsStructuredOutputs: !!value.supportsStructuredOutputs,
+    supportsReasoning: !!value.supportsReasoning,
+    supportsAsync: !!value.supportsAsync,
+    supportsReferenceImages: !!value.supportsReferenceImages,
+    supportsReferenceVideo: !!value.supportsReferenceVideo,
+    supportsReferenceAudio: !!value.supportsReferenceAudio,
+    maxDurationSeconds: typeof value.maxDurationSeconds === "number" ? value.maxDurationSeconds : undefined,
+    minDurationSeconds: typeof value.minDurationSeconds === "number" ? value.minDurationSeconds : undefined,
+    durationOptions: Array.isArray(value.durationOptions) ? value.durationOptions.filter(Number.isFinite) : undefined,
+    maxReferenceImages: typeof value.maxReferenceImages === "number" ? value.maxReferenceImages : undefined,
+  };
+}
 
 const MODEL_CAPABILITY_KEYWORDS: Record<ModelCapability, RegExp> = {
   text: /(?:^|[/_.:-])(gpt|claude|gemini|gemma|doubao|seed|qwen|deepseek|llama|mistral|ernie|chat|reason|prose|instruct)/i,

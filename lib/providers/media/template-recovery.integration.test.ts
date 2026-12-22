@@ -43,7 +43,9 @@ describe("media template recovery over local HTTP", () => {
       return json(res, { error: "unexpected path" }, 404);
     });
     let savedId = "";
-    await expect(generateProviderMedia({ ...input, onProviderTaskId: async id => { savedId = id; } })).rejects.toThrow("local query interrupted");
+    await expect(generateProviderMedia({ ...input, onProviderTaskId: async id => { savedId = id; } })).rejects.toThrow(
+      /^OPENAI_COMPAT_TEMPLATE_PROVIDER_FAILED:503:Provider request failed \(503\)\.$/,
+    );
     const result = await resumeProviderMedia({ ...input }, savedId);
     expect(result[0]).toMatchObject({ kind: "image", metadata: { providerTaskId: "job-1" } });
     expect(requests).toEqual([
@@ -58,7 +60,9 @@ describe("media template recovery over local HTTP", () => {
   });
   it("does not create again when the upstream job reports terminal failure", async () => {
     const { input, requests } = await fixture((_req, res) => json(res, { state: "failed", error: "fixture rejected" }));
-    await expect(resumeProviderMedia(input, "job-1")).rejects.toThrow("fixture rejected");
+    await expect(resumeProviderMedia(input, "job-1")).rejects.toThrow(
+      /^OPENAI_COMPAT_TEMPLATE_PROVIDER_FAILED:200:Provider reported an error\.$/,
+    );
     expect(requests).toEqual([{ method: "GET", path: "/custom/status/job-1" }]);
   });
   it("does not turn a missing completed output into a new generation", async () => {

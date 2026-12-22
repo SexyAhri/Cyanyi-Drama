@@ -285,18 +285,15 @@ describe("OpenAI structured requests", () => {
   });
 
   it("reports the failed transport stage and timeout without retrying", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
-      status: 200,
-      ok: true,
-      headers: new Headers({ "content-type": "application/json" }),
-      text: vi.fn().mockRejectedValue(
-        Object.assign(new TypeError("terminated"), {
-          cause: Object.assign(new Error("socket closed"), {
-            code: "UND_ERR_SOCKET",
-          }),
-        }),
-      ),
-    } as unknown as Response);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(new ReadableStream({
+        start(controller) {
+          controller.error(Object.assign(new TypeError("terminated"), {
+            cause: Object.assign(new Error("socket closed"), { code: "UND_ERR_SOCKET" }),
+          }));
+        },
+      }), { headers: { "content-type": "application/json" } }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const result = requestOpenAiStructured({
