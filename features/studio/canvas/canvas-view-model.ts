@@ -1,8 +1,11 @@
 import { canvasAssetSource, canvasEdgePurpose } from "@/lib/studio/canvas-document";
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
+import type { ProjectConfig } from "@/lib/projects/types";
 import type {
   ProjectAssetCatalog,
   ProjectMediaAsset,
   StudioLocale,
+  StudioModelOption,
   StudioStoryboardPanel,
   StudioSelectionContext,
 } from "../types";
@@ -194,6 +197,24 @@ export function canvasMediaKind(node: CanvasCard): ProjectMediaAsset["kind"] | u
   if (node.kind === "panel") return node.outputKind ?? "image";
   if (node.kind === "video" || node.kind === "audio") return node.kind;
   if (["image", "character", "location", "prop"].includes(node.kind)) return "image";
+}
+
+/** The inspector and generation review must resolve the same channel, including a missing selection. */
+export function resolveCanvasModel(
+  node: CanvasCard,
+  document: CanvasDocument,
+  inputs: { purpose: CanvasPurpose }[],
+  models: StudioModelOption[],
+  config: Pick<ProjectConfig, "characterModel" | "locationModel" | "editModel" | "storyboardModel" | "videoModel">,
+) {
+  if (node.modelId) return resolveProjectModel(models, node.modelId);
+  if (canvasMediaKind(node) === "video") return resolveProjectModel(models, config.videoModel);
+  if (node.kind === "panel") return resolveProjectModel(models, config.storyboardModel);
+  if (config.editModel && inputs.some(input => input.purpose === "reference"))
+    return resolveProjectModel(models, config.editModel);
+  const source = canvasAssetSource(node, document);
+  return resolveProjectModel(models, source?.kind === "character" ? config.characterModel
+    : source?.kind === "location" ? config.locationModel : undefined);
 }
 
 /** Default episode asset branches reuse project images until they have their own output. */

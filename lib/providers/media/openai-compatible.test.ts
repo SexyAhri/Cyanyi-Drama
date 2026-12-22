@@ -12,6 +12,21 @@ beforeEach(() => {
 });
 
 describe("OpenAI-compatible media provider", () => {
+  it.each([1, 1.2, 1.5, 2, undefined])("uses only the speed in the stored speech request (%s)", async (speed) => {
+    fetchWithProviderRetry.mockResolvedValue(Response.json({ url: "https://cdn.test/speech.mp3" }));
+    await openAiCompatibleMediaProvider.generate({
+      protocol: "openai-compatible", providerKey: "custom", baseUrl: "https://provider.test/v1",
+      apiKey: "test", model: "tts-1", kind: "audio",
+      request: { input: "别回头。", voice: "nova", ...(speed === undefined ? {} : { speed }) },
+    });
+    const [url, init] = fetchWithProviderRetry.mock.calls[0];
+    expect(url).toBe("https://provider.test/v1/audio/speech");
+    expect(JSON.parse(init.body)).toStrictEqual({
+      model: "tts-1", input: "别回头。", voice: "nova", response_format: "mp3",
+      ...(speed === undefined ? {} : { speed }),
+    });
+  });
+
   it("sends an explicit image count for text-to-image requests", async () => {
     fetchWithProviderRetry.mockResolvedValue(
       Response.json({ data: [{ url: "https://cdn.test/shot.png" }] }),

@@ -353,6 +353,8 @@ export function AssetsWorkspace({
     );
   }
 
+  const imagePreference = (kind: StudioAssetKind) => kind === "location"
+    ? snapshot.project.config.locationModel : kind === "character" ? snapshot.project.config.characterModel : null;
   const checkedEntities = entities.filter((entity) =>
     checkedEntityIds.includes(entity.id),
   );
@@ -480,6 +482,8 @@ export function AssetsWorkspace({
                       }
                     />
                     <GenerateAssetDialog
+                      key={tab}
+                      preferredModel={imagePreference(tab)}
                       locale={locale}
                       models={imageModels}
                       onCompleted={refreshAll}
@@ -578,6 +582,7 @@ export function AssetsWorkspace({
               deletingAssetId={deletingAssetId}
               entities={entities}
               imageModels={imageModels}
+              imagePreference={imagePreference(kind)}
               isSelecting={isSelecting}
               isUploading={isUploading}
               locale={locale}
@@ -641,6 +646,7 @@ function isDomainAssetTab(value: AssetTab): value is StudioAssetKind {
 }
 
 function DomainAssetView({
+  imagePreference,
   analysisModels,
   artStyle,
   checkedEntityIds,
@@ -672,6 +678,7 @@ function DomainAssetView({
   detailOpen: boolean;
   onShowList: () => void;
   imageModels: StudioModelOption[];
+  imagePreference?: string | null;
   isSelecting: boolean;
   isUploading: boolean;
   locale: StudioLocale;
@@ -810,6 +817,8 @@ function DomainAssetView({
                 {copy.uploadImage}
               </Button>
               <GenerateAssetDialog
+                key={selectedEntity.kind}
+                preferredModel={imagePreference}
                 locale={locale}
                 models={imageModels}
                 onCompleted={onRefresh}

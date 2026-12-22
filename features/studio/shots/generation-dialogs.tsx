@@ -111,6 +111,7 @@ const promptCopy = {
 } as const;
 
 export function BatchGenerationDialog({
+  defaultModelId,
   videoDefaults,
   draftOwner,
   allPanels,
@@ -126,6 +127,7 @@ export function BatchGenerationDialog({
   onOpenPanel,
   trigger,
 }: {
+  defaultModelId?: string;
   videoDefaults?: ShotDefaults;
   draftOwner?: string;
   allPanels: StudioStoryboardPanel[];
@@ -144,7 +146,8 @@ export function BatchGenerationDialog({
   const copy = getStudioCopy(locale);
   const promptText = promptCopy[locale];
   const [open, setOpen] = useState(false);
-  const [modelId, setModelId] = useState("");
+  const [choice, setModelId] = useState<string>();
+  const modelId = choice ?? defaultModelId ?? models[0]?.id ?? "";
   const [mode, setMode] = useState<VideoMode>("reference");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [allowRepeat, setAllowRepeat] = useState(false);
@@ -235,12 +238,6 @@ export function BatchGenerationDialog({
   );
 
   useEffect(() => {
-    if (!models.some((model) => model.id === modelId)) {
-      setModelId(models[0]?.id ?? "");
-    }
-  }, [modelId, models]);
-
-  useEffect(() => {
     if (!firstLastPanels.length && mode === "first-last") {
       setMode("reference");
     } else if (firstLastPanels.length && selectedModel?.minReferenceImages === 2 && mode !== "first-last") {
@@ -271,7 +268,6 @@ export function BatchGenerationDialog({
     setRequestCount(0);
     setProjectBudget(null);
     if (!selectedModel) {
-      setPreflightError(promptText.preflightFailed);
       setPreflightLoading(false);
       return () => controller.abort();
     }
@@ -590,7 +586,7 @@ export function BatchGenerationDialog({
               Boolean(preflightError) ||
               globalPreflightIssues.some((issue) => issue.blocking) ||
               quota?.status === "insufficient" ||
-              !modelId ||
+              !selectedModel ||
               !readyTargets.length
             }
             onClick={() => void submit()}

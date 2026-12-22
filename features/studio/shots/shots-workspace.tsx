@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Video,
 } from "lucide-react";
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -259,14 +260,11 @@ export function ShotsWorkspace({
       task.kind === kind &&
       isShotTaskActive(task),
   );
-  const defaultVideo = modelIds.video || snapshot.project.config?.videoModel;
-  const models = useMemo(() => {
-    const options = kind === "image" ? imageModels : videoModels;
-    const id = kind === "image" ? modelIds.image : defaultVideo;
-    const chosen = options.find(m => m.id === id || m.modelId === id);
-    return chosen ? [chosen, ...options.filter(m => m !== chosen)] : options;
-  }, [kind, imageModels, videoModels, defaultVideo, modelIds.image]);
-  const durationModel = kind === "video" ? models[0] : undefined;
+  const models = kind === "image" ? imageModels : videoModels;
+  const preferredModel = modelIds[kind] || (kind === "image"
+    ? snapshot.project.config?.storyboardModel : snapshot.project.config?.videoModel);
+  const selectedModel = resolveProjectModel(models, preferredModel);
+  const durationModel = kind === "video" ? selectedModel : undefined;
 
   async function refreshAll() {
     await Promise.all([load(), onRefresh()]);
@@ -555,7 +553,8 @@ export function ShotsWorkspace({
                 {copy.retryFailed} · {failedTasks.length}
               </Button>
             ) : null}
-            <BatchGenerationDialog key={kind + models[0]?.id + (fillOnly ? "-missing" : "-selected")}
+            <BatchGenerationDialog key={kind + selectedModel?.id + (fillOnly ? "-missing" : "-selected")}
+              defaultModelId={selectedModel?.id ?? ""}
               videoDefaults={snapshot.project.config}
               draftOwner={draftOwner}
               allPanels={panels}
@@ -689,7 +688,7 @@ export function ShotsWorkspace({
             episodeId={episode.id}
             models={models}
             panels={panels}
-            modelId={modelIds[kind]}
+            modelId={selectedModel?.id ?? ""}
             onModelChange={id => setModelIds(current => ({ ...current, [kind]: id }))}
             analysisModels={analysisModels}
             active={active}

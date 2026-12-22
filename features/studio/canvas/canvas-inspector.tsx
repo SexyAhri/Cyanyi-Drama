@@ -1,4 +1,5 @@
 "use client";
+import type { ProjectConfig } from "@/lib/projects/types";
 import {
   NativeSelect,
   NativeSelectOption,
@@ -25,6 +26,7 @@ import {
   linkedCanvasAsset,
   nodeMedia,
   canvasBaselineTargets,
+  resolveCanvasModel,
 } from "./canvas-view-model";
 import type {
   ProjectAssetCatalog,
@@ -40,6 +42,7 @@ export function CanvasInspector({
   catalog,
   panels,
   models,
+  projectConfig,
   locale,
   busy,
   onPatch,
@@ -62,6 +65,7 @@ export function CanvasInspector({
   catalog?: ProjectAssetCatalog;
   panels: StudioStoryboardPanel[];
   models: StudioModelOption[];
+  projectConfig: ProjectConfig;
   locale: StudioLocale;
   busy: boolean;
   onPatch: (patch: Partial<CanvasCard>) => void;
@@ -83,6 +87,7 @@ export function CanvasInspector({
   const panel = assetImage ? undefined : panels.find((item) => item.id === node?.panelId);
   const kind = node?.outputKind ?? (node?.kind === "video" ? "video" : "image");
   const compiled = node ? compileCanvasInput(document, node, kind) : undefined;
+  const model = node && compiled ? resolveCanvasModel(node, document, compiled.inputs, models, projectConfig) : undefined;
   const from = document.nodes.find((item) => item.id === edge?.from);
   const target = document.nodes.find((item) => item.id === edge?.to);
   const generating = node && ["panel", "image", "video"].includes(node.kind);
@@ -221,12 +226,12 @@ export function CanvasInspector({
                 <NativeSelect
                   disabled={busy}
                   aria-label={t("生成模型", "Model")}
-                  value={node.modelId || models[0]?.id || ""}
+                  value={model?.id ?? ""}
                   onChange={(event) => onPatch({ modelId: event.target.value })}
                   className="min-w-0 flex-1"
                 >
                   <NativeSelectOption value="" disabled>
-                    {t("选择模型", "Select model")}
+                    {models.length && !model ? t("原模型不可用，请重选", "Model unavailable, choose again") : t("选择模型", "Select model")}
                   </NativeSelectOption>
                   {models.map((model) => (
                     <NativeSelectOption key={model.id} value={model.id}>

@@ -37,7 +37,9 @@ vi.mock("./task-submit", () => ({
 import {
   buildVoiceInstructions,
   createVoiceLineAudioTask,
+  prepareVoiceLineAudioTask,
   resolveVoiceTaskVoice,
+  voiceRequestFingerprint,
 } from "./voice-tasks";
 import { mergeProductionConfigurations } from "@/lib/production-configuration/contract";
 vi.mock("@/lib/production-configuration/execution", () => ({ resolveProductionRequestConfiguration: vi.fn(async () => ({ ...mergeProductionConfigurations([]), format: "production-configuration-v1", sources: [] })) }));
@@ -47,6 +49,35 @@ beforeEach(() => {
 });
 
 describe("voice task selection", () => {
+  it.each([
+    ["+0%", 1],
+    ["+20%", 1.2],
+    ["+50%", 1.5],
+    ["+100%", 2],
+  ] as const)("freezes project TTS rate %s when preparing a speech request", async (ttsRate, speed) => {
+    mocks.channelFindFirst.mockResolvedValue({
+      id: "channel-1", protocol: "openai-compatible", providerKey: "custom",
+    });
+    mocks.providerModelCount.mockResolvedValue(1);
+    const line = {
+      id: "line-1", content: "别回头。", speaker: "林岚", delivery: "dialogue",
+      episode: { project: { config: { ttsRate: String(ttsRate) } } },
+    };
+    mocks.voiceLineFindFirst.mockResolvedValue(line);
+    const input = {
+      userId: "user-1", projectId: "project-1", episodeId: "episode-1", lineId: line.id,
+      channelId: "channel-1", model: "tts-1",
+    };
+    const { task } = await prepareVoiceLineAudioTask(input);
+    expect(task.request.speed).toBe(speed);
+    expect(task.request.configuredSpeech).not.toHaveProperty("episode");
+    const hash = voiceRequestFingerprint(task.request);
+    line.episode.project.config.ttsRate = ttsRate === "+0%" ? "+50%" : "+0%";
+    await expect(createVoiceLineAudioTask({ ...input, expectedRequestHash: hash })).rejects.toMatchObject({ status: 409 });
+    expect(voiceRequestFingerprint(task.request)).toBe(hash);
+    expect(mocks.mediaTaskStoreCreate).not.toHaveBeenCalled();
+  });
+
   it("prefers an explicit voice, then an owned preset, then the model default", () => {
     const base = {
       lineSpeaker: "Narrator",
@@ -95,6 +126,7 @@ describe("voice task selection", () => {
     mocks.voiceLineFindFirst.mockResolvedValue({
       id: "line-1",
       content: "别回头。",
+      episode: { project: { config: { ttsRate: "+100%" } } },
       speaker: "林岚",
       delivery: "dialogue",
       voiceProfilePrompt: "二十多岁女性，中音区清亮但克制，咬字利落。",
@@ -135,6 +167,8 @@ describe("voice task selection", () => {
       },
     });
     expect(result.task.request.input).toBe("别回头。");
+    expect(result.task.request).not.toHaveProperty("speed");
+    expect(result.task.request.configuredSpeech).not.toHaveProperty("episode");
     const queuedInstructions = result.task.request.instructions;
     expect(typeof queuedInstructions).toBe("string");
     expect(Array.from(String(queuedInstructions)).length).toBeLessThanOrEqual(

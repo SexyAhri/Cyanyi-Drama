@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { shotDialogue } from "../shots/shot-view-model";
 import { StoryboardReviewNotice } from "../components/storyboard-review-notice";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
@@ -263,9 +264,12 @@ export function AudioWorkspace({
   const [busyTaskId, setBusyTaskId] = useState("");
   const [selectedLineId, setSelectedLineId] = useState("");
   const [markedIds, setCheckedIds] = useState<string[]>([]);
-  const [analysisModelId, setAnalysisModelId] = useState("");
-  const [audioModelId, setAudioModelId] = useState("");
-  const [lipModelId, setLipModelId] = useState("");
+  const [analysisChoice, setAnalysisModelId] = useState("");
+  const [audioChoice, setAudioModelId] = useState("");
+  const [lipChoice, setLipModelId] = useState("");
+  const analysisModelId = resolveProjectModel(analysisModels, analysisChoice || snapshot.project.config.analysisModel)?.id ?? "";
+  const audioModelId = resolveProjectModel(audioModels, audioChoice || snapshot.project.config.audioModel)?.id ?? "";
+  const lipModelId = resolveProjectModel(lipSyncModels, lipChoice || snapshot.project.config.lipSyncModel)?.id ?? "";
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -309,31 +313,6 @@ export function AudioWorkspace({
     void load(controller.signal);
     return () => controller.abort();
   }, [load, audioWorkflowRevision]);
-
-  useEffect(() => {
-    setAnalysisModelId((current) =>
-      analysisModels.some((model) => model.id === current)
-        ? current
-        : (analysisModels[0]?.id ?? ""),
-    );
-    setAudioModelId((current) => {
-      if (audioModels.some((model) => model.id === current)) return current;
-      const configured = audioModels.find(
-        (model) => model.modelId === snapshot.project.config.audioModel,
-      );
-      return configured?.id ?? audioModels[0]?.id ?? "";
-    });
-    setLipModelId((current) =>
-      lipSyncModels.some((model) => model.id === current)
-        ? current
-        : (lipSyncModels[0]?.id ?? ""),
-    );
-  }, [
-    analysisModels,
-    audioModels,
-    lipSyncModels,
-    snapshot.project.config.audioModel,
-  ]);
 
   const allLines = useMemo(
     () => data?.production.voiceLines ?? [],

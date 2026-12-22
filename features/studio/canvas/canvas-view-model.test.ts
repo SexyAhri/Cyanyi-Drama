@@ -4,7 +4,7 @@ import type { ProjectAssetCatalog, ProjectMediaAsset, StudioStoryboardPanel } fr
 import type { CanvasCard, CanvasDocument } from "./types";
 import { canvasAssetSource, canvasAssetTargets, compileCanvasInput } from "@/lib/studio/canvas-document";
 import { buildEpisodeCanvasGraph, needsEpisodeCanvasLayout } from "./canvas-layout";
-import { canvasImageAvailability, canvasNodeTask, nodeCandidates, nodeMedia } from "./canvas-view-model";
+import { canvasImageAvailability, canvasNodeTask, nodeCandidates, nodeMedia, resolveCanvasModel } from "./canvas-view-model";
 
 const at = "2026-10-15T00:00:00.000Z";
 const entity: CanvasCard = { id: "location-courtyard", entityId: "courtyard", kind: "location", title: "庭院", text: "设定", x: 0, y: 0 };
@@ -22,6 +22,34 @@ function catalog(): ProjectAssetCatalog {
 function task(targetId: string, status: "running" | "failed" = "running", targetType = "location_image") {
   return { ...createMediaTask({ id: `task-${targetId}`, kind: "image", provider: "test", protocol: "openai-compatible", model: "test", request: {}, targetType, targetId }), status };
 }
+
+describe("canvas model selection", () => {
+  const models = ["default", "edit", "location", "character", "shot", "video"].map(channelId => ({
+    channelId, id: channelId + "::shared", modelId: "shared", name: "shared", type: "image", channelName: channelId, modalities: ["image", "video"],
+  }));
+  const config = {
+    editModel: "edit::shared", characterModel: "character::shared", locationModel: "location::shared",
+    storyboardModel: "shot::shared", videoModel: "video::shared",
+  };
+  it("uses the edit model only for image branches with a reference and respects explicit channels", () => {
+    const graph: CanvasDocument = { ...doc, edges: [{ ...doc.edges[0], purpose: "reference" }] };
+    const { inputs } = compileCanvasInput(graph, branch, "image");
+    expect(resolveCanvasModel(branch, graph, inputs, models, config)?.channelId).toBe("edit");
+    expect(resolveCanvasModel({ ...branch, modelId: "default::shared" }, graph, inputs, models, config)?.channelId).toBe("default");
+    expect(resolveCanvasModel({ ...branch, modelId: "removed::shared" }, graph, inputs, models, config)).toBeUndefined();
+    expect(resolveCanvasModel(branch, graph, inputs, models, { ...config, editModel: "removed::shared" })).toBeUndefined();
+    expect(resolveCanvasModel(branch, graph, inputs, models, { ...config, editModel: null })?.channelId).toBe("location");
+  });
+  it("keeps production defaults for asset sheets, shots and video output", () => {
+    const { inputs } = compileCanvasInput(doc, branch, "image");
+    expect(resolveCanvasModel(branch, doc, inputs, models, config)?.channelId).toBe("location");
+    const character: CanvasDocument = { ...doc, nodes: [{ ...entity, kind: "character" }, branch] };
+    expect(resolveCanvasModel(branch, character, inputs, models, config)?.channelId).toBe("character");
+    const panel: CanvasCard = { ...branch, kind: "panel", episodeLayer: undefined };
+    expect(resolveCanvasModel(panel, doc, [{ purpose: "reference" }], models, config)?.channelId).toBe("shot");
+    expect(resolveCanvasModel({ ...panel, outputKind: "video" }, doc, inputs, models, config)?.channelId).toBe("video");
+  });
+});
 
 describe("canvas uses shared workflow assets", () => {
   it("keeps image, video and audio candidates separate even on the same shot", () => {

@@ -5,6 +5,7 @@ import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
 import { projectImageParameters } from "@/lib/media/project-asset-tasks";
 import { videoRequestDurations } from "@/lib/media/video-duration";
 import { normalizeVideoProductionParameters, resolveVideoProductionCapabilities, videoProductionIssues } from "@/lib/media/video-production-capabilities";
+import { projectModelKey } from "@/lib/model-catalog/choices";
 import type { BillingModelSnapshot } from "@/lib/model-catalog/contract";
 import { captureBillingSnapshotSet } from "@/lib/model-catalog/resolver";
 import { selectPriceSpec } from "@/lib/model-catalog/specification";
@@ -73,7 +74,8 @@ export async function productionChoices(input: QuoteInput) {
     try { capabilities = JSON.parse(row.capabilitiesJson); } catch { capabilities = {}; }
     const base = { channelId: channel.id, channel: channel.name, model,
       structured: Boolean(capabilities?.supportsStructuredOutputs),
-      preferred: preferred === model, seconds: 0 };
+      preferred: preferred === model || preferred === row.id ||
+        preferred === projectModelKey({ id: row.id, channelId: channel.id, modelId: model }), seconds: 0 };
     if (kind === "text") {
       if (!isProductionTextProtocol(protocol)) continue;
       const requests = prompts.map(prompt => ({ prompt }));

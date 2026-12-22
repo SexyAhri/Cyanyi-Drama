@@ -23,6 +23,7 @@ import {
   generateStudioAssetBatch,
   upsertStudioAssetEntity,
 } from "../api";
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { ModelSelect } from "../components/model-select";
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale, StudioModelOption } from "../types";
@@ -137,6 +138,7 @@ export function AssetEntityDialog({
 }
 
 export function GenerateAssetDialog({
+  preferredModel,
   locale,
   models,
   onCompleted,
@@ -148,12 +150,14 @@ export function GenerateAssetDialog({
   models: StudioModelOption[];
   onCompleted: () => Promise<unknown> | void;
   projectId: string;
+  preferredModel?: string | null;
   targets: StudioAssetEntity[];
   trigger: React.ReactElement;
 }) {
   const copy = getStudioCopy(locale);
   const [open, setOpen] = useState(false);
-  const [modelId, setModelId] = useState("");
+  const [choice, setModelId] = useState("");
+  const modelId = resolveProjectModel(models, choice || preferredModel)?.id ?? "";
   const [prompt, setPrompt] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -167,12 +171,6 @@ export function GenerateAssetDialog({
     }
     setOpen(nextOpen);
   }
-
-  useEffect(() => {
-    if (!models.some((model) => model.id === modelId)) {
-      setModelId(models[0]?.id ?? "");
-    }
-  }, [modelId, models]);
 
   async function submit() {
     const model = models.find((item) => item.id === modelId);

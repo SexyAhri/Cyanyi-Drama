@@ -38,6 +38,7 @@ export type MediaProviderRequest = {
   referenceImages?: MediaReferenceImage[];
   referenceAudios?: MediaReferenceAudio[];
   voice?: string;
+  speed?: number;
   input?: string;
   responseFormat?: string;
   emotionPrompt?: string;

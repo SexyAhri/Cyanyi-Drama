@@ -294,6 +294,7 @@ async function generateAudio(
         model: input.model,
         input: input.request.input ?? input.request.prompt ?? "",
         voice: input.request.voice ?? "alloy",
+        speed: input.request.speed,
         response_format: input.request.responseFormat ?? "mp3",
       }),
       signal: input.signal,

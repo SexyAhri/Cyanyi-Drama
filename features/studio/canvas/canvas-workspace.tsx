@@ -50,6 +50,7 @@ import {
   type CanvasToolbarProps,
 } from "./canvas-toolbar";
 import { PanelEditorDialog } from "../storyboard/panel-editor-dialog";
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { getStudioModelName } from "../components/model-select";
 import { peekStudioCache } from "../request-cache";
 import { useStudioCacheRevision } from "../hooks/use-studio-cache-revision";
@@ -82,6 +83,7 @@ import {
   isReusableCanvasBranch,
   canvasCardSummary,
   canvasImageAvailability,
+  resolveCanvasModel,
 } from "./canvas-view-model";
 import type { CanvasCard, CanvasDocument, CanvasPurpose } from "./types";
 
@@ -1018,7 +1020,7 @@ export function CanvasWorkspace({
         );
       if (!panel.videoAssetId) throw new Error("请先生成并选入镜头视频");
       if (!lipSyncModels.length) throw new Error("请先配置口型模型");
-      setLipModelId(lipSyncModels[0].id);
+      setLipModelId(resolveProjectModel(lipSyncModels, snapshot.project.config.lipSyncModel)?.id ?? "");
       setLipReview({
         nodeId: active.id,
         panelId: panel.id,
@@ -1094,10 +1096,8 @@ export function CanvasWorkspace({
       const items = await Promise.all(nodes.map(async (node): Promise<Review> => {
         const kind =
           node.outputKind ?? (node.kind === "video" ? "video" : "image");
-        const model =
-          modelList(node).find((item) => item.id === node.modelId) ??
-          modelList(node)[0];
         const compiled = compileCanvasInput(current.current, node, kind);
+        const model = resolveCanvasModel(node, current.current, compiled.inputs, modelList(node), snapshot.project.config);
         const item: Review = {
           node,
           model,
@@ -1886,6 +1886,7 @@ export function CanvasWorkspace({
             catalog={catalog}
             panels={panels}
             models={active ? modelList(active) : []}
+            projectConfig={snapshot.project.config}
             locale={locale}
             busy={busy}
             onPatch={patch}
@@ -1961,7 +1962,6 @@ export function CanvasWorkspace({
                 <p className="my-2 text-xs text-muted-foreground">
                   {t("模型：", "Model: ")}
                   {item.model ? getStudioModelName(item.model) : t("未配置模型", "No model configured")}
-                  {item.model?.channelName.trim() ? ` · ${item.model.channelName.trim()}` : ""}
                 </p>
                 {item.references.length > 0 && <p className="text-xs">
                   {t("画布关系与说明：", "Canvas connections and notes: ")}
@@ -2067,6 +2067,7 @@ export function CanvasWorkspace({
             onChange={(event) => setLipModelId(event.target.value)}
             className="h-9 rounded border bg-background px-2"
           >
+            {!lipModelId && <NativeSelectOption value="" disabled>{t("原模型不可用，请重选", "Model unavailable, choose again")}</NativeSelectOption>}
             {lipSyncModels.map((model) => (
               <NativeSelectOption key={model.id} value={model.id}>
                 {getStudioModelName(model)}{model.channelName.trim() ? ` · ${model.channelName.trim()}` : ""}
@@ -2083,7 +2084,7 @@ export function CanvasWorkspace({
             </Button>
             <Button
               disabled={
-                busy ||
+                busy || !lipModelId ||
                 !!(
                   lipReview?.audioDuration &&
                   lipReview.videoDuration &&

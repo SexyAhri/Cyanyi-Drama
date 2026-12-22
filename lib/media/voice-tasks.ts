@@ -11,6 +11,8 @@ import { resolveProductionRequestConfiguration } from "@/lib/production-configur
 import { currentProductionConfiguration } from "@/lib/production-configuration/context";
 import { configuredSpeechForLine } from "@/lib/production-configuration/sound-execution";
 
+const speechSpeeds = new Map([["+0%", 1], ["+20%", 1.2], ["+50%", 1.5], ["+100%", 2]]);
+
 export class VoiceTaskError extends Error {
   constructor(
     message: string,
@@ -59,7 +61,7 @@ export async function prepareVoiceLineAudioTask(input: {
   });
   if (!selectedModel)
     throw new VoiceTaskError("语音模型未在该渠道中配置或未选中", 400);
-  const line = await prisma.voiceLine.findFirst({
+  const record = await prisma.voiceLine.findFirst({
     where: {
       id: input.lineId,
       episodeId: input.episodeId,
@@ -71,6 +73,7 @@ export async function prepareVoiceLineAudioTask(input: {
     select: {
       id: true,
       matchedPanelId: true,
+      episode: { select: { project: { select: { config: { select: { ttsRate: true } } } } } },
       content: true,
       speaker: true,
       delivery: true,
@@ -92,7 +95,11 @@ export async function prepareVoiceLineAudioTask(input: {
       },
     },
   });
-  if (!line) throw new VoiceTaskError("语音行不存在", 404);
+  if (!record) throw new VoiceTaskError("语音行不存在", 404);
+  const { episode, ...line } = record;
+  const speed = channel.protocol === "openai-compatible"
+    ? speechSpeeds.get(episode.project.config?.ttsRate ?? "")
+    : undefined;
   const current = currentProductionConfiguration();
   const productionConfiguration = current?.userId === input.userId ? current.snapshot : await resolveProductionRequestConfiguration(input.userId, { projectId: input.projectId, episodeId: input.episodeId, panelId: line.matchedPanelId ?? undefined });
   const speech = configuredSpeechForLine(productionConfiguration.sound, line);
@@ -143,6 +150,7 @@ export async function prepareVoiceLineAudioTask(input: {
       productionConfiguration,
       ...(input.executionVersion ? { executionVersion: input.executionVersion, regeneratedFromTaskId: input.regeneratedFromTaskId } : {}),
       configuredSpeech: speech,
+      ...(speed !== undefined ? { speed } : {}),
       language: profile?.language || preset?.language || undefined,
       voice,
       responseFormat: "mp3",
