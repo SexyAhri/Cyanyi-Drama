@@ -471,13 +471,13 @@ export function startWorkWatchdog() {
     DEFAULT_INTERVAL_MS,
   );
   const timer = setInterval(() => {
-    void reconcileStaleWork().catch((error) => {
-      console.error("[watchdog] reconcile failed", error);
+    void reconcileStaleWork().catch(() => {
+      console.error("[watchdog] reconcile failed");
     });
   }, intervalMs);
   timer.unref?.();
-  void reconcileStaleWork().catch((error) => {
-    console.error("[watchdog] initial reconcile failed", error);
+  void reconcileStaleWork().catch(() => {
+    console.error("[watchdog] initial reconcile failed");
   });
   return () => clearInterval(timer);
 }

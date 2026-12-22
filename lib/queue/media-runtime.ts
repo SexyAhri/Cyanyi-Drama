@@ -1,6 +1,7 @@
 import { linkCanvasGeneratedImage } from "@/lib/media/canvas-asset-links";
 import { assertEpisodeTimelineCurrent } from "@/lib/production/timeline-source-state";
 import { decryptSecret } from "@/lib/server/crypto";
+import { boundProviderBaseUrl } from "@/lib/server/provider-policy";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
@@ -24,6 +25,7 @@ import { resolveStoredReferenceImages } from "@/lib/media/reference-inputs";
 import { renderTimelineVideo } from "@/lib/providers/local/ffmpeg-render";
 import { normalizeRenderSpecification } from "@/lib/providers/local/render-spec";
 import { captureTimelineRenderSnapshot, readTimelineRenderSnapshot } from "@/lib/production/render-snapshot";
+import { projectSubtitleCues, quickRenderTargetId } from "@/lib/production/timeline-selection";
 import { isLocalRenderTask } from "@/lib/media/local-render-task";
 import { inspectSubtitleTimings, parseSavedSubtitles } from "@/lib/production/subtitle-timing";
 import {
@@ -77,13 +79,6 @@ export async function processQueuedMediaTask(
   });
   if (!channel) throw new Error("MEDIA_TASK_CHANNEL_NOT_FOUND");
   const request = await fixMediaTaskConfiguration(task, payload.request ?? {}, userId) as TaskRequest;
-  if (!localRender && request.billingSnapshot !== undefined) {
-    const frozen = billingSnapshotSchema.parse(request.billingSnapshot);
-    if (frozen.channelId !== task.channelId || frozen.upstreamModel !== task.model) throw new Error("MEDIA_BILLING_SNAPSHOT_MISMATCH");
-    channel.baseUrl = billingSnapshotExecution(frozen).baseUrl ?? channel.baseUrl;
-    channel.protocol = frozen.protocol ?? channel.protocol;
-    channel.providerKey = frozen.provider;
-  }
   let output: MediaAsset[] | undefined = restoreCheckpointedMediaOutput(
     (task.payload as { providerOutput?: unknown } | null)?.providerOutput,
     task.kind as MediaTaskKind,
@@ -92,8 +87,21 @@ export async function processQueuedMediaTask(
     throw new Error("MEDIA_PROVIDER_OUTPUT_CHECKPOINT_INVALID");
   }
   const operation = typeof request.operation === "string" ? request.operation : undefined;
-  const frozenTemplate = request.billingSnapshot !== undefined
-    ? JSON.parse(billingSnapshotExecution(billingSnapshotSchema.parse(request.billingSnapshot)).capabilitiesJson ?? "{}").mediaTemplate : undefined;
+  let frozenTemplate: unknown;
+  if (!localRender && request.billingSnapshot !== undefined) {
+    const frozen = billingSnapshotSchema.parse(request.billingSnapshot);
+    if (frozen.channelId !== task.channelId || frozen.upstreamModel !== task.model) throw new Error("MEDIA_BILLING_SNAPSHOT_MISMATCH");
+    channel.protocol = frozen.protocol ?? channel.protocol;
+    channel.providerKey = frozen.provider;
+    // A saved output can be delivered after rotation without reusing any key.
+    if (!output) {
+      const execution = billingSnapshotExecution(frozen);
+      channel.baseUrl = boundProviderBaseUrl(channel.baseUrl, execution.baseUrl);
+      frozenTemplate = JSON.parse(execution.capabilitiesJson ?? "{}").mediaTemplate;
+    }
+  } else if (!localRender && !output) {
+    channel.baseUrl = boundProviderBaseUrl(channel.baseUrl);
+  }
   let mediaTemplate = !output && channel.protocol === "openai-compatible" && (task.kind === "image" || task.kind === "video")
     ? request.billingSnapshot !== undefined
       ? frozenTemplate ? parseOpenAiCompatibleMediaTemplate(frozenTemplate) : undefined
@@ -473,10 +481,8 @@ async function findMediaTemplate(
     return template === undefined
       ? undefined
       : parseOpenAiCompatibleMediaTemplate(template, kind);
-  } catch (error) {
-    throw new Error(
-      `OPENAI_COMPAT_MEDIA_TEMPLATE_INVALID:${error instanceof Error ? error.message : String(error)}`,
-    );
+  } catch {
+    throw new Error("OPENAI_COMPAT_MEDIA_TEMPLATE_INVALID");
   }
 }
 
@@ -738,7 +744,7 @@ async function renderEpisodeTimeline(
   else if (!await prisma.episode.count({ where: { id: episodeId, projectId, project: { userId } } })) throw new Error("TIMELINE_RENDER_EPISODE_NOT_FOUND");
   const soundPolicy = requestSoundPolicy(request);
 
-  const { storyboard, editorProject, voiceLines, episodeAudioTracks } =
+  const { storyboard, editorProject, voiceLines, episodeAudioTracks, cut } =
     readTimelineRenderSnapshot(frozenRender, { userId, projectId, episodeId })
     ?? await captureTimelineRenderSnapshot(userId, projectId, episodeId);
   if (!storyboard) throw new Error("TIMELINE_RENDER_STORYBOARD_NOT_FOUND");
@@ -809,6 +815,7 @@ async function renderEpisodeTimeline(
   const segments = resolvedTracks.map(({ track, panel, source, isImage }) => ({
     ...source!,
     panelIndex: panel.panelIndex,
+    ...(track.id !== panel.id ? { segmentId: track.id } : {}),
     kind: isImage ? ("image" as const) : ("video" as const),
     durationSeconds: track.duration,
     sourceStartSeconds: track.sourceStart,
@@ -856,11 +863,14 @@ async function renderEpisodeTimeline(
   assertTimelineDialogueAudioCoverage(nativeVoiceLines.length, undefined, nativeVoiceLines.every(line => resolvedTracks.some(({ panel, source, isImage, track }) => panel.id === line.matchedPanelId && source && !isImage && track.volume !== 0)));
   const savedSubtitles = editorProject?.subtitleJson ? parseSavedSubtitles(parseJsonValue(editorProject.subtitleJson)) : null;
   const eligible = new Set(subtitleLines.map(line => line.id));
-  const subtitles = savedSubtitles ? savedSubtitles.filter(cue => eligible.has(cue.id)) : buildTimelineSubtitles(subtitleLines, sequence);
-  if (subtitleLines.some(line => !subtitles.some(cue => cue.id === line.id))) throw new Error("TIMELINE_SUBTITLE_COVERAGE_MISSING");
+  const sourceCues = savedSubtitles ? savedSubtitles.filter(cue => eligible.has(cue.id)) : buildTimelineSubtitles(subtitleLines, cut?.sourceTracks ?? sequence);
+  if (subtitleLines.some(line => !sourceCues.some(cue => cue.id === line.id))) throw new Error("TIMELINE_SUBTITLE_COVERAGE_MISSING");
+  const subtitles = cut ? projectSubtitleCues(sourceCues, cut.ranges) : sourceCues;
   const subtitleIssues = inspectSubtitleTimings(subtitles, sequence.reduce((sum, track) => sum + track.duration, 0), subtitleLines);
   if (subtitleIssues.length) throw new Error(`TIMELINE_SUBTITLE_TIMING_INVALID:${subtitleIssues.map(issue => issue.code).join(",")}`);
-  const selectedAudioTracks = renderAudioTracks;
+  const selectedAudioTracks = cut ? renderAudioTracks.filter(track =>
+    cut.ranges.some(range => track.startSeconds < range.end && (track.endSeconds ?? Infinity) > range.start),
+  ).map(track => ({ ...track, ranges: cut.ranges })) : renderAudioTracks;
 
   const specification = normalizeRenderSpecification(
     request as Record<string, unknown>,
@@ -886,7 +896,7 @@ async function renderEpisodeTimeline(
         imagePanelCount: segments.filter((segment) => segment.kind === "image")
           .length,
         hasAudio: rendered.hasAudio,
-        audioTrackCount: renderAudioTracks.length,
+        audioTrackCount: selectedAudioTracks.length,
         subtitleCount: subtitles.length,
         specification: rendered.specification,
       },
@@ -1237,6 +1247,7 @@ async function linkGeneratedAsset(
       data: { lipSyncAssetId: asset.id, updatedAt: new Date() },
     });
   } else if (task.targetType === "editor_render" && task.kind === "video") {
+    if (task.targetId === quickRenderTargetId(task.episodeId ?? "")) return;
     await prisma.editorProject.updateMany({
       where: {
         episodeId: task.episodeId ?? "",

@@ -5,6 +5,8 @@ const UNSAFE_PRODUCTION_SECRETS = new Set([
   "cyanyi-local-development",
   "change-me",
   "changeme",
+  "replace-with-openssl-rand-hex-32",
+  "build-only-placeholder",
 ]);
 
 export function getAppSecret() {
@@ -12,7 +14,8 @@ export function getAppSecret() {
   if (configured) {
     if (
       process.env.NODE_ENV === "production" &&
-      UNSAFE_PRODUCTION_SECRETS.has(configured.toLowerCase())
+      (configured.length < 32 || /^(.)\1+$/.test(configured) ||
+       UNSAFE_PRODUCTION_SECRETS.has(configured.toLowerCase()))
     ) {
       throw new Error("APP_SECRET_INSECURE");
     }

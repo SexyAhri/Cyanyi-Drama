@@ -24,7 +24,11 @@ import { finalizeMediaTaskCancellation } from "@/lib/queue/media-task-cancellati
 import { notifyMediaTaskTerminal, notifyWorkflowTerminal } from "@/lib/notifications/execution-notifications";
 import { releaseMediaQueuePriority } from "@/lib/queue/media-fairness";
 import { createWorkerGate } from "@/lib/queue/worker-concurrency";
+import { assertProductionEnvironment } from "@/lib/server/production-environment";
+import { taskFailureMessage } from "@/lib/server/task-failure";
+import { MediaProviderExecutionError } from "@/lib/media/provider-execution";
 
+assertProductionEnvironment();
 assertPromptCanaries();
 const stopWatchdog = startWorkWatchdog();
 const mediaSlot = createWorkerGate(Number(process.env.MEDIA_WORKER_CONCURRENCY || 2));
@@ -87,7 +91,7 @@ const workers = [MEDIA_QUEUE_NAME, CATALOG_MEDIA_QUEUE_NAME].map(queueName => ne
           return;
         }
         preventNonRetryableMediaRetry(job, error);
-        throw error;
+        throw new Error(error instanceof MediaProviderExecutionError ? error.code : taskFailureMessage(error));
       }
       if (!succeeded) {
         const current = await prisma.mediaTask.findFirst({ where: { id: job.data.taskId, userId: job.data.userId } });
@@ -146,7 +150,11 @@ function startMediaTaskCancellationWatch(
 const workflowWorkers = [WORKFLOW_QUEUE_NAME, CATALOG_WORKFLOW_QUEUE_NAME].map(queueName => new Worker<WorkflowJob>(
   queueName,
   async (job) => workflowSlot(async () => {
-    await processWorkflowJob(job.data.runId, job.data.userId);
+    try {
+      await processWorkflowJob(job.data.runId, job.data.userId);
+    } catch (error) {
+      throw new Error(taskFailureMessage(error));
+    }
   }),
   {
     connection: getRedisConnection(),
@@ -170,7 +178,7 @@ workflowWorkers.forEach(workflowWorker => workflowWorker.on("failed", async (job
     },
     data: {
       status: "failed",
-      error: { code: "WORKFLOW_WORKER_FAILED", message: error.message },
+      error: { code: "WORKFLOW_WORKER_FAILED", message: taskFailureMessage(error) },
       completedAt: now,
       heartbeatAt: now,
       activeDedupeKey: null,
@@ -185,7 +193,7 @@ workflowWorkers.forEach(workflowWorker => workflowWorker.on("failed", async (job
         runId: job.data.runId,
         type: "failed",
         status: "failed",
-        message: error.message,
+        message: taskFailureMessage(error),
         payload: { attemptsMade: job.attemptsMade },
       },
     });
@@ -228,7 +236,7 @@ workers.forEach(worker => worker.on("failed", async (job, error) => {
       error: {
         code: timedOutPhase ? `MEDIA_PHASE_TIMEOUT:${timedOutPhase}` : failureStage === "result_storage" ? "MEDIA_RESULT_DELIVERY_FAILED" : "MEDIA_GENERATION_FAILED",
         failureStage,
-        message: error.message,
+        message: taskFailureMessage(error),
         retryable,
       },
       completedAt: retryable ? null : now,
@@ -243,7 +251,7 @@ workers.forEach(worker => worker.on("failed", async (job, error) => {
       type: retryable ? "retry_scheduled" : "failed",
       status: "failed",
       executionPhase,
-      message: error.message,
+      message: taskFailureMessage(error),
       payload: { retryable, attemptsMade: job.attemptsMade, failureStage, hasProviderOutput },
     },
   });
@@ -260,12 +268,12 @@ async function settleChargeSafely(
 ) {
   try {
     await settleMediaTaskCharge(userId, taskId, succeeded);
-  } catch (error) {
+  } catch {
     await prisma.mediaTaskEvent.create({
       data: {
         taskId,
         type: "billing_settlement_failed",
-        message: error instanceof Error ? error.message : String(error),
+        message: "任务结算未完成，请核对账单。",
       },
     });
   }
