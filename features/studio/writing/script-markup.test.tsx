@@ -44,6 +44,12 @@ describe("script markup", () => {
 });
 
 describe("prompt markup", () => {
+  it("colors timed framing and camera directions without coloring the following action", () => {
+    const { text, runs } = scriptMarkup("0–3秒｜中景 · 缓慢推进\n蒋三转身。\n3到7秒｜过肩镜头 · 焦点转移｜沈青停步。\n7–11s | Over-the-shoulder: Still.", "prompt");
+    expect(runs.map(r => text.slice(r.start, r.end))).toEqual([
+      "0–3秒", "中景 · 缓慢推进", "3到7秒", "过肩镜头 · 焦点转移", "7–11s", "Over-the-shoulder",
+    ]);
+  });
   it("marks timed shots without inserting characters or changing the script parser", () => {
     const value = "🎬 纸扎铺\r\n  0–3秒　案沿近景，抽出一页\r\n3.5s-6s: Wide shot, rain\n[00:06–00:10] 正面中近景转纸面特写，纸页翻开\n";
     const { text, runs, scenes } = scriptMarkup(value, "prompt");

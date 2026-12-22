@@ -13,6 +13,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { VideoPromptOptions } from "@/lib/media/video-prompt-options";
 import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
 import {
   generateStudioPanelImage,
@@ -27,8 +28,10 @@ import { ShotVideoOptions, useShotVideoOptions, type ShotDefaults } from "./shot
 import { ShotLayout, type ShotPanes } from "./shot-layout";
 import { getStudioCopy } from "../i18n";
 import {
+  isCurrentPromptDraft,
   promptDraftKey,
   readPromptDraft,
+  selectedPromptRange,
   writePromptDraft,
   type PromptDraft,
 } from "./shot-prompt-drafts";
@@ -41,7 +44,10 @@ import { ModeControl, PromptPreview } from "./generation-dialogs";
 import {
   ShotPromptDesignDialog,
   type PromptDesignVideoMode,
+  type VideoDesignSession,
 } from "./shot-prompt-design-dialog";
+import { readPromptStyle, rememberPrompts, savePromptStyle } from "./shot-prompt-history";
+import { VideoPromptStyle, VideoPromptTools, promptToolText } from "./shot-video-prompt-tools";
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
 
 type GenerationProps = ShotPanes & {
@@ -55,6 +61,7 @@ type GenerationProps = ShotPanes & {
   panels: StudioStoryboardPanel[];
   models: StudioModelOption[];
   analysisModels: StudioModelOption[];
+  analysisPreference?: string | null;
   active: boolean;
   modelId: string;
   onModelChange: (id: string) => void;
@@ -118,6 +125,7 @@ function PromptEditor({
   monitor,
   context,
   analysisModels,
+  analysisPreference,
   onSave,
   onChooseImage,
   onEditStoryboard,
@@ -148,6 +156,10 @@ function PromptEditor({
     mode,
   );
   const [draft, setDraft] = useState(() => readPromptDraft(cacheKey));
+  const [style, setStyle] = useState(() => readPromptStyle(draftOwner));
+  const [selection, setSelection] = useState<VideoPromptOptions["selection"]>();
+  const [session, setSession] = useState<VideoDesignSession>();
+  const tools = promptToolText[locale];
   const value = draft?.value ?? saved;
   const dirty = value !== saved;
   const conflict = dirty && draft?.original !== saved;
@@ -189,10 +201,40 @@ function PromptEditor({
   const checking = Boolean(model && prompt && !active && !current);
 
   function changeDraft(next?: PromptDraft) {
+    setSelection(undefined);
     setDraft(next);
     writePromptDraft(cacheKey, next);
     setError("");
     setSaveError("");
+  }
+
+  function openDesign(operation: VideoPromptOptions["operation"]) {
+    if (operation === "refine" && !selection) {
+      toast.info(tools.select);
+      return;
+    }
+    setSession({
+      source: value,
+      revision: panel.updatedAt,
+      options: {
+        operation, style,
+        selection: operation === "refine" ? selection : undefined,
+        target: model ? {
+          channelId: model.channelId, model: model.modelId, resolution,
+          durationSeconds: duration ? parseInt(duration, 10) : undefined,
+        } : undefined,
+      },
+    });
+  }
+
+  async function saveVersion(input: Parameters<GenerationProps["onSave"]>[0], source: "manual" | "ai") {
+    await onSave(input);
+    if (isVideo && draftOwner && !rememberPrompts(cacheKey, [
+      { source: "original", value: saved },
+      ...(dirty && source === "ai" ? [{ source: "draft" as const, value }] : []),
+      { source, value: input.prompt },
+    ])) toast.warning(tools.storageError);
+    if (isCurrentPromptDraft(cacheKey, draft)) changeDraft();
   }
 
   useEffect(() => {
@@ -287,13 +329,10 @@ function PromptEditor({
     setSaveError("");
     try {
       if (action === "save") {
-        const details = isVideo
-          ? mode === "first-last"
-            ? panel.firstLastFramePromptDesign
-            : panel.videoPromptDesign
-          : panel.imagePromptDesign;
-        await onSave({ prompt, mode, details: details ?? null });
-        changeDraft();
+        // A manual edit or a restored text version has no matching AI analysis.
+        await saveVersion({
+          prompt: isVideo ? value : prompt, mode, details: isVideo ? null : panel.imagePromptDesign ?? null,
+        }, "manual");
         toast.success(copy.saved);
         return;
       }
@@ -480,9 +519,21 @@ function PromptEditor({
               )}
               {copy.save}
             </Button>
-          ) : (
+          ) : null}
+          {isVideo ? <>
+            <VideoPromptStyle locale={locale} style={style} disabled={Boolean(busy)}
+              onChange={next => {
+                setStyle(next);
+                if (!savePromptStyle(draftOwner, next)) toast.warning(tools.styleError);
+              }} />
+            <Button size="sm" type="button" variant="ghost" disabled={Boolean(busy) || conflict}
+              onClick={() => openDesign(selection ? "refine" : "redesign")}>
+              <Sparkles />{tools.ai}
+            </Button>
+          </> : !dirty ? (
             <ShotPromptDesignDialog
               analysisModels={analysisModels}
+              analysisPreference={analysisPreference}
               episodeId={episodeId}
               kind={kind}
               locale={locale}
@@ -493,13 +544,13 @@ function PromptEditor({
               trigger={
                 <Button size="sm" variant="ghost" disabled={Boolean(busy)}>
                   <Sparkles />
-                  {(isVideo ? panel.videoPrompt : panel.imagePrompt)
+                  {panel.imagePrompt
                     ? en ? "AI design" : "AI 设计"
                     : en ? "Write prompt" : "AI 补词"}
                 </Button>
               }
             />
-          )}
+          ) : null}
         </div>
         {saveError && <p role="alert" className="text-xs text-destructive wrap-anywhere">{saveError}</p>}
         <PromptTextarea
@@ -507,6 +558,11 @@ function PromptEditor({
           value={value}
           disabled={Boolean(busy)}
           placeholder={label}
+          maxLength={isVideo ? 12_000 : undefined}
+          onSelect={isVideo ? event => {
+            const { selectionStart, selectionEnd } = event.currentTarget;
+            setSelection(selectedPromptRange(value, selectionStart, selectionEnd));
+          } : undefined}
           typography="px-3 py-2 text-sm leading-6 @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8"
           className={cn(
             "field-sizing-content max-h-[14.625rem] min-h-40 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)]",
@@ -523,6 +579,23 @@ function PromptEditor({
             )
           }
         />
+        {isVideo && <VideoPromptTools locale={locale} disabled={Boolean(busy) || conflict}
+          historyKey={cacheKey} prompt={value} dirty={dirty} hasSelection={!!selection}
+          onOpen={openDesign} onRestore={next => {
+            if (dirty && !rememberPrompts(cacheKey, [{ source: "draft", value }])) {
+              toast.error(tools.storageError);
+              return false;
+            }
+            changeDraft(next === saved ? undefined : { original: saved, value: next });
+            return true;
+          }} />}
+        {session && <ShotPromptDesignDialog
+          analysisModels={analysisModels} analysisPreference={analysisPreference}
+          episodeId={episodeId} kind={kind} locale={locale} mode={mode}
+          videoSession={session} onClose={() => setSession(undefined)}
+          onSave={input => saveVersion(input, "ai")}
+          panel={panel} projectId={projectId}
+        />}
         {dirty && (
           <p className="text-xs text-muted-foreground" role="status">
             {conflict
@@ -543,7 +616,7 @@ function PromptEditor({
             <p className="text-xs text-status-warning">
               {en
                 ? "Saving changes clears affected media selections. You can reselect them from history."
-                : "保存后需重新选用受影响的素材，可从历史版本中恢复。"}
+                : "保存后需重新选用受影响的素材，可从素材历史中恢复。"}
             </p>
           )}
         {model && prompt && !active && (

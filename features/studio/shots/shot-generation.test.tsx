@@ -35,6 +35,12 @@ describe("shot generation", () => {
       expect(html).toContain(value + "</textarea>");
       expect(html).toContain('data-tone="' + tone + '"');
       expect(html).not.toMatch(/<textarea[^>]* disabled=""/);
+      if (kind === "video") {
+        for (const label of ["智能导演", "重新设计", "局部优化", "精简", "历史版本"]) expect(html).toContain(label);
+      } else {
+        expect(html).not.toContain("智能导演");
+        expect(html).not.toContain("局部优化");
+      }
     }
     expect(render([model])).toContain("<summary");
   });

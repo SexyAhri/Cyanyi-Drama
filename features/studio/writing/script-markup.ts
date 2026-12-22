@@ -13,8 +13,8 @@ const fields: [RegExp, ScriptTone][] = [
 ];
 
 // Require seconds or a timestamp at the end, so bare numbers and dates stay plain.
-const timeRange = /^\s*([【[(]?(?:\d{1,2}:)?\d{1,3}(?:\.\d+)?(?:\s*(?:秒|s))?\s*[-–—~～至]\s*(?:\d{1,2}:\d{2}(?:\.\d+)?|\d{1,3}(?:\.\d+)?\s*(?:秒|s(?![a-z])))[】\])]?)\s*[:：|｜]?\s*/iu;
-const shotLead = /^(?=[^，,。；;\n]{0,16}(?:近景|远景|中景|全景|特写|俯拍|仰拍|跟拍|推镜|close-up|wide shot|medium shot))[^，,。；;\n]{1,24}(?=[，,。；;]|$)/iu;
+const timeRange = /^\s*([【[(]?(?:\d{1,2}:)?\d{1,3}(?:\.\d+)?(?:\s*(?:秒|s))?\s*[-–—~～至到]\s*(?:\d{1,2}:\d{2}(?:\.\d+)?|\d{1,3}(?:\.\d+)?\s*(?:秒|s(?![a-z])))[】\])]?)\s*[:：|｜]?\s*/iu;
+const shotLead = /^(?=[^，,。；;：:｜|\n]{0,16}(?:近景|远景|中景|全景|特写|过肩|俯拍|仰拍|跟拍|推镜|固定镜头|close-up|wide shot|medium shot|over-the-shoulder))[^，,。；;：:｜|\n]{1,32}(?=[，,。；;：:｜|]|$)/iu;
 const promptLabel = /^(?:场景|风格|画风|构图|景别|运镜|光线|光影|色调|主体|环境|背景|负面提示词|scene|style|composition|lighting|subject|background|negative prompt)$/iu;
 
 // Offsets follow the textarea's UTF-16 value, including unedited CRLF manuscripts.

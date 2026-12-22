@@ -679,6 +679,7 @@ export function ShotsWorkspace({
           <ShotGenerator
             key={kind + selectedPanel.id}
             videoDefaults={snapshot.project.config}
+            analysisPreference={snapshot.project.config.analysisModel}
             draftOwner={draftOwner}
             kind={kind}
             locale={locale}

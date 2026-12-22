@@ -11,6 +11,18 @@ export type DraftScope = {
 // Drafts live for this tab, independently of the short-lived API response cache.
 const fallback = new Map<string, PromptDraft>();
 
+// The native textarea normalizes CRLF to LF. Workflow edits address the original UTF-16 string.
+export function selectedPromptRange(source: string, selectionStart: number, selectionEnd: number) {
+  if (selectionStart >= selectionEnd) return;
+  let start = selectionStart;
+  let end = selectionEnd;
+  for (let i = source.indexOf("\r\n"); i >= 0 && i < end; i = source.indexOf("\r\n", i + 2)) {
+    if (i < start) start++;
+    end++;
+  }
+  if (source.slice(start, end).trim()) return { start, end };
+}
+
 export function promptDraftKey(scope: DraftScope, panelId: string, mode: "reference" | "first-last") {
   return JSON.stringify(["shot-prompt-v1", scope.draftOwner, scope.projectId, scope.episodeId, panelId, scope.kind, mode]);
 }
@@ -28,6 +40,12 @@ export function readPromptDraft(key: string): PromptDraft | undefined {
   } catch {
     // The browser may block session storage.
   }
+}
+
+// A previous editor can finish saving after a switch away and back to this shot.
+export function isCurrentPromptDraft(key: string, submitted?: PromptDraft) {
+  const current = readPromptDraft(key);
+  return current?.value === submitted?.value && current?.original === submitted?.original;
 }
 
 export function writePromptDraft(key: string, draft?: PromptDraft) {
