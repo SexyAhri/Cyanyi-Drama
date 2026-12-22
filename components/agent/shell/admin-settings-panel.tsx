@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { AdminSystemSettingsView } from "@/lib/server/system-settings";
+import { submitCredentials } from "@/lib/auth/credential-request";
 
 export const ADMIN_SETTINGS_FORM_ID = "agent-admin-settings-form";
 
@@ -186,16 +187,18 @@ export function AdminSettingsPanel({
     value: AdminSystemSettingsView[K],
   ) {
     setSettings((current) => ({ ...current, [field]: value }));
+    if (["smtpHost", "smtpPort", "smtpSecure", "smtpUsername"].includes(field))
+      setSecrets(current => ({ ...current, smtpPassword: "" }));
+    if (["epayGatewayUrl", "epayMerchantId"].includes(field))
+      setSecrets(current => ({ ...current, epayMerchantKey: "" }));
+    if (field === "githubClientId") setSecrets(current => ({ ...current, githubClientSecret: "" }));
+    if (field === "linuxdoClientId") setSecrets(current => ({ ...current, linuxdoClientSecret: "" }));
   }
 
   async function saveSettings() {
     setSaving(true);
     try {
-      const response = await fetch("/api/admin/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...settings, ...secrets }),
-      });
+      const response = await submitCredentials("/api/admin/settings", { ...settings, ...secrets });
       const payload = await readJson(response);
       setSettings(payload.settings as AdminSystemSettingsView);
       setSecrets(EMPTY_SECRETS);
@@ -256,6 +259,7 @@ export function AdminSettingsPanel({
 
   return (
     <form
+      method="post"
       className={sectioned ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "grid gap-8"}
       id={formId}
       onSubmit={(event) => {
@@ -773,6 +777,9 @@ function readableError(error: unknown) {
       AUTH_PROVIDER_REQUIRED: "至少保留一种登录方式",
       SMTP_CONFIGURATION_REQUIRED: "启用邮箱验证码前请填写 SMTP 主机、端口和发件地址",
       SMTP_PASSWORD_REQUIRED: "SMTP 用户名需要配套密码或 Token",
+      SMTP_DESTINATION_CHANGED: "邮件服务器、端口、加密方式或账号已变更，请重新输入 SMTP 密码或 Token",
+      EPAY_DESTINATION_CHANGED: "支付网关或商户已变更，请重新输入商户密钥",
+      HTTP_URL_REQUIRED: "请填写不含账号、密码、查询参数或片段的 HTTPS 支付网关地址",
       GITHUB_CONFIGURATION_REQUIRED: "启用 GitHub 前请填写 Client ID 和 Client Secret",
       LINUXDO_CONFIGURATION_REQUIRED: "启用 LinuxDO 前请填写 Client ID 和 Client Secret",
       EPAY_CONFIGURATION_REQUIRED: "启用易支付前请补全网关、商户信息和支付方式",

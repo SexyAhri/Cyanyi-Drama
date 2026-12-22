@@ -1,7 +1,5 @@
-import { createHmac } from "node:crypto";
-import IORedis from "ioredis";
-
-import { getAppSecret } from "./app-secret";
+import { clientIp } from "./public-api-policy";
+import { getLimiterConnection, limiterDigest } from "./request-rate-limit";
 
 const WINDOW_SECONDS = 15 * 60;
 const EMAIL_LIMIT = 10;
@@ -26,8 +24,6 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 return count
 `;
 
-let redis: IORedis | null = null;
-
 export class LoginRateLimitUnavailableError extends Error {
   constructor() {
     super("LOGIN_RATE_LIMIT_UNAVAILABLE");
@@ -36,10 +32,10 @@ export class LoginRateLimitUnavailableError extends Error {
 
 export async function consumeLoginAttempt(email: string, headers: Headers) {
   try {
-    const connection = getConnection();
+    const connection = await getLimiterConnection();
     const emailKey = emailFailureKey(email);
     const ip = clientIp(headers);
-    const ipKey = `auth:login:ip:${digest(ip)}`;
+    const ipKey = `auth:login:ip:${limiterDigest(ip)}`;
     const result = (await connection.eval(
       consumeAttemptScript,
       2,
@@ -60,7 +56,8 @@ export async function consumeLoginAttempt(email: string, headers: Headers) {
 
 export async function recordFailedLogin(email: string) {
   try {
-    await getConnection().eval(
+    const connection = await getLimiterConnection();
+    await connection.eval(
       recordFailureScript,
       1,
       emailFailureKey(email),
@@ -73,34 +70,13 @@ export async function recordFailedLogin(email: string) {
 
 export async function clearLoginFailures(email: string) {
   try {
-    await getConnection().del(emailFailureKey(email));
+    const connection = await getLimiterConnection();
+    await connection.del(emailFailureKey(email));
   } catch {
     throw new LoginRateLimitUnavailableError();
   }
 }
 
-function getConnection() {
-  if (redis) return redis;
-  const url = process.env.REDIS_URL;
-  if (!url) throw new LoginRateLimitUnavailableError();
-  redis = new IORedis(url, {
-    connectTimeout: 1_500,
-    enableOfflineQueue: false,
-    maxRetriesPerRequest: 1,
-  });
-  return redis;
-}
-
-function digest(value: string) {
-  return createHmac("sha256", getAppSecret()).update(value).digest("hex");
-}
-
 function emailFailureKey(email: string) {
-  return `auth:login:email:${digest(email.trim().toLowerCase())}`;
-}
-
-function clientIp(headers: Headers) {
-  const forwarded = headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim();
-  const realIp = headers.get("x-real-ip")?.trim();
-  return (forwarded || realIp || "unknown").slice(0, 255);
+  return `auth:login:email:${limiterDigest(email.trim().toLowerCase())}`;
 }

@@ -41,7 +41,7 @@ export async function POST(request: Request) {
     if (error instanceof Error && error.message === "INITIAL_SETUP_COMPLETED") {
       return Response.json({ code: "INITIAL_SETUP_COMPLETED", message: "本站已完成初始化，请使用已有账号登录" }, { status: 409 });
     }
-    console.error("Initial administrator setup failed", error);
+    console.error("Initial administrator setup failed");
     return Response.json({ message: "初始化暂未完成，请稍后重试" }, { status: 503 });
   }
 }

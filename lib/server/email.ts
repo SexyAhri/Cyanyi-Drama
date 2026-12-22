@@ -11,6 +11,9 @@ export async function sendRegistrationVerificationEmail(
     host: config.host,
     port: config.port,
     secure: config.secure,
+    requireTLS: !config.secure && (process.env.NODE_ENV === "production" ||
+      !["localhost", "127.0.0.1", "::1"].includes(config.host.toLowerCase())),
+    tls: { minVersion: "TLSv1.2", rejectUnauthorized: true },
     auth: config.auth,
   });
 

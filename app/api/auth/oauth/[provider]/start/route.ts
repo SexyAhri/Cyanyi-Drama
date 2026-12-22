@@ -1,3 +1,5 @@
+import { NextResponse } from "next/server";
+import { publicAppOrigin } from "@/lib/server/production-environment";
 import { beginOAuthFlow, isOAuthProvider } from "@/lib/server/oauth";
 
 export async function GET(
@@ -11,10 +13,10 @@ export async function GET(
   try {
     const next = new URL(request.url).searchParams.get("next") ?? undefined;
     const flow = await beginOAuthFlow(provider, request, next);
-    const response = Response.redirect(flow.authorizeUrl);
+    const response = NextResponse.redirect(flow.authorizeUrl, 302);
     response.headers.append("Set-Cookie", flow.stateCookie);
     return response;
   } catch {
-    return Response.redirect(new URL("/login?oauth_error=service_unavailable", request.url));
+    return NextResponse.redirect(new URL("/login?oauth_error=service_unavailable", publicAppOrigin() ?? request.url), 302);
   }
 }

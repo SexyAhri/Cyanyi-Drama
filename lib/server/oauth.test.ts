@@ -124,6 +124,8 @@ describe("OAuth state lifecycle", () => {
     expect(mocks.loginWithExternalIdentity).toHaveBeenCalledWith(
       expect.objectContaining({ email: "verified@example.com" }),
     );
+    for (const [, init] of vi.mocked(fetch).mock.calls)
+      expect(init).toMatchObject({ redirect: "error", cache: "no-store" });
 
     await expect(completeOAuthFlow("github", request)).rejects.toThrow(
       "OAUTH_STATE_INVALID",

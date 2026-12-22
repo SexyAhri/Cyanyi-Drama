@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { endpointForEditor, providerBaseUrl } from "@/lib/providers/endpoint";
 
 import { decryptSecret, encryptSecret } from "./crypto";
 import { prisma } from "./prisma";
@@ -86,22 +87,21 @@ export async function getEmailSmtpConfig() {
   const settings = await prisma.systemSettings.findUnique({
     where: { id: SETTINGS_ID },
   });
-  const host =
-    settings?.smtpHost?.trim() || process.env.EMAIL_SMTP_HOST?.trim();
-  const username =
-    settings?.smtpUsername?.trim() || process.env.EMAIL_SMTP_USER?.trim();
+  // A database override must never inherit a password from another mail server.
+  const stored = settings?.smtpHost?.trim() ? settings : null;
+  const host = stored ? stored.smtpHost?.trim() : process.env.EMAIL_SMTP_HOST?.trim();
+  const username = stored ? stored.smtpUsername?.trim() : process.env.EMAIL_SMTP_USER?.trim();
   const from =
     settings?.smtpFrom?.trim() || process.env.EMAIL_FROM?.trim() || username;
-  const encryptedPassword = settings?.smtpPasswordEncrypted;
-  const password = encryptedPassword
-    ? decryptSecret(encryptedPassword)
+  const password = stored
+    ? stored.smtpPasswordEncrypted ? decryptSecret(stored.smtpPasswordEncrypted) : undefined
     : process.env.EMAIL_SMTP_PASSWORD;
-  const port = settings?.smtpPort ?? Number(process.env.EMAIL_SMTP_PORT || 465);
-  const secure = settings
-    ? settings.smtpSecure
+  const port = stored?.smtpPort ?? Number(process.env.EMAIL_SMTP_PORT || 465);
+  const secure = stored
+    ? stored.smtpSecure
     : process.env.EMAIL_SMTP_SECURE?.trim().toLowerCase() !== "false";
 
-  if (!host || !from || !Number.isInteger(port) || port < 1 || port > 65_535) {
+  if (!host || !from || !validPort(port) || (username && !password)) {
     throw new Error("EMAIL_SERVICE_NOT_CONFIGURED");
   }
   return {
@@ -154,12 +154,11 @@ export async function getEpayConfig(
   const settings = await prisma.systemSettings.findUnique({
     where: { id: SETTINGS_ID },
   });
-  const gatewayUrl =
-    settings?.epayGatewayUrl?.trim() || process.env.EPAY_GATEWAY_URL?.trim();
-  const merchantId =
-    settings?.epayMerchantId?.trim() || process.env.EPAY_MERCHANT_ID?.trim();
-  const merchantKey = settings?.epayMerchantKeyEncrypted
-    ? decryptSecret(settings.epayMerchantKeyEncrypted)
+  const stored = settings?.epayGatewayUrl?.trim() ? settings : null;
+  const gatewayUrl = stored ? stored.epayGatewayUrl?.trim() : process.env.EPAY_GATEWAY_URL?.trim();
+  const merchantId = stored ? stored.epayMerchantId?.trim() : process.env.EPAY_MERCHANT_ID?.trim();
+  const merchantKey = stored
+    ? stored.epayMerchantKeyEncrypted ? decryptSecret(stored.epayMerchantKeyEncrypted) : undefined
     : process.env.EPAY_MERCHANT_KEY;
   const enabled = settings ? settings.epayEnabled : envBoolean("EPAY_ENABLED");
   if (
@@ -211,7 +210,7 @@ export async function getAdminSystemSettings(): Promise<AdminSystemSettingsView>
     ),
     linuxdoMinimumTrustLevel: settings.linuxdoMinimumTrustLevel,
     epayEnabled: settings.epayEnabled,
-    epayGatewayUrl: settings.epayGatewayUrl ?? "",
+    epayGatewayUrl: endpointForEditor(settings.epayGatewayUrl),
     epayMerchantId: settings.epayMerchantId ?? "",
     epayMerchantKeyConfigured: Boolean(settings.epayMerchantKeyEncrypted),
     epayMethods: normalizeMethods(settings.epayMethods),
@@ -262,6 +261,14 @@ export async function updateAdminSystemSettings(
   ) {
     throw new Error("SMTP_CONFIGURATION_REQUIRED");
   }
+  if (smtpHost && /[\s/@\\?#]/.test(smtpHost)) throw new Error("SMTP_CONFIGURATION_REQUIRED");
+  if (smtpPassword && (!smtpHost || !smtpUsername || !validPort(input.smtpPort)))
+    throw new Error("SMTP_CONFIGURATION_REQUIRED");
+  if (current.smtpPasswordEncrypted && !smtpPassword &&
+      (smtpHost.toLowerCase() !== current.smtpHost?.trim().toLowerCase() ||
+       input.smtpPort !== current.smtpPort || input.smtpSecure !== current.smtpSecure ||
+       smtpUsername !== (current.smtpUsername ?? "")))
+    throw new Error("SMTP_DESTINATION_CHANGED");
   if (
     input.emailVerificationEnabled &&
     smtpUsername &&
@@ -300,9 +307,14 @@ export async function updateAdminSystemSettings(
     throw new Error("EPAY_CONFIGURATION_REQUIRED");
   }
   if (epayGatewayUrl) normalizeHttpUrl(epayGatewayUrl);
+  if (epayKey && (!epayMerchantId || !epayGatewayUrl)) throw new Error("EPAY_CONFIGURATION_REQUIRED");
+  if (current.epayMerchantKeyEncrypted && !epayKey &&
+      (providerBaseUrl(epayGatewayUrl) !== providerBaseUrl(current.epayGatewayUrl ?? "") ||
+       epayMerchantId !== (current.epayMerchantId ?? "")))
+    throw new Error("EPAY_DESTINATION_CHANGED");
 
   await prisma.systemSettings.update({
-    where: { id: SETTINGS_ID },
+    where: { id: SETTINGS_ID, updatedAt: current.updatedAt },
     data: {
       registrationEnabled: input.registrationEnabled,
       emailAuthEnabled: input.emailAuthEnabled,
@@ -374,11 +386,9 @@ function normalizeMethods(value: unknown): string[] {
 }
 
 function normalizeHttpUrl(value: string) {
-  const url = new URL(value);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("HTTP_URL_REQUIRED");
-  }
-  return url.toString().replace(/\/$/, "");
+  const url = providerBaseUrl(value);
+  if (!url) throw new Error("HTTP_URL_REQUIRED");
+  return url;
 }
 
 function validPort(value: number) {

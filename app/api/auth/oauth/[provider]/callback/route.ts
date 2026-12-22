@@ -1,3 +1,6 @@
+import { NextResponse } from "next/server";
+import { normalizeAuthRedirect } from "@/lib/auth/redirect";
+import { publicAppOrigin } from "@/lib/server/production-environment";
 import { attachSessionCookie } from "@/lib/server/auth";
 import {
   clearOAuthStateCookieHeader,
@@ -10,22 +13,23 @@ export async function GET(
   context: { params: Promise<{ provider: string }> },
 ) {
   const { provider } = await context.params;
+  const origin = publicAppOrigin() ?? request.url;
   let response: Response;
   if (!isOAuthProvider(provider)) {
-    response = Response.redirect(
-      new URL("/login?oauth_error=unknown_provider", request.url),
+    response = NextResponse.redirect(
+      new URL("/login?oauth_error=unknown_provider", origin), 302,
     );
   } else {
     try {
       const result = await completeOAuthFlow(provider, request);
       response = attachSessionCookie(
-        Response.redirect(new URL(result.redirectPath, request.url)),
+        NextResponse.redirect(new URL(normalizeAuthRedirect(result.redirectPath), origin), 302),
         result.sessionId,
       );
     } catch (error) {
       const code = oauthErrorCode(error);
-      response = Response.redirect(
-        new URL(`/login?oauth_error=${code}`, request.url),
+      response = NextResponse.redirect(
+        new URL(`/login?oauth_error=${code}`, origin), 302,
       );
     }
   }

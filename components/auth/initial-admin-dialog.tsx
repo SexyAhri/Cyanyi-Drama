@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { initialAdminSchema } from "@/lib/auth/initial-setup";
+import { submitCredentials } from "@/lib/auth/credential-request";
 
 export function InitialAdminDialog() {
   const router = useRouter();
@@ -37,11 +38,7 @@ export function InitialAdminDialog() {
     inFlight.current = true;
     setSubmitting(true);
     try {
-      const response = await fetch("/api/auth/setup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed.data),
-      });
+      const response = await submitCredentials("/api/auth/setup", parsed.data);
       const result = await response.json().catch(() => null) as {
         user?: { id: string };
         code?: string;
@@ -80,7 +77,7 @@ export function InitialAdminDialog() {
         {completedElsewhere ? (
           <Button onClick={() => { router.replace("/login"); router.refresh(); }}>前往登录</Button>
         ) : (
-          <form onSubmit={submit} className="space-y-4" aria-busy={submitting}>
+          <form method="post" action="/api/auth/setup" onSubmit={submit} className="space-y-4" aria-busy={submitting}>
             <fieldset disabled={submitting} className="min-w-0 space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="setup-display-name">管理员名称</Label>

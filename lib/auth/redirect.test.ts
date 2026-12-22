@@ -17,6 +17,7 @@ describe("normalizeAuthRedirect", () => {
     "",
     "https://example.com/projects",
     "//example.com/projects",
+    "/projects/..//example.com",
     "/login",
     "/login?next=/projects",
   ])("falls back for unsafe target %s", (target) => {

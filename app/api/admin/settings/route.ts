@@ -27,7 +27,8 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   try {
     await requireAdmin();
-    const body = (await request.json()) as Record<string, unknown>;
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") throw new Error("INVALID_SETTINGS_PAYLOAD");
     const settings = await updateAdminSystemSettings(parseUpdate(body));
     return Response.json({ settings });
   } catch (error) {
@@ -112,8 +113,11 @@ function adminError(error: unknown) {
   if (error instanceof AdminRequiredError) {
     return Response.json({ message: "仅管理员可以修改系统设置" }, { status: 403 });
   }
-  return Response.json(
-    { message: error instanceof Error ? error.message : "系统设置保存失败" },
-    { status: 400 },
-  );
+  const code = error instanceof Error ? error.message : "";
+  if (["INVALID_SETTINGS_PAYLOAD", "AUTH_PROVIDER_REQUIRED", "SMTP_CONFIGURATION_REQUIRED",
+    "SMTP_PASSWORD_REQUIRED", "SMTP_DESTINATION_CHANGED", "GITHUB_CONFIGURATION_REQUIRED",
+    "LINUXDO_CONFIGURATION_REQUIRED", "LINUXDO_TRUST_LEVEL_INVALID", "EPAY_CONFIGURATION_REQUIRED",
+    "EPAY_DESTINATION_CHANGED", "EPAY_MINIMUM_AMOUNT_INVALID", "EPAY_CREDIT_RATE_INVALID",
+    "HTTP_URL_REQUIRED"].includes(code)) return Response.json({ message: code }, { status: 400 });
+  return Response.json({ message: "系统设置操作失败，请刷新后重试" }, { status: 500 });
 }

@@ -55,7 +55,7 @@ export async function completeOAuthFlow(
   const code = url.searchParams.get("code")?.trim();
   const providerError =
     url.searchParams.get("error_description") || url.searchParams.get("error");
-  if (providerError) throw new Error(`OAUTH_PROVIDER_ERROR:${providerError}`);
+  if (providerError) throw new Error("OAUTH_PROVIDER_ERROR");
   if (!state || !code) throw new Error("OAUTH_CALLBACK_INVALID");
 
   const browserBinding = readCookie(
@@ -124,12 +124,16 @@ export function clearOAuthStateCookieHeader(request: Request) {
   return `${oauthStateCookieName(state)}=; Path=/api/auth/oauth/${provider}/callback; HttpOnly; SameSite=Lax; Max-Age=0${secureCookieSuffix()}`;
 }
 
+function oauthFetch(url: string, init: RequestInit) {
+  return fetch(url, { ...init, redirect: "error", cache: "no-store" });
+}
+
 async function fetchGitHubProfile(
   code: string,
   redirectUri: string,
   config: { clientId: string; clientSecret: string },
 ) {
-  const tokenResponse = await fetch(
+  const tokenResponse = await oauthFetch(
     "https://github.com/login/oauth/access_token",
     {
       method: "POST",
@@ -148,12 +152,9 @@ async function fetchGitHubProfile(
   );
   const tokenPayload = (await tokenResponse.json().catch(() => ({}))) as {
     access_token?: string;
-    error_description?: string;
   };
   if (!tokenResponse.ok || !tokenPayload.access_token) {
-    throw new Error(
-      tokenPayload.error_description || "OAUTH_TOKEN_EXCHANGE_FAILED",
-    );
+    throw new Error("OAUTH_TOKEN_EXCHANGE_FAILED");
   }
   const headers = {
     Accept: "application/vnd.github+json",
@@ -161,11 +162,11 @@ async function fetchGitHubProfile(
     "X-GitHub-Api-Version": "2022-11-28",
   };
   const [userResponse, emailsResponse] = await Promise.all([
-    fetch("https://api.github.com/user", {
+    oauthFetch("https://api.github.com/user", {
       headers,
       signal: AbortSignal.timeout(20_000),
     }),
-    fetch("https://api.github.com/user/emails", {
+    oauthFetch("https://api.github.com/user/emails", {
       headers,
       signal: AbortSignal.timeout(20_000),
     }),
@@ -208,7 +209,7 @@ async function fetchLinuxDoProfile(
   const credentials = Buffer.from(
     `${config.clientId}:${config.clientSecret}`,
   ).toString("base64");
-  const tokenResponse = await fetch("https://connect.linux.do/oauth2/token", {
+  const tokenResponse = await oauthFetch("https://connect.linux.do/oauth2/token", {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -224,12 +225,11 @@ async function fetchLinuxDoProfile(
   });
   const tokenPayload = (await tokenResponse.json().catch(() => ({}))) as {
     access_token?: string;
-    message?: string;
   };
   if (!tokenResponse.ok || !tokenPayload.access_token) {
-    throw new Error(tokenPayload.message || "OAUTH_TOKEN_EXCHANGE_FAILED");
+    throw new Error("OAUTH_TOKEN_EXCHANGE_FAILED");
   }
-  const userResponse = await fetch("https://connect.linux.do/api/user", {
+  const userResponse = await oauthFetch("https://connect.linux.do/api/user", {
     headers: {
       Accept: "application/json",
       Authorization: `Bearer ${tokenPayload.access_token}`,

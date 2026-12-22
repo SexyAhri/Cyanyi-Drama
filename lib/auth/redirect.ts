@@ -8,7 +8,11 @@ export function normalizeAuthRedirect(
 
   try {
     const target = new URL(value, "http://cyanyi.local");
-    if (target.origin !== "http://cyanyi.local" || target.pathname === "/login") {
+    if (
+      target.origin !== "http://cyanyi.local" ||
+      target.pathname.startsWith("//") ||
+      target.pathname === "/login"
+    ) {
       return fallback;
     }
     return `${target.pathname}${target.search}${target.hash}`;

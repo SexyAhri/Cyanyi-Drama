@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     return Response.json(result, { status: 201 });
   } catch (error) {
     return Response.json(
-      { message: error instanceof Error ? error.message : "充值订单创建失败" },
+      { message: error instanceof BillingError ? error.message : "充值订单创建失败，请检查支付配置" },
       { status: error instanceof BillingError ? error.status : 400 },
     );
   }

@@ -24,6 +24,8 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
+import { providerBaseUrl, providerDestinationChanged } from "@/lib/providers/endpoint";
+import { submitCredentials } from "@/lib/auth/credential-request";
 import { TableRow, TableCell } from "@/components/ui/table";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -135,6 +137,11 @@ export const ChannelSettingsPanel = forwardRef<
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [catalogModels, setCatalogModels] = useState<Array<{ id: string; name: string; enabled: boolean; capabilities: string[] }>>([]);
   const [catalogError, setCatalogError] = useState("");
+  const saved = draft && editorMode === "edit" ? channels.find(item => item.id === draft.id) : undefined;
+  const invalidEndpoint = !!draft && !providerBaseUrl(draft.baseUrl);
+  const needsNewKey = !!(draft && saved && !invalidEndpoint && providerDestinationChanged(saved.baseUrl, draft.baseUrl));
+  const endpointError = invalidEndpoint ? copy.settingsChannelUnsafeUrl
+    : needsNewKey && !draft?.apiKey.trim() ? copy.settingsChannelRekey : "";
   useEffect(() => {
     if (!editorOpen) return;
     let cancelled = false;
@@ -303,6 +310,8 @@ export const ChannelSettingsPanel = forwardRef<
                 : current.name,
             protocol: "openai-compatible",
             baseUrl: AGNES_AI_BASE_URL,
+            apiKey: "",
+            apiKeys: [],
             modelOptions: dedupeModels([
               ...current.modelOptions,
               ...AGNES_AI_MODELS,
@@ -322,7 +331,8 @@ export const ChannelSettingsPanel = forwardRef<
       ...channel,
       id,
       name,
-      apiKeys: [...channel.apiKeys],
+      apiKey: "",
+      apiKeys: [],
       apiKeyMode: channel.apiKeyMode,
       configuredApiKeyCount: 0,
       modelIds: [],
@@ -338,7 +348,7 @@ export const ChannelSettingsPanel = forwardRef<
   }
 
   async function saveDraft() {
-    if (!draft) {
+    if (!draft || endpointError) {
       return;
     }
 
@@ -367,20 +377,14 @@ export const ChannelSettingsPanel = forwardRef<
 
     setSaving(true);
     try {
-      const response = await fetch("/api/channels", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: normalizedDraft.id,
-          name: normalizedDraft.name,
-          protocol: normalizedDraft.protocol,
-          baseUrl: normalizedDraft.baseUrl,
-          ...(normalizedDraft.apiKeys.length
-            ? { apiKeys: normalizedDraft.apiKeys }
-            : {}),
-          models: normalizedDraft.modelOptions,
-          modelIds: normalizedDraft.modelIds,
-        }),
+      const response = await submitCredentials("/api/channels", {
+        id: normalizedDraft.id,
+        name: normalizedDraft.name,
+        protocol: normalizedDraft.protocol,
+        baseUrl: normalizedDraft.baseUrl,
+        ...(normalizedDraft.apiKeys.length ? { apiKeys: normalizedDraft.apiKeys } : {}),
+        models: normalizedDraft.modelOptions,
+        modelIds: normalizedDraft.modelIds,
       });
       const payload = (await response.json().catch(() => ({}))) as {
         channel?: ApiChannel;
@@ -406,7 +410,7 @@ export const ChannelSettingsPanel = forwardRef<
       if (draft.id === "default") {
         onRuntimeConnectionChange({
           ...runtimeConnection,
-          apiKey: normalizedDraft.apiKey || runtimeConnection.apiKey,
+          apiKey: "",
           baseUrl: savedChannel.baseUrl,
           protocol: savedChannel.protocol,
           status: "idle",
@@ -468,20 +472,18 @@ export const ChannelSettingsPanel = forwardRef<
   }
 
   async function fetchChannelModels(baseUrl: string, apiKeys: string[]) {
+    if (endpointError) throw new Error(endpointError);
     const channelId = draft?.id ?? "default";
     const channelName = draft?.name || copy.settingsDefaultChannel;
     const keys = normalizeApiKeys(apiKeys, draft?.apiKey || "");
+    if (!keys.length && !saved?.configuredApiKeyCount) throw new Error(copy.settingsChannelApiKeyRequired);
     const results = await Promise.allSettled(
       (keys.length > 0 ? keys : [""]).map(async (apiKey) => {
-        const response = await fetch("/api/models", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            baseUrl,
-            ...(apiKey ? { apiKey } : {}),
-            channelId,
-            protocol: draft?.protocol || "openai-compatible",
-          }),
+        const response = await submitCredentials("/api/models", {
+          baseUrl,
+          ...(apiKey ? { apiKey } : {}),
+          channelId,
+          protocol: draft?.protocol || "openai-compatible",
         });
         const payload = (await response.json()) as {
           message?: string;
@@ -647,6 +649,8 @@ export const ChannelSettingsPanel = forwardRef<
                               ? {
                                   ...current,
                                   protocol: value as ChannelProtocol,
+                                  apiKey: "",
+                                  apiKeys: [],
                                   baseUrl: defaultBaseUrlForProtocol(
                                     value as ChannelProtocol,
                                   ),
@@ -707,10 +711,14 @@ export const ChannelSettingsPanel = forwardRef<
                   </div>
                   <Input
                     id="channel-endpoint"
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-invalid={invalidEndpoint}
+                    aria-describedby={endpointError ? "channel-endpoint-error" : undefined}
                     onChange={(event) =>
                       setDraft((current) =>
                         current
-                          ? { ...current, baseUrl: event.target.value }
+                          ? { ...current, baseUrl: event.target.value, apiKey: "", apiKeys: [] }
                           : current,
                       )
                     }
@@ -727,15 +735,20 @@ export const ChannelSettingsPanel = forwardRef<
                     }
                     value={draft.baseUrl}
                   />
+                  {endpointError && (
+                    <p className="text-xs text-destructive" id="channel-endpoint-error" role="alert">
+                      {endpointError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <Label htmlFor="channel-api-key">API Key</Label>
-                      {draft.configuredApiKeyCount > 0 ? (
+                      <Label className="whitespace-nowrap" htmlFor="channel-api-key">API Key</Label>
+                      {draft.configuredApiKeyCount > 0 && !needsNewKey && !invalidEndpoint ? (
                         <p className="mt-1 text-xs text-muted-foreground">
-                          已配置 {draft.configuredApiKeyCount} 个密钥，留空表示保留
+                          {copy.settingsChannelKeyCount(draft.configuredApiKeyCount)}
                         </p>
                       ) : null}
                     </div>
@@ -752,7 +765,7 @@ export const ChannelSettingsPanel = forwardRef<
                         }}
                         value={draft.apiKeyMode}
                       >
-                        <SelectTrigger className="w-56">
+                        <SelectTrigger className="w-36 sm:w-56">
                           <SelectValue>
                             {draft.apiKeyMode === "batch"
                               ? copy.settingsApiKeyModeBatch
@@ -773,6 +786,9 @@ export const ChannelSettingsPanel = forwardRef<
                   {draft.apiKeyMode === "batch" ? (
                     <Textarea
                       aria-label={copy.settingsChannelApiKeys}
+                      spellCheck={false}
+                      autoComplete="off"
+                      autoCapitalize="off"
                       className="min-h-28 resize-y"
                       id="channel-api-key"
                       onChange={(event) => {
@@ -922,7 +938,7 @@ export const ChannelSettingsPanel = forwardRef<
                 {copy.settingsCancel}
               </Button>
               <Button
-                disabled={saving}
+                disabled={saving || !!endpointError}
                 onClick={() => void saveDraft()}
                 type="button"
               >
@@ -1356,6 +1372,9 @@ function SecretInput({
     <div className="relative">
       <Input
         className="pr-10"
+        spellCheck={false}
+        autoComplete="new-password"
+        autoCapitalize="off"
         id={id}
         onChange={(event) => onChange(event.target.value)}
         placeholder="sk-..."
