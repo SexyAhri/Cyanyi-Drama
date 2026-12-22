@@ -1,4 +1,27 @@
 import type { AgentMessage, AgentToolCall } from "@/lib/agent/types";
+import { getShellCopy } from "../shell/chat-shell-i18n";
+import type { ShellThread } from "../shell/chat-shell-types";
+
+function firstMessageTitle(messages: AgentMessage[]) {
+  const title = messages.find(message => message.content.trim())?.content.trim();
+  return title && title.length > 42 ? `${title.slice(0, 39)}...` : title;
+}
+
+export function getThreadTitle(
+  messages: AgentMessage[],
+  fallbackTitle: string,
+  previous?: Pick<ShellThread, "messages" | "title">,
+) {
+  // A custom name survives reloads, edits and changes to the interface language.
+  if (previous) {
+    const original = firstMessageTitle(previous.messages ?? []);
+    const automatic = original
+      ? previous.title === original
+      : previous.title === getShellCopy("zh-CN").newChat || previous.title === getShellCopy("en").newChat;
+    if (!automatic) return previous.title;
+  }
+  return firstMessageTitle(messages) ?? fallbackTitle;
+}
 
 export function canEditComposerAfterMediaToolComplete(messages: AgentMessage[]) {
   const lastUserMessageIndex = findLastUserMessageIndex(messages);

@@ -9,6 +9,7 @@ import {
 } from "@/lib/persistence/chat-state-db";
 
 import type { ShellThread } from "../shell";
+import { getThreadTitle } from "./chat-utils";
 
 type UseChatThreadsOptions = {
   initialThreads: ShellThread[];
@@ -130,7 +131,7 @@ export function useChatThreads({
             ? {
                 ...thread,
                 messages,
-                title: getThreadTitle(messages, newThreadTitle),
+                title: getThreadTitle(messages, newThreadTitle, thread),
                 updatedAt: new Date().toISOString(),
               }
             : thread,
@@ -363,13 +364,6 @@ export function useChatThreads({
     unarchiveThread,
     updateActiveThread,
   };
-}
-
-function getThreadTitle(messages: AgentMessage[], fallbackTitle: string) {
-  const firstTextMessage = messages.find((message) => message.content.trim());
-  const title = firstTextMessage?.content.trim() ?? fallbackTitle;
-
-  return title.length > 42 ? `${title.slice(0, 39)}...` : title;
 }
 
 function insertThreadByPinnedState(
