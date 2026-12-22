@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BookOpenText,
-  Braces,
+  Clapperboard,
+  ListOrdered,
   CircleAlert,
   FilePenLine,
   LoaderCircle,
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useScriptExcerpt } from "./use-script-excerpt";
 import type { EpisodeSourceVersionRecord } from "@/lib/projects/types";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +34,8 @@ import {
   controlStudioWorkflow,
   loadStudioEpisodeSources,
   loadStudioProductionData,
+  loadStudioStoryboard,
+  saveStudioStoryboard,
   startStoryToScriptWorkflow,
   updateStudioEpisode,
 } from "../api";
@@ -42,6 +46,7 @@ import {
   getWritingWorkflowRuns,
 } from "../stage-state";
 import type {
+  EpisodeSourceListResult,
   ProductionClipRecord,
   StudioLocale,
   StudioModelOption,
@@ -51,6 +56,9 @@ import type {
 import { AdaptationDialog, type AdaptationRequest } from "./adaptation-dialog";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { WritingFlowPanel } from "./writing-flow-panel";
+import { insertSceneShot, sceneShotTarget } from "../storyboard/storyboard-view-model";
+import { AddShotDialog } from "../storyboard/add-shot-dialog";
+import { StoryResults, storySectionText, useStoryProgress, WritingFailure } from "./story-progress";
 
 type AdaptationDraft = {
   episodeId: string;
@@ -60,7 +68,57 @@ type AdaptationDraft = {
   error?: string;
 };
 
+type SourceKind = EpisodeSourceListResult["activeSourceKind"];
+type WritingTab = SourceKind | "screenplay";
+
+export function getWritingView({
+  tab, catalog, activeKind, selectedIds, savedText, novelText, adaptationDraft,
+}: {
+  tab: WritingTab;
+  catalog: EpisodeSourceListResult | null;
+  activeKind: SourceKind;
+  selectedIds: Partial<Record<SourceKind, string>>;
+  savedText: string;
+  novelText: string;
+  adaptationDraft: AdaptationDraft | null;
+}) {
+  const panes = (["original", "adapted"] as const).map((kind) => {
+    const versions = (catalog?.sources ?? []).filter((source) => source.kind === kind);
+    const source =
+      versions.find((item) => item.id === selectedIds[kind]) ??
+      versions.find((item) => item.id === catalog?.activeSourceId) ??
+      versions[0];
+    const blankSource = Boolean(
+      kind === "original" && catalog && !catalog.activeSourceId && !savedText,
+    );
+    const isActive = source ? source.id === catalog?.activeSourceId : blankSource;
+    const displayedText = isActive || (!catalog && kind === activeKind)
+      ? novelText
+      : (source?.content ?? "");
+    return {
+      kind, versions, source, isActive, blankSource, displayedText,
+      adaptationDraft: kind === "adapted" ? adaptationDraft : null,
+    };
+  });
+  const pane = panes.find((item) => item.kind === tab);
+  // Scenes belong to the saved production script, independent of the draft being edited.
+  const text = pane?.adaptationDraft?.content ?? pane?.displayedText ?? savedText;
+  return { panes, selectedSourceIsActive: Boolean(pane?.isActive), displayedTextLength: text.length };
+}
+
 export function WritingWorkspace({
+  scriptSetup,
+  onDiscussText,
+  draft,
+  onDraft,
+  onStartShots,
+  onActivity,
+  focusedPanelId,
+  focusedClipId,
+  syncing = false,
+  onSceneChange,
+  onConfigure,
+  onSaveCopy,
   analysisModelId,
   canContinueOriginal = false,
   episode,
@@ -71,6 +129,18 @@ export function WritingWorkspace({
   onRefresh,
   snapshot,
 }: {
+  scriptSetup?: ReactNode;
+  onDiscussText?: (text: string) => void;
+  draft?: string;
+  onDraft: (value?: string) => void;
+  onStartShots: (panelId?: string) => Promise<void>;
+  onActivity: (runId: string) => void;
+  focusedPanelId?: string;
+  focusedClipId?: string;
+  syncing?: boolean;
+  onSceneChange: (clipId?: string, panelId?: string) => void;
+  onConfigure: () => void;
+  onSaveCopy: (text: string) => Promise<void>;
   analysisModelId: string;
   canContinueOriginal?: boolean;
   episode: WorkspaceSnapshot["project"]["episodes"][number];
@@ -83,17 +153,19 @@ export function WritingWorkspace({
 }) {
   const copy = getStudioCopy(locale);
   const { confirm, confirmationDialog } = useStudioConfirmation(locale);
-  const [tab, setTab] = useState<"original" | "adapted" | "screenplay">(
-    episode.activeSourceKind,
+  const [tab, setTab] = useState<WritingTab>(focusedClipId ? "screenplay" : episode.activeSourceKind);
+  const [novelText, setNovelText] = useState(draft ?? episode.novelText ?? "");
+  const [startingShots, setStartingShots] = useState(false);
+  const hasShots = Boolean(
+    snapshot.readiness?.episodes[episode.id]?.storyboard,
   );
-  const [novelText, setNovelText] = useState(episode.novelText ?? "");
+  const en = locale === "en";
   const [savedText, setSavedText] = useState(episode.novelText ?? "");
   const serverTextRef = useRef({
     episodeId: episode.id,
     text: episode.novelText ?? "",
   });
   const [clips, setClips] = useState<ProductionClipRecord[]>([]);
-  const [selectedClipId, setSelectedClipId] = useState("");
   const [isLoadingClips, setIsLoadingClips] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isActing, setIsActing] = useState(false);
@@ -103,33 +175,51 @@ export function WritingWorkspace({
   const [adaptationDraft, setAdaptationDraft] =
     useState<AdaptationDraft | null>(null);
   const episodeIdRef = useRef(episode.id);
-  const [sourceCatalog, setSourceCatalog] = useState<Awaited<
-    ReturnType<typeof loadStudioEpisodeSources>
-  > | null>(null);
+  const [sourceCatalog, setSourceCatalog] = useState<EpisodeSourceListResult | null>(null);
   const [selectedSourceIds, setSelectedSourceIds] = useState<
-    Partial<Record<"original" | "adapted", string>>
+    Partial<Record<SourceKind, string>>
   >({});
   const workflows = snapshot.workflows.filter(
     (workflow) => workflow.episodeId === episode.id,
   );
-  const { adaptation: adaptationWorkflow, production: placementWorkflow } =
+  const { current: currentRun, adaptation: adaptationWorkflow, production: placementWorkflow } =
     getWritingWorkflowRuns(workflows);
   const writingWorkflowRevision = getWritingWorkflowContentRevision(workflows);
   const placementWorkflowRevision =
     getWorkflowContentRevision(placementWorkflow);
   const isDirty = novelText !== savedText;
+  const partialRun = adaptationWorkflow?.workflowType === "original-episode-generation" &&
+    adaptationWorkflow.storyPhaseCount && adaptationWorkflow.status !== "succeeded" ? adaptationWorkflow : undefined;
+  const progress = useStoryProgress(partialRun, locale);
+  const [progressChoice, setProgressChoice] = useState<{ id: string; open: boolean }>();
+  const showGenerated = partialRun && (progressChoice?.id === partialRun.id
+    ? progressChoice.open
+    : !isDirty && !savedText.trim() && !focusedClipId);
+  const [compare, setCompare] = useState(false);
   async function startOriginal(input: AdaptationRequest) {
     setIsActing(true);
     try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(snapshot.project.id)}/episodes/${encodeURIComponent(episode.id)}/original`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-      });
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(snapshot.project.id)}/episodes/${encodeURIComponent(episode.id)}/original`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        },
+      );
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "续写任务提交失败");
-      toast.success(locale === "en" ? "Original episode writing queued. See Tasks for progress." : "本集续写已提交，可在任务中查看进度。");
+      toast.success(
+        locale === "en"
+          ? "Original episode writing queued. See Tasks for progress."
+          : "本集续写已提交，可在任务中查看进度。",
+      );
       await onRefresh();
-    } catch (error) { toast.error(error instanceof Error ? error.message : "续写任务提交失败"); }
-    finally { setIsActing(false); }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "续写任务提交失败");
+    } finally {
+      setIsActing(false);
+    }
   }
 
   useEffect(() => {
@@ -146,7 +236,7 @@ export function WritingWorkspace({
 
   useEffect(() => {
     episodeIdRef.current = episode.id;
-    setTab(episode.activeSourceKind);
+    setTab(current => current === "screenplay" ? current : episode.activeSourceKind);
     setSelectedSourceIds({});
     setAdaptationDraft(null);
   }, [episode.id, episode.activeSourceKind]);
@@ -184,7 +274,7 @@ export function WritingWorkspace({
       episode.id,
       controller.signal,
     )
-      .then((result) => setClips(result.clips))
+      .then((result) => { if (!controller.signal.aborted) setClips(result.clips); })
       .catch((error) => {
         if (!controller.signal.aborted) {
           toast.error(error instanceof Error ? error.message : copy.loadFailed);
@@ -198,27 +288,22 @@ export function WritingWorkspace({
     copy.loadFailed,
     episode.id,
     placementWorkflowRevision,
+    syncing,
     writingWorkflowRevision,
     snapshot.project.id,
   ]);
 
-  const selectedClip =
-    clips.find((clip) => clip.id === selectedClipId) ?? clips[0];
-
-  useEffect(() => {
-    if (!clips.length) {
-      setSelectedClipId("");
-      onContextChange(undefined);
-      return;
-    }
-    if (!clips.some((clip) => clip.id === selectedClipId)) {
-      setSelectedClipId(clips[0].id);
-    }
-  }, [clips, onContextChange, selectedClipId]);
+  const selectedClip = clips.find((clip) => clip.id === focusedClipId) ??
+    clips.find(clip => clip.storyboardPanels?.some(panel => panel.id === focusedPanelId)) ?? clips[0];
+  const sceneTarget = selectedClip && tab === "screenplay" ? sceneShotTarget(selectedClip, focusedPanelId) : null;
+  const missingSceneShots = hasShots && tab === "screenplay" && !!selectedClip && !sceneTarget;
+  function selectScene(clip?: ProductionClipRecord) {
+    onSceneChange(clip?.id, clip ? sceneShotTarget(clip, focusedPanelId)?.id : undefined);
+  }
 
   useEffect(() => {
     onContextChange(
-      selectedClip
+      selectedClip && tab === "screenplay" && !showGenerated
         ? {
             id: selectedClip.id,
             kind: "clip",
@@ -230,56 +315,77 @@ export function WritingWorkspace({
           }
         : undefined,
     );
-  }, [onContextChange, selectedClip]);
+  }, [onContextChange, selectedClip, tab, showGenerated]);
 
-  const activeProductionSource = sourceCatalog?.sources.find(source => source.id === sourceCatalog.activeSourceId);
-  const isPackageSource = Boolean(activeProductionSource?.instructions?.startsWith("策划包 "));
-  const hasStructuredScript = clips.length > 0 && clips.every(clip => Boolean(clip.screenplay));
+  const activeProductionSource = sourceCatalog?.sources.find(
+    (source) => source.id === sourceCatalog.activeSourceId,
+  );
+  const isPackageSource = Boolean(
+    activeProductionSource?.instructions?.startsWith("策划包 "),
+  );
+  const hasStructuredScript =
+    clips.length > 0 && clips.every((clip) => Boolean(clip.screenplay));
   async function reusePackage() {
     setIsActing(true);
     try {
-      const response = await fetch(`/api/projects/${snapshot.project.id}/episodes/${episode.id}/reuse-package`, { method: "POST" });
+      const response = await fetch(
+        `/api/projects/${snapshot.project.id}/episodes/${episode.id}/reuse-package`,
+        { method: "POST" },
+      );
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
-      const production = await loadStudioProductionData(snapshot.project.id, episode.id);
+      const production = await loadStudioProductionData(
+        snapshot.project.id,
+        episode.id,
+      );
       setClips(production.clips);
       if (!result.synced && !production.clips.length) {
-        toast.info(locale === "en" ? "The active script or downstream work has changed. Existing work was preserved; organize the current script if needed." : "当前制作稿或下游记录已变化，已保留现有工作；请按当前剧本整理场次。");
+        toast.info(
+          locale === "en"
+            ? "The active script or downstream work has changed. Existing work was preserved; organize the current script if needed."
+            : "当前制作稿或下游记录已变化，已保留现有工作；请按当前剧本整理场次。",
+        );
       } else {
-        toast.success(locale === "en" ? "Existing package material is available; review the storyboard draft." : "已有制作内容已保留或同步，请在分镜页检查并确认草案。");
+        toast.success(
+          locale === "en"
+            ? "Existing material is ready to review."
+            : "已接入现有制作内容，可查看分镜。",
+        );
       }
       await onRefresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : copy.actionFailed);
-    } finally { setIsActing(false); }
+    } finally {
+      setIsActing(false);
+    }
   }
 
-  const sourceKind = tab === "adapted" ? "adapted" : "original";
-  const sourceVersions = (sourceCatalog?.sources ?? []).filter(
-    (source) => source.kind === sourceKind,
-  );
-  const selectedSource =
-    sourceVersions.find(
-      (source) => source.id === selectedSourceIds[sourceKind],
-    ) ??
-    sourceVersions.find(
-      (source) => source.id === sourceCatalog?.activeSourceId,
-    ) ??
-    sourceVersions[0];
-  const selectedSourceIsActive =
-    Boolean(selectedSource) &&
-    selectedSource?.id === sourceCatalog?.activeSourceId;
-  const displayedSourceText = selectedSourceIsActive
-    ? novelText
-    : (selectedSource?.content ?? "");
-  const displayedTextLength =
-    tab === "adapted" && adaptationDraft?.episodeId === episode.id
-      ? adaptationDraft.content.length
-      : displayedSourceText.length;
+  const { panes, selectedSourceIsActive, displayedTextLength } = getWritingView({
+    tab,
+    catalog: sourceCatalog,
+    activeKind: episode.activeSourceKind,
+    selectedIds: selectedSourceIds,
+    savedText,
+    novelText,
+    adaptationDraft: adaptationDraft?.episodeId === episode.id ? adaptationDraft : null,
+  });
 
+  const activePane = panes.find(pane => pane.kind === tab);
+  const excerpt = useScriptExcerpt(
+    activePane?.displayedText ?? "", activePane?.source?.id ?? tab, locale, onDiscussText,
+  );
+  const protectedSource = Boolean(
+    sourceCatalog?.hasProduction || hasShots || clips.length,
+  );
   async function saveSource() {
     setIsSaving(true);
     try {
+      if (protectedSource) {
+        await onSaveCopy(novelText);
+        onDraft();
+        toast.success(en ? "Saved as a new episode" : "修订稿已另存为新集");
+        return true;
+      }
       const result = await updateStudioEpisode(
         snapshot.project.id,
         episode.id,
@@ -290,17 +396,70 @@ export function WritingWorkspace({
       const persisted = result.episode.novelText ?? "";
       setNovelText(persisted);
       setSavedText(persisted);
+      onDraft();
+      setSelectedSourceIds({});
       toast.success(copy.saved);
       setSourceRevision((current) => current + 1);
       await onRefresh();
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : copy.actionFailed);
+      return false;
     } finally {
       setIsSaving(false);
     }
   }
 
+  async function addSceneShot(prompt: string, durationSeconds: number) {
+    if (!selectedClip) return;
+    const projectId = snapshot.project.id;
+    const { storyboard } = await loadStudioStoryboard(projectId, episode.id, undefined, true);
+    if (!storyboard) throw new Error(en ? "Refresh the storyboard and try again." : "本集分镜已变更，请刷新后再试。");
+    const panels = insertSceneShot(storyboard.panels, clips, selectedClip, prompt, durationSeconds);
+    const saved = panels ? (await saveStudioStoryboard(projectId, episode.id, {
+      expectedVersion: storyboard.version,
+      sourceHash: storyboard.sourceHash,
+      status: storyboard.status,
+      panels,
+    })).storyboard : storyboard;
+    const panel = saved?.panels.find(item => item.clipId === selectedClip.id);
+    if (!panel) throw new Error(copy.actionFailed);
+    if (!panels) toast.info(en ? "This scene already has a shot. Opening it." : "本场已有镜头，已为你打开。");
+    setClips(current => current.map(clip => ({
+      ...clip,
+      storyboardPanels: saved!.panels.filter(item => item.clipId === clip.id)
+        .map(({ id, panelIndex }) => ({ id, panelIndex })),
+    })));
+    await onStartShots(panel.id);
+    void onRefresh();
+  }
+
+  async function produceShots() {
+    if (startingShots) return;
+    setStartingShots(true);
+    try {
+      if (!hasShots && isDirty && (protectedSource || !(await saveSource())))
+        return;
+      await onStartShots(sceneTarget?.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : copy.actionFailed);
+    } finally {
+      setStartingShots(false);
+    }
+  }
+
   async function activateSource(source: EpisodeSourceVersionRecord) {
+    if (
+      isDirty &&
+      !(await confirm({
+        title: en ? "Discard unsaved changes?" : "放弃未保存的修改？",
+        description: en
+          ? "Switching versions replaces your draft."
+          : "采用其他版本会替换正在编辑的内容。",
+        confirmLabel: en ? "Switch" : "切换版本",
+      }))
+    )
+      return;
     setIsActivatingSource(true);
     try {
       await activateStudioEpisodeSource(
@@ -310,6 +469,7 @@ export function WritingWorkspace({
       );
       setNovelText(source.content);
       setSavedText(source.content);
+      onDraft();
       setSourceRevision((current) => current + 1);
       toast.success(copy.sourceActivated);
       await onRefresh();
@@ -377,11 +537,22 @@ export function WritingWorkspace({
   }
 
   async function startWorkflow() {
-    if (hasStructuredScript && !await confirm({
-      title: locale === "en" ? "Reorganize the existing screenplay?" : "重新整理结构化剧本？",
-      description: locale === "en" ? "This uses the selected model’s tokens or credits and updates structured scenes. Review downstream storyboards afterward." : "将消耗所选模型的 Token/额度，并更新场次结构。完成后请重新核对下游分镜。",
-      confirmLabel: locale === "en" ? "Reorganize screenplay" : "确认并重新整理",
-    })) return;
+    if (
+      hasStructuredScript &&
+      !(await confirm({
+        title:
+          locale === "en"
+            ? "Reorganize the existing screenplay?"
+            : "重新整理结构化剧本？",
+        description:
+          locale === "en"
+            ? "This uses the selected model’s tokens or credits and updates structured scenes. Review downstream storyboards afterward."
+            : "将消耗所选模型的 Token/额度，并更新场次结构。完成后请重新核对下游分镜。",
+        confirmLabel:
+          locale === "en" ? "Reorganize screenplay" : "确认并重新整理",
+      }))
+    )
+      return;
     if (!savedText.trim() || isDirty) return;
     const model = models.find((item) => item.id === analysisModelId);
     if (!model) {
@@ -414,7 +585,7 @@ export function WritingWorkspace({
 
   async function controlWorkflow(
     runId: string,
-    action: "cancel" | "retry" | "pause" | "resume",
+    action: "cancel" | "continue" | "pause" | "resume",
   ) {
     setIsActing(true);
     try {
@@ -427,51 +598,74 @@ export function WritingWorkspace({
     }
   }
 
-  const workflowActive = [adaptationWorkflow, placementWorkflow].some(
-    (current) =>
-      current &&
-      ["queued", "running", "canceling", "paused"].includes(current.status),
-  );
+  const workflowActive = Boolean(currentRun && ["queued", "running", "canceling", "paused"].includes(currentRun.status));
+  const failedRun = currentRun && ["failed", "blocked"].includes(currentRun.status) ? currentRun : undefined;
+  const otherPane = panes.find(p => p.kind !== tab && p.displayedText.trim());
+  const comparing = compare && tab !== "screenplay" && otherPane && !showGenerated;
+  const generated = progress.sections.find(section => section.id === "episode");
+  const generatedText = generated && storySectionText({ ...generated, label: "" });
+  function useGeneratedDraft() {
+    if (!generatedText || !partialRun || isDirty || workflowActive) return;
+    setNovelText(generatedText);
+    onDraft(generatedText);
+    setTab(episode.activeSourceKind);
+    setSelectedSourceIds({});
+    setProgressChoice({ id: partialRun.id, open: false });
+  }
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-7 sm:py-7 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
-      <header className="flex shrink-0 flex-col gap-4 border-b pb-5 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">
-            {String(episode.episodeNumber).padStart(2, "0")} · {episode.name}
-          </p>
-          <h1 className="mt-1 text-xl font-semibold">{copy.sourceEditor}</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Badge variant="outline">
+    <div className={cn("mx-auto flex h-full min-h-[28rem] w-full flex-col px-3 py-3 sm:px-7 sm:py-5", !comparing && "max-w-6xl")}>
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="truncate text-base font-semibold text-foreground">
+            {episode.name}
+          </span>
+          <span className="shrink-0 tabular-nums">
+            {(showGenerated ? generatedText?.length ?? 0 : displayedTextLength).toLocaleString()} {copy.wordCount}
+          </span>
+          <span className="hidden shrink-0 sm:inline">
             {copy.episodeTargetDuration.replace(
               "{seconds}",
               String(snapshot.project.config.episodeTargetDurationSeconds),
             )}
-          </Badge>
-          {tab !== "screenplay" ? (
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!showGenerated && !activePane?.adaptationDraft && excerpt.action}
+          {scriptSetup}
+          {showGenerated ? (
+            !!generatedText && !workflowActive && !isDirty &&
+            <Button size="sm" variant="outline" onClick={useGeneratedDraft}>
+              {en ? "Edit as draft" : "用作编辑草稿"}
+            </Button>
+          ) : tab !== "screenplay" ? (
             <>
-              <span className="font-mono">
-                {displayedTextLength.toLocaleString()} {copy.wordCount}
-              </span>
-              <span aria-hidden>·</span>
-              <span>
-                {adaptationDraft?.episodeId === episode.id && tab === "adapted"
-                  ? adaptationDraft.status === "running"
-                    ? adaptationPhaseLabel(copy, adaptationDraft.phase)
-                    : copy.adaptationFailed
-                  : selectedSourceIsActive
-                    ? isDirty
-                      ? copy.unsavedChanges
-                      : copy.productionSource
-                    : copy.sourceReadOnly}
-              </span>
+              {otherPane && (
+                <Button className="hidden md:inline-flex" size="sm" variant="ghost"
+                  aria-pressed={compare} onClick={() => setCompare(!compare)}>
+                  {compare ? (en ? "Close comparison" : "收起对照") : (en ? "Compare" : "双栏对照")}
+                </Button>
+              )}
+              {selectedSourceIsActive && isDirty && (
+                <span role="status" className="text-xs text-muted-foreground">
+                  {protectedSource
+                    ? en
+                      ? "Existing production stays with this episode"
+                      : "保留原集及已制作内容"
+                    : copy.unsavedChanges}
+                </span>
+              )}
               {selectedSourceIsActive &&
               !(
                 tab === "adapted" && adaptationDraft?.episodeId === episode.id
               ) ? (
                 <Button
-                  disabled={!isDirty || isSaving || workflowActive}
+                  disabled={
+                    !isDirty ||
+                    isSaving ||
+                    workflowActive ||
+                    (protectedSource && !novelText.trim())
+                  }
                   onClick={() => void saveSource()}
                   size="sm"
                   type="button"
@@ -481,14 +675,24 @@ export function WritingWorkspace({
                   ) : (
                     <Save className="size-4" />
                   )}
-                  {isSaving ? copy.saving : copy.save}
+                  {isSaving
+                    ? copy.saving
+                    : protectedSource
+                      ? en
+                        ? "Save as new episode"
+                        : "另存为新集"
+                      : copy.save}
                 </Button>
               ) : null}
               <AdaptationDialog
                 originalContinuation={canContinueOriginal}
-                hasProductionScript={Boolean(savedText.trim()) && episode.activeSourceKind === "adapted"}
+                hasProductionScript={
+                  Boolean(savedText.trim()) &&
+                  episode.activeSourceKind === "adapted"
+                }
                 defaultModelId={analysisModelId}
                 disabled={
+                  isDirty ||
                   isSaving ||
                   isActing ||
                   workflowActive ||
@@ -497,135 +701,180 @@ export function WritingWorkspace({
                 }
                 locale={locale}
                 models={models}
-                onStart={canContinueOriginal ? input => void startOriginal(input) : startAdaptation}
+                onStart={
+                  canContinueOriginal
+                    ? (input) => void startOriginal(input)
+                    : startAdaptation
+                }
               />
             </>
           ) : null}
         </div>
       </header>
 
-      <div className="grid min-w-0 xl:min-h-0 xl:flex-1 xl:grid-cols-[minmax(0,1fr)_19rem] xl:overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Tabs
-          className="min-w-0 py-5 xl:min-h-0 xl:overflow-hidden xl:pr-7"
-          onValueChange={(value) =>
-            setTab(value as "original" | "adapted" | "screenplay")
-          }
-          value={tab}
+          className="min-h-0 min-w-0 flex-1 gap-0 pt-2"
+          onValueChange={(value) => {
+            if (partialRun) setProgressChoice({ id: partialRun.id, open: value === "generated" });
+            if (value === "generated") return;
+            setTab(value as WritingTab);
+            selectScene(value === "screenplay" ? selectedClip : undefined);
+          }}
+          value={showGenerated ? "generated" : tab}
         >
-          <TabsList variant="line">
+          <TabsList
+            className="max-w-full shrink-0 overflow-x-auto"
+            variant="line"
+          >
             <TabsTrigger value="original">
               <BookOpenText className="size-4" />
-              {copy.originalSource}
-              <Badge className="ml-1" variant="secondary">
-                {
-                  (sourceCatalog?.sources ?? []).filter(
-                    (source) => source.kind === "original",
-                  ).length
-                }
-              </Badge>
+              {en ? "Original" : "原稿"}
             </TabsTrigger>
-            <TabsTrigger value="adapted">
-              <FilePenLine className="size-4" />
-              {copy.adaptedSource}
-              <Badge className="ml-1" variant="secondary">
-                {
-                  (sourceCatalog?.sources ?? []).filter(
-                    (source) => source.kind === "adapted",
-                  ).length
-                }
-              </Badge>
-            </TabsTrigger>
-            <TabsTrigger value="screenplay">
-              <Braces className="size-4" />
-              {copy.screenplay}
-              <Badge className="ml-1" variant="secondary">
-                {clips.length}
-              </Badge>
-            </TabsTrigger>
+            {(canContinueOriginal ||
+              adaptationDraft ||
+              sourceCatalog?.sources.some((item) => item.kind === "adapted") ||
+              tab === "adapted") && (
+              <TabsTrigger value="adapted">
+                <FilePenLine className="size-4" />
+                {en ? "Adaptation" : "改编稿"}
+              </TabsTrigger>
+            )}
+            {Boolean(clips.length || tab === "screenplay") && (
+              <TabsTrigger value="screenplay">
+                <ListOrdered className="size-4" />
+                {en ? "Scenes" : "场次"}{isLoadingClips && !clips.length ? null : ` · ${clips.length}`}
+              </TabsTrigger>
+            )}
+            {partialRun && (
+              <TabsTrigger value="generated">
+                {en ? "Saved result" : "已生成"}{generated ? " · " + generated.items.length : ""}
+              </TabsTrigger>
+            )}
           </TabsList>
-          {(["original", "adapted"] as const).map((kind) => {
-            const versions = (sourceCatalog?.sources ?? []).filter(
-              (source) => source.kind === kind,
-            );
-            const source =
-              versions.find((item) => item.id === selectedSourceIds[kind]) ??
-              versions.find(
-                (item) => item.id === sourceCatalog?.activeSourceId,
-              ) ??
-              versions[0];
-            const isActive = source?.id === sourceCatalog?.activeSourceId;
-            return (
-              <TabsContent
-                className="mt-4 xl:min-h-0 xl:overflow-hidden"
-                key={kind}
-                value={kind}
-              >
-                <SourceVersionPane
-                  activeSourceId={sourceCatalog?.activeSourceId ?? null}
-                  adaptationDraft={
-                    kind === "adapted" &&
-                    adaptationDraft?.episodeId === episode.id
-                      ? adaptationDraft
-                      : null
-                  }
-                  displayedText={isActive ? novelText : (source?.content ?? "")}
-                  isActivating={isActivatingSource}
-                  isLoading={isLoadingSources}
-                  isSaving={isSaving}
-                  kind={kind}
-                  locale={locale}
-                  onActivate={(next) => void activateSource(next)}
-                  onChange={setNovelText}
-                  onDismissAdaptation={() => setAdaptationDraft(null)}
-                  onSelect={(sourceId) =>
-                    setSelectedSourceIds((current) => ({
-                      ...current,
-                      [kind]: sourceId,
-                    }))
-                  }
-                  source={source}
-                  versions={versions}
-                  workflowActive={workflowActive}
-                />
-              </TabsContent>
-            );
-          })}
+          {partialRun && (
+            <TabsContent className="flex min-h-0 flex-col overflow-auto data-hidden:hidden" value="generated">
+              <StoryResults progress={progress} locale={locale} />
+            </TabsContent>
+          )}
+          {panes.map((pane) => (
+            <TabsContent
+              className={cn("mt-2 min-h-0 overflow-y-auto data-hidden:hidden", comparing && "md:grid md:grid-cols-2 md:gap-5")}
+              key={pane.kind}
+              value={pane.kind}
+            >
+              {comparing && (
+                <div className="hidden min-h-0 flex-col gap-2 md:flex">
+                  <span className="text-xs text-muted-foreground">{otherPane.kind === "original" ? copy.originalSource : copy.adaptedSource}</span>
+                  <div className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words border-r pr-5 text-sm leading-8">{otherPane.displayedText}</div>
+                </div>
+              )}
+              <SourceVersionPane
+                {...pane}
+                onExcerpt={excerpt.capture}
+                isActivating={isActivatingSource}
+                isLoading={!sourceCatalog && isLoadingSources}
+                isSaving={isSaving}
+                locale={locale}
+                onActivate={(next) => void activateSource(next)}
+                onChange={(value) => {
+                  setNovelText(value);
+                  onDraft(value === savedText ? undefined : value);
+                }}
+                onDismissAdaptation={() => setAdaptationDraft(null)}
+                onSelect={(sourceId) =>
+                  setSelectedSourceIds((current) => ({
+                    ...current,
+                    [pane.kind]: sourceId,
+                  }))
+                }
+                workflowActive={workflowActive}
+              />
+            </TabsContent>
+          ))}
           <TabsContent
-            className="mt-4 xl:min-h-0 xl:overflow-y-auto"
+            className="mt-2 min-h-0 overflow-y-auto"
             value="screenplay"
           >
             <ScreenplayList
               clips={clips}
               emptyLabel={copy.noClips}
-              isLoading={isLoadingClips}
+              isLoading={!clips.length && isLoadingClips}
               locale={locale}
-              onSelect={setSelectedClipId}
+              onSelect={(id) => selectScene(clips.find(clip => clip.id === id))}
               selectedClipId={selectedClip?.id}
             />
           </TabsContent>
         </Tabs>
 
-        <WritingFlowPanel
-          hasProductionScript={Boolean(savedText.trim()) && episode.activeSourceKind === "adapted"}
-          hasStructuredScript={hasStructuredScript}
-          isPackageSource={isPackageSource}
-          onReusePackage={() => void reusePackage()}
-          canReusePackage={!isDirty && !isLoadingClips}
-          analysisModelId={analysisModelId}
-          models={models}
-          onAnalysisModelChange={onAnalysisModelChange}
-          adaptationWorkflow={adaptationWorkflow}
-          canStartPlacement={
-            Boolean(savedText.trim()) &&
-            !isDirty &&
-            models.some((model) => model.id === analysisModelId)
-          }
-          isActing={isActing}
-          locale={locale}
-          onControl={(runId, action) => void controlWorkflow(runId, action)}
-          onStartPlacement={() => void startWorkflow()}
-          placementWorkflow={placementWorkflow}
-        />
+        {failedRun && <WritingFailure run={failedRun} locale={locale} onActivity={onActivity} />}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 pt-2">
+          <WritingFlowPanel
+            hasShots={hasShots}
+            hasText={Boolean(savedText.trim())}
+            editing={isDirty}
+            onConfigure={onConfigure}
+            hasStructuredScript={hasStructuredScript}
+            isPackageSource={isPackageSource}
+            onReusePackage={() => void reusePackage()}
+            canReusePackage={!isDirty && !isLoadingClips}
+            analysisModelId={analysisModelId}
+            models={models}
+            onAnalysisModelChange={onAnalysisModelChange}
+            controllableWorkflow={workflowActive ? currentRun : failedRun}
+            workflowActive={workflowActive}
+            canStartPlacement={
+              Boolean(savedText.trim()) &&
+              !isDirty &&
+              models.some((model) => model.id === analysisModelId)
+            }
+            isActing={isActing}
+            locale={locale}
+            onControl={(runId, action) => void controlWorkflow(runId, action)}
+            onStartPlacement={() => void startWorkflow()}
+          />
+          {!showGenerated && missingSceneShots && selectedClip && (
+            <div className="ml-auto">
+              <AddShotDialog key={selectedClip.id} sceneNumber={selectedClip.clipIndex + 1}
+                locale={locale} disabled={isSaving || syncing || isActing || workflowActive} onAdd={addSceneShot} />
+            </div>
+          )}
+          {!showGenerated && !missingSceneShots && (hasShots || novelText.trim()) && <Button
+            size="sm"
+            className="ml-auto"
+            disabled={
+              startingShots ||
+              syncing ||
+              isSaving ||
+              isActing ||
+              Boolean(
+                !hasShots &&
+                (workflowActive ||
+                  (protectedSource && isDirty) ||
+                  !novelText.trim() ||
+                  (!selectedSourceIsActive && tab !== "screenplay")),
+              )
+            }
+            onClick={() => void produceShots()}
+          >
+            {startingShots || syncing ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <Clapperboard />
+            )}
+            {syncing ? (en ? "Loading shots…" : "同步分镜中…") : hasShots
+              ? en
+                ? "Open shots"
+                : "查看分镜"
+              : isDirty && !protectedSource
+                ? en
+                  ? "Save & plan shots"
+                  : "保存并 AI 拆镜"
+                : hasStructuredScript
+                  ? en ? "Plan shots with AI" : "AI 拆镜"
+                  : en ? "Organize & plan shots" : "整理并拆镜"}
+          </Button>}
+        </div>
       </div>
       {confirmationDialog}
     </div>
@@ -633,7 +882,9 @@ export function WritingWorkspace({
 }
 
 function SourceVersionPane({
-  activeSourceId,
+  onExcerpt,
+  blankSource,
+  isActive,
   adaptationDraft,
   displayedText,
   isActivating,
@@ -649,7 +900,9 @@ function SourceVersionPane({
   versions,
   workflowActive,
 }: {
-  activeSourceId: string | null;
+  onExcerpt: ReturnType<typeof useScriptExcerpt>["capture"];
+  blankSource: boolean;
+  isActive: boolean;
   adaptationDraft: AdaptationDraft | null;
   displayedText: string;
   isActivating: boolean;
@@ -680,6 +933,22 @@ function SourceVersionPane({
         <LoaderCircle className="size-5 animate-spin" />
       </div>
     );
+  if (!source && blankSource)
+    return (
+      <Textarea
+        className="studio-manuscript h-full min-h-32 resize-none overflow-auto p-5 leading-8 field-sizing-fixed md:text-base"
+        placeholder={
+          locale === "en"
+            ? "Paste a script or novel excerpt…"
+            : "粘贴本集剧本或小说原文…"
+        }
+        value={displayedText}
+        disabled={isSaving || workflowActive}
+        aria-label={copy.originalSource}
+        onSelect={onExcerpt}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
   if (!source)
     return (
       <div className="flex min-h-80 items-center justify-center border-y px-6 text-center text-sm text-muted-foreground">
@@ -687,50 +956,50 @@ function SourceVersionPane({
       </div>
     );
 
-  const isActive = source.id === activeSourceId;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-col gap-3 border-y py-3 sm:flex-row sm:items-center">
-        <Select
-          onValueChange={(value) => value && onSelect(value)}
-          value={source.id}
-        >
-          <SelectTrigger className="h-8 w-full sm:w-64">
-            <SelectValue>{copy.sourceVersion} {source.version} · {formatStudioDate(locale, source.createdAt)}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {versions.map((version) => (
-              <SelectItem key={version.id} value={version.id}>
-                {copy.sourceVersion} {version.version} ·{" "}
-                {formatStudioDate(locale, version.createdAt)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-          <Badge variant="outline">
-            {kind === "adapted" ? copy.adaptedSource : copy.originalSource} v
-            {source.version}
-          </Badge>
-          {isActive ? <Badge>{copy.productionSource}</Badge> : null}
-          {!isActive ? (
-            <Button
-              disabled={isActivating || workflowActive}
-              onClick={() => onActivate(source)}
-              size="sm"
-              type="button"
-            >
-              {isActivating ? (
-                <LoaderCircle className="size-4 animate-spin" />
-              ) : null}
-              {copy.setProductionSource}
-            </Button>
-          ) : null}
+      {(versions.length > 1 || !isActive) && (
+        <div className="flex flex-wrap items-center gap-2 py-2">
+          <Select
+            onValueChange={(value) => value && onSelect(value)}
+            value={source.id}
+          >
+            <SelectTrigger className="h-8 w-full sm:w-64">
+              <SelectValue>
+                {copy.sourceVersion} {source.version} ·{" "}
+                {formatStudioDate(locale, source.createdAt)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {versions.map((version) => (
+                <SelectItem key={version.id} value={version.id}>
+                  {copy.sourceVersion} {version.version} ·{" "}
+                  {formatStudioDate(locale, version.createdAt)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            {isActive ? <Badge>{copy.productionSource}</Badge> : null}
+            {!isActive ? (
+              <Button
+                disabled={isActivating || workflowActive}
+                onClick={() => onActivate(source)}
+                size="sm"
+                type="button"
+              >
+                {isActivating ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : null}
+                {copy.setProductionSource}
+              </Button>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {kind === "adapted" && (source.title || source.summary) ? (
-        <div className="border-b py-3 text-sm">
+        <div className="py-3 text-sm">
           {source.title ? (
             <p className="font-medium leading-6">{source.title}</p>
           ) : null}
@@ -746,8 +1015,10 @@ function SourceVersionPane({
         aria-label={
           kind === "adapted" ? copy.adaptedSource : copy.originalSource
         }
-        className="mt-4 h-[min(56dvh,42rem)] min-h-80 resize-y overflow-y-auto rounded-md bg-card p-4 leading-7 field-sizing-fixed xl:min-h-0 xl:flex-1 xl:resize-none"
-        disabled={!isActive || isSaving || workflowActive}
+        className="studio-manuscript min-h-32 flex-1 resize-none overflow-y-auto rounded-md p-5 leading-8 field-sizing-fixed sm:p-7 md:text-base"
+        disabled={isSaving || workflowActive}
+        readOnly={!isActive}
+        onSelect={onExcerpt}
         onChange={(event) => onChange(event.target.value)}
         placeholder={copy.novelTextPlaceholder}
         value={displayedText}
@@ -811,7 +1082,7 @@ function StreamingAdaptationPane({
         <Textarea
           aria-busy={draft.status === "running"}
           aria-label={copy.adaptedSource}
-          className="mt-4 h-[min(56dvh,42rem)] min-h-80 resize-y overflow-y-auto rounded-md bg-card p-4 leading-7 field-sizing-fixed xl:min-h-0 xl:flex-1 xl:resize-none"
+          className="studio-manuscript mt-4 h-[min(56dvh,42rem)] min-h-80 resize-y overflow-y-auto rounded-md p-4 leading-7 field-sizing-fixed xl:min-h-0 xl:flex-1 xl:resize-none"
           readOnly
           ref={textareaRef}
           value={draft.content}
@@ -843,7 +1114,7 @@ function adaptationPhaseLabel(
   return copy.adaptationGenerating;
 }
 
-function ScreenplayList({
+export function ScreenplayList({
   clips,
   emptyLabel,
   isLoading,
@@ -858,6 +1129,10 @@ function ScreenplayList({
   onSelect: (clipId: string) => void;
   selectedClipId?: string;
 }) {
+  const activeScene = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isLoading) activeScene.current?.scrollIntoView({ block: "nearest" });
+  }, [isLoading, selectedClipId]);
   if (isLoading) {
     return (
       <div className="flex min-h-64 items-center justify-center text-muted-foreground">
@@ -874,15 +1149,19 @@ function ScreenplayList({
   }
   return (
     <div className="divide-y border-y">
-      {clips.map((clip) => (
+      {clips.map((clip) => {
+        const range = sceneShotTarget(clip)?.range;
+        return (
         <article
+          ref={clip.id === selectedClipId ? activeScene : undefined}
           className={cn(
-            "px-3 py-5",
+            "px-3 py-5 transition-colors",
             clip.id === selectedClipId && "bg-muted/50",
           )}
           key={clip.id}
         >
           <button
+            aria-pressed={clip.id === selectedClipId}
             className="flex w-full min-w-0 items-start gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             onClick={() => onSelect(clip.id)}
             type="button"
@@ -891,7 +1170,20 @@ function ScreenplayList({
               {String(clip.clipIndex + 1).padStart(2, "0")}
             </span>
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-semibold">{clip.summary}</h3>
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <h3 className="text-sm font-semibold">{clip.summary}</h3>
+                {clip.storyboardPanels ? (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {range ? (locale === "en" ? "Shots " : "镜头 ") + range : locale === "en" ? "No shots" : "待拆镜"}
+                  </span>
+                ) : clip.shotCount != null && (
+                  <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                    {locale === "en"
+                      ? `${clip.shotCount} ${clip.shotCount === 1 ? "shot" : "shots"}`
+                      : `${clip.shotCount} 个镜头`}
+                  </span>
+                )}
+              </div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {[...clip.characters, ...clip.locations, ...clip.props].map(
                   (item) => (
@@ -908,7 +1200,8 @@ function ScreenplayList({
             </div>
           </button>
         </article>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -932,9 +1225,11 @@ function Screenplay({
     <div className="mt-4 space-y-5 border-l pl-4">
       {scenes.map((scene, index) => (
         <section key={`${scene.heading}-${index}`}>
-          <h4 className="font-mono text-xs font-semibold uppercase">
-            {scene.heading}
-          </h4>
+            {scene.heading && (
+              <h4 className="font-mono text-xs font-semibold uppercase">
+                {scene.heading}
+              </h4>
+            )}
           {scene.description ? (
             <p className="mt-2 text-sm leading-6 text-muted-foreground">
               {scene.description}
@@ -980,7 +1275,7 @@ function parseScreenplay(value: string | null) {
       const content = Array.isArray(record.content) ? record.content : [];
       return [
         {
-          heading: [heading.intExt, heading.location, heading.time]
+          heading: [heading.intExt, heading.location, heading.time === "未指定时间" ? "" : heading.time]
             .filter(
               (item): item is string =>
                 typeof item === "string" && Boolean(item),
