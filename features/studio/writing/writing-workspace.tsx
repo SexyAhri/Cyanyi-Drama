@@ -25,6 +25,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useScriptExcerpt } from "./use-script-excerpt";
+import { ScriptEditor } from "./script-editor";
+import { scriptMarkup, type ScriptMarkup } from "./script-markup";
 import type { EpisodeSourceVersionRecord } from "@/lib/projects/types";
 import { cn } from "@/lib/utils";
 
@@ -371,8 +373,9 @@ export function WritingWorkspace({
   });
 
   const activePane = panes.find(pane => pane.kind === tab);
+  const markup = useScriptMarkup(activePane?.displayedText ?? "");
   const excerpt = useScriptExcerpt(
-    activePane?.displayedText ?? "", activePane?.source?.id ?? tab, locale, onDiscussText,
+    markup.text, activePane?.source?.id ?? tab, locale, onDiscussText,
   );
   const protectedSource = Boolean(
     sourceCatalog?.hasProduction || hasShots || clips.length,
@@ -771,6 +774,7 @@ export function WritingWorkspace({
               )}
               <SourceVersionPane
                 {...pane}
+                markup={markup}
                 onExcerpt={excerpt.capture}
                 isActivating={isActivatingSource}
                 isLoading={!sourceCatalog && isLoadingSources}
@@ -881,12 +885,16 @@ export function WritingWorkspace({
   );
 }
 
+function useScriptMarkup(text: string) {
+  return useMemo(() => scriptMarkup(text), [text]);
+}
+
 function SourceVersionPane({
+  markup,
   onExcerpt,
   blankSource,
   isActive,
   adaptationDraft,
-  displayedText,
   isActivating,
   isLoading,
   isSaving,
@@ -901,10 +909,10 @@ function SourceVersionPane({
   workflowActive,
 }: {
   onExcerpt: ReturnType<typeof useScriptExcerpt>["capture"];
+  markup: ScriptMarkup;
   blankSource: boolean;
   isActive: boolean;
   adaptationDraft: AdaptationDraft | null;
-  displayedText: string;
   isActivating: boolean;
   isLoading: boolean;
   isSaving: boolean;
@@ -935,14 +943,14 @@ function SourceVersionPane({
     );
   if (!source && blankSource)
     return (
-      <Textarea
-        className="studio-manuscript h-full min-h-32 resize-none overflow-auto p-5 leading-8 field-sizing-fixed md:text-base"
+      <ScriptEditor
+        markup={markup}
+        className="h-full"
         placeholder={
           locale === "en"
             ? "Paste a script or novel excerpt…"
             : "粘贴本集剧本或小说原文…"
         }
-        value={displayedText}
         disabled={isSaving || workflowActive}
         aria-label={copy.originalSource}
         onSelect={onExcerpt}
@@ -1011,17 +1019,16 @@ function SourceVersionPane({
         </div>
       ) : null}
 
-      <Textarea
+      <ScriptEditor
+        markup={markup}
         aria-label={
           kind === "adapted" ? copy.adaptedSource : copy.originalSource
         }
-        className="studio-manuscript min-h-32 flex-1 resize-none overflow-y-auto rounded-md p-5 leading-8 field-sizing-fixed sm:p-7 md:text-base"
         disabled={isSaving || workflowActive}
         readOnly={!isActive}
         onSelect={onExcerpt}
         onChange={(event) => onChange(event.target.value)}
         placeholder={copy.novelTextPlaceholder}
-        value={displayedText}
       />
     </div>
   );
