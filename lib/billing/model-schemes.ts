@@ -58,6 +58,7 @@ export function writableSpecKey(capability: string, raw: unknown) {
   try { specKey = normalizePriceSpec(raw); }
   catch (error) { throw new CatalogError(error instanceof Error ? error.message : "计费规格无效"); }
   if (capability === "text" && specKey !== "default") throw new CatalogError("文本计价使用默认规格");
+  if (capability !== "video" && /(^|&)duration=/.test(specKey)) throw new CatalogError("只有视频规格支持时长条件");
   return specKey;
 }
 

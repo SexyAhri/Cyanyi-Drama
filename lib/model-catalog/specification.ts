@@ -1,6 +1,7 @@
-const fields = new Set(["resolution", "quality", "ratio", "videoMode", "audioMode"]);
+const fields = new Set(["resolution", "quality", "ratio", "videoMode", "audioMode", "duration"]);
 
 function normalizedValue(key: string, value: string) {
+  if (key === "duration") return value.replace(/s$/i, "");
   if (key === "quality") return value.toLowerCase();
   if (key === "resolution") return value.toLowerCase().replace(/^(\d+p)(?:竖|横|\(\d+:\d+\))$/, "$1");
   return value;
@@ -13,13 +14,15 @@ export function normalizePriceSpec(value: string): string {
   if (!parts.length || parts.length > fields.size || parts.some(([key, val, extra]) => !fields.has(key) || !val || extra !== undefined || !/^[a-zA-Z0-9._:/-]{1,80}$/.test(val)))
     throw new Error("规格格式无效，例如 resolution=1080p 或 resolution=2k&quality=hd");
   if (new Set(parts.map(([key]) => key)).size !== parts.length) throw new Error("规格条件不能重复");
+  if (parts.some(([key, val]) => key === "duration" && !/^[1-9]\d{0,5}s?$/i.test(val))) throw new Error("时长须为正整数秒");
   return parts.sort(([left], [right]) => left.localeCompare(right)).map(([key, val]) => key + "=" + normalizedValue(key, val)).join("&");
 }
 
 export function priceSpecMatches(specKey: string, parameters: Record<string, unknown> = {}) {
   return specKey === "default" || specKey.split("&").every(part => {
     const [key, value] = part.split("=");
-    return normalizedValue(key, String(parameters[key] ?? "").trim()) === normalizedValue(key, value);
+    const actual = key === "duration" ? parameters.duration ?? parameters.durationSeconds : parameters[key];
+    return normalizedValue(key, String(actual ?? "").trim()) === normalizedValue(key, value);
   });
 }
 

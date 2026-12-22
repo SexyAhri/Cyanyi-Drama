@@ -1,3 +1,5 @@
+import { isOfficialVideoProtocol } from "@/lib/providers/media/official/catalog";
+import { videoParameters } from "@/lib/providers/media/official/parameters";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { compactMediaTaskOutput, compactMediaTaskRequest } from "./public-media";
@@ -108,6 +110,16 @@ export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
         task.channelId = billingSnapshot.channelId ?? task.channelId;
         task.model = billingSnapshot.upstreamModel;
         task.provider = billingSnapshot.provider;
+        if (isOfficialVideoProtocol(billingSnapshot.protocol)) {
+          if (task.kind !== "video") throw new ConfigurationError("此渠道仅支持视频生成", 400);
+          task.protocol = billingSnapshot.protocol;
+          try {
+            const params = videoParameters(task.protocol, task.model, task.request);
+            task.request = { ...task.request, duration: params.seconds + "s", ratio: params.ratio, resolution: params.resolution };
+          } catch (error) {
+            throw new ConfigurationError(error instanceof Error ? error.message : "视频参数无效", 400);
+          }
+        }
         task.request = { ...task.request, billingSnapshot };
       } else {
         delete task.request.billingSnapshot;

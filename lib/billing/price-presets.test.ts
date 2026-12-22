@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { officialVideoServices } from "@/lib/providers/media/official/catalog";
+import { withPricePresets, writableSpecKey } from "./model-schemes";
 import { normalizePriceSpec, priceSpecsAmbiguous, selectPriceSpec } from "@/lib/model-catalog/specification";
 import { pricePresets } from "./price-presets";
 import { TOKEN_PRICE_UNITS, validatePricePlan } from "./pricing-contract";
@@ -16,6 +18,7 @@ const examples = {
     "doubao-seedream-5-0-flash-260915",
   ],
   video: [
+    ...officialVideoServices.flatMap(service => service.models.flatMap(model => [model.id, ...(model.aliases ?? [])])),
     "grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite", "doubao-seedance-2-0-260128",
     "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615", "doubao-seedance-2-5-260628",
     "doubao-seedance-2-5-flash-261115", "doubao-seedance-2-6-261215", "veo-3.1-generate-001",
@@ -25,6 +28,26 @@ const examples = {
 };
 
 describe("channel model price presets", () => {
+  it("matches actual durations, units, aliases and manual exclusions", () => {
+    const plans = pricePresets("MiniMax-Hailuo-2.3", "video");
+    expect(selectPriceSpec(plans, { duration: "6s", resolution: "1080P" })?.rates).toEqual([{ unit: "request", unitPrice: "3.5" }]);
+    expect(selectPriceSpec(plans, { durationSeconds: 10, resolution: "768p" })?.rates[0].unitPrice).toBe("4");
+    expect(normalizePriceSpec("resolution=1080P&duration=6s")).toBe("duration=6&resolution=1080p");
+    for (const raw of ["duration=0", "duration=06", "duration=-1", "duration=1.2s", "duration=s"]) {
+      expect(() => normalizePriceSpec(raw)).toThrow();
+    }
+    expect(() => writableSpecKey("image", "duration=5")).toThrow();
+    const pika = pricePresets("pika/pika-2.5/text-to-video", "video");
+    expect(selectPriceSpec(pika, { resolution: "1080p", duration: "5s" })?.rates[0]).toEqual({ unit: "second", unitPrice: "0.63" });
+    expect(selectPriceSpec(pika, { resolution: "1080p", duration: 10 })?.rates[0].unitPrice).toBe("0.42");
+    const saved = { specKey: "duration=5", active: false, rates: [{ unit: "request", unitPrice: "0" }] };
+    expect(selectPriceSpec(withPricePresets("pika-2.5", "video", [saved]), { resolution: "1080p", duration: "5s" })).toEqual(saved);
+    expect(pricePresets("ray-3.2", "video").every(plan => plan.estimated)).toBe(true);
+    expect(pricePresets("sora-2", "video")).toEqual([]);
+    expect(pricePresets("sora-2-pro", "video")).toEqual([]);
+    expect(pricePresets("v7", "video")).toEqual([]);
+  });
+
   it("matches exact upstream names and supported capabilities only, returning independent rates", () => {
     for (const id of ["", "__proto__", "gpt", "custom/gpt-6.2-sol", "gpt-6.2-sol-special", "gpt-6.2"]) {
       expect(pricePresets(id, "text")).toEqual([]);

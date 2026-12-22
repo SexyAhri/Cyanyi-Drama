@@ -1,3 +1,4 @@
+import { officialVideoServices } from "@/lib/providers/media/official/catalog";
 import { TOKEN_PRICE_UNITS } from "./pricing-contract";
 
 export type PricePreset = {
@@ -28,9 +29,9 @@ function tokens(models: string[], source: string, note: string, input: string, o
 
 function media(
   capability: "image" | "video" | "audio", models: string[], source: string, note: string,
-  prices: { default: string } & Record<string, string>, estimated = false,
+  prices: { default: string } & Record<string, string>, estimated = false, overrideUnit?: "request" | "second",
 ) {
-  const unit = { image: "image", video: "second", audio: "1m_character" }[capability];
+  const unit = overrideUnit ?? { image: "image", video: "second", audio: "1m_character" }[capability];
   const specs = Object.entries(prices).map(([specKey, unitPrice]) => ({
     specKey, rates: [{ unit, unitPrice }], source, note, ...(estimated ? { estimated } : {}),
   }));
@@ -158,6 +159,15 @@ media("audio", ["cosyvoice-v3-plus", "cosyvoice-v2"], bailian, speech, { default
 media("audio", ["cosyvoice-v3-flash"], bailian, speech, { default: "100" }, true);
 
 /** Match only explicit upstream IDs and aliases, independent of the channel's transport provider. */
+for (const service of officialVideoServices) {
+  for (const model of service.models) {
+    const price = model.price;
+    if (!price) continue;
+    const ids = [model.id, ...(model.aliases ?? [])].map(id => id.toLowerCase());
+    media("video", ids, price.source, price.note, price.prices, price.estimated, price.unit);
+  }
+}
+
 export function pricePresets(model: string, capability: string): PricePreset[] {
   const matches = presets.get(capability + ":" + model.trim().toLowerCase());
   return matches?.map(preset => ({ ...preset, rates: preset.rates.map(rate => ({ ...rate })) })) ?? [];

@@ -10,6 +10,7 @@ import { draftForRates, rateSummary, type ModelPricePlan, type PriceDraft } from
 
 const fields = [
   { key: "resolution", label: "分辨率", example: "1080p" },
+  { key: "duration", label: "时长（秒）", example: "6" },
   { key: "quality", label: "画质", example: "high" },
   { key: "ratio", label: "宽高比", example: "16:9" },
   { key: "videoMode", label: "视频模式", example: "reference" },
@@ -20,6 +21,7 @@ export function specLabel(spec: string) {
   if (spec === "default") return "默认规格";
   return spec.split("&").map(part => {
     const [key, val] = part.split("=");
+    if (key === "duration") return val + " 秒";
     return (fields.find(field => field.key === key)?.label ?? key) + " " + val;
   }).join(" · ");
 }
@@ -67,7 +69,7 @@ export function ModelPriceSpec({ plan, siblings, creating, values, disabled, onV
         }}>{specLabel(preset.specKey)}</Button>)}
       </div> : null}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {fields.filter(field => plan.capability !== "image" || !field.key.endsWith("Mode")).map(({key, label, example}) =>
+        {fields.filter(field => plan.capability === "video" || (field.key !== "duration" && !field.key.endsWith("Mode"))).map(({key, label, example}) =>
           <div className="grid min-w-0 gap-1.5" key={key}>
             <Label htmlFor={"price-" + key}>{label}</Label>
             <Input id={"price-" + key} maxLength={80} placeholder={key === "resolution" && plan.capability === "image" ? "例如 2k" : "例如 " + example}

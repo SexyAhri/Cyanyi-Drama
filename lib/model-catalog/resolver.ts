@@ -1,3 +1,5 @@
+import { officialVideoModel } from "@/lib/providers/media/official/catalog";
+import { videoDefaults } from "@/lib/providers/media/official/parameters";
 import { prisma } from "@/lib/server/prisma";
 import { Prisma } from "@prisma/client";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
@@ -15,6 +17,11 @@ type Binding = Channel["models"][number];
 
 function bindingSupports(binding: Binding, capability: string) {
   return bindingCapabilities(binding).includes(capability);
+}
+
+function priceParameters(protocol: string | undefined, model: string, parameters?: Record<string, unknown>) {
+  const definition = officialVideoModel(protocol, model);
+  return definition && parameters ? videoDefaults(definition, parameters) : parameters;
 }
 
 function chooseScheme(schemes: BaseScheme[], parameters?: Record<string, unknown>) {
@@ -46,7 +53,7 @@ async function currentSnapshot(channel: Channel, binding: Binding, capability: s
   ]);
   const target = legacy ? { ...binding, catalogModel: null } : binding;
   const schemes = legacy ? channelSchemes(rows) : bindingSchemes(target, capability, rows);
-  return snapshotFor(channel, target, capability, chooseScheme(schemes, parameters), multiplier);
+  return snapshotFor(channel, target, capability, chooseScheme(schemes, priceParameters(channel.protocol, binding.modelId, parameters)), multiplier);
 }
 
 export function billingSnapshotExecution(snapshot: BillingModelSnapshot): { baseUrl?: string; capabilitiesJson?: string } {
@@ -98,13 +105,15 @@ export async function resolveBillingModel(input: {
     const candidates = billingSnapshotSetSchema.parse(frozenSet).models.filter(value => value.capability === input.capability && matches(value, input.model, input.channelId, input.provider));
     // Preserve ordered channel selection, then resolve the spec only within that binding.
     const first = candidates[0];
-    try { frozen = selectPriceSpec(candidates.filter(value => value.channelId === first?.channelId && value.bindingId === first?.bindingId), input.parameters); }
+    try { frozen = selectPriceSpec(candidates.filter(value => value.channelId === first?.channelId && value.bindingId === first?.bindingId),
+      first && priceParameters(first.protocol, first.upstreamModel, input.parameters)); }
     catch (error) { throw new CatalogError(error instanceof Error ? error.message : "计费规格冲突"); }
   }
   if (frozenSet && !frozen) throw new CatalogError("该模型不在任务提交时的冻结范围内，请重新创建任务", 409);
   if (frozen) {
     if (frozen.capability !== input.capability || !matches(frozen, input.model, input.channelId, input.provider)) throw new CatalogError("模型计费快照与请求不一致", 409);
-    if (input.parameters && !priceSpecMatches(frozen.specKey, input.parameters)) throw new CatalogError("任务规格与冻结价格不一致，请重新创建任务", 409);
+    if (input.parameters && !priceSpecMatches(frozen.specKey, priceParameters(frozen.protocol, frozen.upstreamModel, input.parameters)))
+      throw new CatalogError("任务规格与冻结价格不一致，请重新创建任务", 409);
     if (frozen.channelId) {
       if (!userId || !await prisma.channel.findFirst({ where: accessibleChannelWhere(userId, frozen.channelId), select: { id: true } })) throw new CatalogError("冻结渠道已停用或无权使用", 403);
     }
