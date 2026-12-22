@@ -20,7 +20,7 @@ export function ModelPriceMultiplier({ multiplier, disabled, onSave }: {
   const value = String(Number(draft));
   return <div className="grid gap-1">
     <div className="flex flex-wrap items-center gap-2">
-      <Label htmlFor="price-multiplier">统一倍率</Label>
+      <Label htmlFor="price-multiplier">全站统一倍率</Label>
       <div className="relative">
         <Input type="text" inputMode="decimal" id="price-multiplier" className="w-28 pr-6 tabular-nums" disabled={disabled}
           value={draft} onChange={event => { setDraft(event.target.value.trim()); setError(""); }}
@@ -39,7 +39,7 @@ export function ModelPriceMultiplier({ multiplier, disabled, onSave }: {
         <AlertDialogHeader>
           <AlertDialogTitle>全站倍率从 {multiplier}× 调至 {value}×？</AlertDialogTitle>
           <AlertDialogDescription>
-            {value === "0" ? "所有已定价模型的新请求都将免费。" : "新请求按基价的 " + value + " 倍计费，包括自动和手动价格。"}
+            {value === "0" ? "所有已定价模型的新请求都将免费。" : "新请求按基价 × " + value + " × 分组倍率计费，包括自动和手动价格。"}
             已提交的任务保留原价。未配置或已停用的规格仍不可用。
           </AlertDialogDescription>
         </AlertDialogHeader>

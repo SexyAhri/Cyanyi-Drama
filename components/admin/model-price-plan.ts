@@ -1,9 +1,10 @@
 import { formatAmount } from "@/lib/billing/display";
 import { CAPABILITY_BILLING_UNITS, validatePricePlan, type ModelPriceEntry, type PriceRate } from "@/lib/billing/pricing-contract";
+import { defaultChannelGroup, type ChannelGroupInfo } from "@/lib/channel-groups/contract";
 import type { CatalogModelOption } from "./model-catalog-page";
 
 export type PriceChannel = {
-  id: string; name: string; providerKey: string;
+  id: string; name: string; providerKey: string; group?: ChannelGroupInfo; enabled?: boolean;
   models?: Array<{
     id: string; modelId?: string; name: string; type?: string; selected?: boolean;
     capabilities?: { modalities?: string[] };
@@ -11,6 +12,8 @@ export type PriceChannel = {
   }>;
 };
 export type ModelPricePlan = {
+  /** family shares one base price. group is a single channel group's effective price. */
+  family: string; channelGroup: ChannelGroupInfo; available: boolean;
   key: string; group: string; provider: string; model: string; capability: string; label: string; channel: string;
   prices: ModelPriceEntry[]; legacy: boolean; disabled: boolean; catalogModelId?: string; priceVersion?: number; specKey: string;
 };
@@ -25,7 +28,7 @@ export const capabilityLabels: Record<string, string> = { text: "文本", image:
 export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntry[], catalogModels: CatalogModelOption[] = []): ModelPricePlan[] {
   const catalog = new Map(catalogModels.map(model => [model.id, model]));
   const groups = new Map<string, { plan: ModelPricePlan; channels: Set<string>; specs: Map<string, ModelPriceEntry[]> }>();
-  const groupKey = (provider: string, model: string, capability: string, catalogId?: string | null) =>
+  const familyKey = (provider: string, model: string, capability: string, catalogId?: string | null) =>
     JSON.stringify(catalogId ? [catalogId, capability] : [provider, model, capability]);
 
   // Only selected bindings create rows. Catalog metadata and saved prices can outlive a channel.
@@ -37,13 +40,16 @@ export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntr
     const modalities = binding.capabilities?.modalities ?? [];
     for (const capability of new Set([primary, ...modalities])) {
       if (!capability || !Object.hasOwn(CAPABILITY_BILLING_UNITS, capability) || (canonical && !canonical.capabilities.includes(capability))) continue;
-      const group = groupKey(channel.providerKey, id, capability, binding.catalogModelId);
+      const family = familyKey(channel.providerKey, id, capability, binding.catalogModelId);
+      const channelGroup = channel.group ?? defaultChannelGroup;
+      const group = JSON.stringify([family, channelGroup.id]);
+      const available = channel.enabled !== false && channelGroup.enabled && canonical?.enabled !== false;
       const existing = groups.get(group);
-      if (existing) { existing.channels.add(channel.name); continue; }
+      if (existing) { existing.channels.add(channel.name); existing.plan.available ||= available; continue; }
       const suffix = " · " + channel.name;
       const model = canonical ?? binding.catalogModel;
       const plan = {
-        key: group, group, provider: binding.catalogModelId ? "catalog" : channel.providerKey, model: model?.key ?? id, capability,
+        key: group, group, family, channelGroup, available, provider: binding.catalogModelId ? "catalog" : channel.providerKey, model: model?.key ?? id, capability,
         label: model?.name ?? (binding.name.endsWith(suffix) ? binding.name.slice(0, -suffix.length) : binding.name),
         channel: channel.name, prices: [], legacy: false, disabled: false, specKey: "default",
         ...(binding.catalogModelId ? { catalogModelId: binding.catalogModelId, priceVersion: 0 } : {}),
@@ -52,8 +58,10 @@ export function modelPricePlans(channels: PriceChannel[], prices: ModelPriceEntr
     }
   }
   for (const price of prices) {
-    const group = groups.get(groupKey(price.provider, price.model, price.capability, price.catalogModelId));
+    const family = familyKey(price.provider, price.model, price.capability, price.catalogModelId);
+    const group = groups.get(JSON.stringify([family, price.channelGroup?.id ?? null]));
     if (!group) continue;
+    if (price.channelGroup) group.plan.channelGroup = price.channelGroup;
     const spec = price.specKey ?? "default";
     const entries = group.specs.get(spec) ?? [];
     entries.push(price);
