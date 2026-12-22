@@ -6,14 +6,15 @@ import {
 import {
   AdminRequiredError,
   attachSessionCookie,
-  ensureAnonymousUser,
+  getCurrentUser,
   requireAdmin,
 } from "@/lib/server/auth";
 
 export async function GET() {
-  const { user, sessionId } = await ensureAnonymousUser();
+  const user = await getCurrentUser();
+  if (!user) return Response.json({ message: "请先登录" }, { status: 401 });
   const balance = await getUserBalance(user.id);
-  return attachSessionCookie(Response.json({ balance }), sessionId);
+  return Response.json({ balance });
 }
 
 export async function POST(request: Request) {

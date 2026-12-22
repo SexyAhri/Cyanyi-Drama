@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { UsageRecordRow } from "./usage-records-panel";
+import { UsageRecordRow, UsageRecordsPanel } from "./usage-records-panel";
 import type { UsageRecord } from "@/lib/billing/usage-records";
 
 const record: UsageRecord = {
@@ -9,6 +9,13 @@ const record: UsageRecord = {
   tokens: { input: 1000, output: 100, cacheRead: 200, cacheWrite: 50 },
 };
 describe("user-facing usage record", () => {
+  it("defaults to the current project only from the project settings entry", () => {
+    const html = renderToStaticMarkup(<UsageRecordsPanel projectId="p1" />);
+    expect(html).toContain("记录范围");
+    expect(html).toContain("当前项目");
+    expect(renderToStaticMarkup(<UsageRecordsPanel />)).not.toContain("记录范围");
+    expect(renderToStaticMarkup(<UsageRecordsPanel admin projectId="p1" />)).not.toContain("记录范围");
+  });
   it("shows recorded tokens, second precision and the charge rounded up to cents without right aligned cells or redundant token units", () => {
     const html = renderToStaticMarkup(<table><tbody><UsageRecordRow record={record} /></tbody></table>);
     expect(html).toContain("37:05");

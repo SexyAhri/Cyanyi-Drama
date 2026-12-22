@@ -27,7 +27,10 @@ export async function listUsageRecords(
     Number.isFinite(requestedAsOf.getTime()) && requestedAsOf <= now
       ? requestedAsOf
       : now;
-  const scope: Prisma.UsageCostWhereInput = userId ? { userId } : {};
+  const projectId = params.get("projectId");
+  const scope: Prisma.UsageCostWhereInput = userId
+    ? { userId, ...(projectId !== null ? { projectId, project: { userId } } : {}) }
+    : {};
   const where: Prisma.UsageCostWhereInput = {
     ...scope,
     createdAt: { lte: asOf },

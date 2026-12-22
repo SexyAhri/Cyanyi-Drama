@@ -25,13 +25,17 @@ export async function POST(request: Request) {
     return Response.json({ message: "请先登录" }, { status: 401 });
   }
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const amount = typeof body?.amount === "string" || typeof body?.amount === "number"
+    ? String(body.amount).trim()
+    : "";
+  // The gateway receives whole cents and its notification must match the stored amount exactly.
+  if (!/^(?:\d+|\d*\.\d{1,2}0*)$/.test(amount)) {
+    return Response.json({ message: "TOPUP_AMOUNT_INVALID" }, { status: 400 });
+  }
   try {
     const result = await createEpayOrder({
       userId: user.id,
-      amount:
-        typeof body.amount === "string" || typeof body.amount === "number"
-          ? body.amount
-          : "",
+      amount,
       paymentMethod:
         typeof body.paymentMethod === "string" ? body.paymentMethod : "",
       request,

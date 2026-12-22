@@ -18,28 +18,53 @@ const copy = {
     type: "模型类型", all: "全部类型", query: "查询", refresh: "刷新", count: "匹配记录", cost: "累计费用",
     time: "时间（本地）", user: "用户名 / 项目", model: "模型名称", action: "动作", input: "输入 Token", output: "输出 Token",
     cache: "缓存读取 Token", cacheWrite: "缓存写入", quantity: "用量", fee: "费用", empty: "暂无匹配的模型使用记录",
-    failed: "模型使用日志加载失败", independent: "独立对话", personal: "查看当前账户已结算的模型使用明细和实际扣费。", note: "输入 Token 含缓存，— 表示未记录。费用向上取整到分，累计按实际扣费汇总。",
+    scope: "记录范围", project: "当前项目", account: "全部记录", retry: "重新加载",
+    login: "请重新登录后查看模型使用日志",
+    failed: "模型使用日志加载失败", independent: "独立对话", note: "输入 Token 含缓存，— 表示未记录。费用向上取整到分，累计按实际扣费汇总。",
   },
   en: {
     title: "Model usage logs", search: "Search model usage logs", placeholder: "Search project, model or action", adminPlaceholder: "Search user, project, model or action",
     type: "Model type", all: "All types", query: "Search", refresh: "Refresh", count: "Matching records", cost: "Total cost",
     time: "Time (local)", user: "User / project", model: "Model name", action: "Action", input: "Input tokens", output: "Output tokens",
     cache: "Cache read tokens", cacheWrite: "Cache write", quantity: "Usage", fee: "Cost", empty: "No matching model usage records",
-    failed: "Could not load model usage logs", independent: "Standalone chat", personal: "Review your account’s settled model usage and actual charges.", note: "Input tokens include cached tokens. — means not recorded. Displayed costs round up to cents. Totals use exact charges.",
+    scope: "Usage scope", project: "This project", account: "All my usage", retry: "Retry",
+    login: "Sign in again to view model usage logs.",
+    failed: "Could not load model usage logs", independent: "Standalone chat", note: "Input tokens include cached tokens. — means not recorded. Displayed costs round up to cents. Totals use exact charges.",
   },
 };
 
-export function UsageRecordsPanel({ admin = false, locale = "zh-CN" }: { admin?: boolean; locale?: "zh-CN" | "en" }) {
+export function UsageRecordsPanel({ admin = false, locale = "zh-CN", projectId }: {
+  admin?: boolean; locale?: "zh-CN" | "en"; projectId?: string;
+}) {
   const text = copy[locale];
   const [draftQuery, setDraftQuery] = useState("");
   const [query, setQuery] = useState("");
   const [apiType, setApiType] = useState("all");
-  const usage = useUsageRecords(admin ? "/api/admin/usage" : "/api/user/usage", query, apiType);
+  const [showAllFor, setShowAllFor] = useState<string>();
+  const currentProject = !admin && projectId && showAllFor !== projectId ? projectId : undefined;
+  const usage = useUsageRecords(admin ? "/api/admin/usage" : "/api/user/usage", query, apiType, currentProject);
   const payload = usage.data;
 
   return <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
-    {!admin ? <header className="shrink-0"><h3 className="text-base font-semibold">{text.title}</h3><p className="mt-1 text-xs text-muted-foreground">{text.personal}</p></header> : null}
-    <form className="flex shrink-0 flex-wrap gap-2" onSubmit={event => { event.preventDefault(); setQuery(draftQuery.trim()); }}>
+    <form className="flex shrink-0 flex-wrap gap-2" onSubmit={event => {
+      event.preventDefault();
+      const next = draftQuery.trim();
+      if (query === next) usage.refresh();
+      else setQuery(next);
+    }}>
+      {!admin && projectId && (
+        <Select value={currentProject ? "project" : "account"} onValueChange={value => {
+          if (value) setShowAllFor(value === "account" ? projectId : undefined);
+        }}>
+          <SelectTrigger aria-label={text.scope} className="w-full sm:w-36">
+            <SelectValue>{currentProject ? text.project : text.account}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="project">{text.project}</SelectItem>
+            <SelectItem value="account">{text.account}</SelectItem>
+          </SelectContent>
+        </Select>
+      )}
       <div className="relative min-w-40 flex-1">
         <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input aria-label={text.search} className="pl-9" value={draftQuery} onChange={event => setDraftQuery(event.target.value)} placeholder={admin ? text.adminPlaceholder : text.placeholder} />
@@ -59,14 +84,18 @@ export function UsageRecordsPanel({ admin = false, locale = "zh-CN" }: { admin?:
       <p>{text.cost} <strong className="ml-2 text-sm tabular-nums text-foreground">{payload ? `¥ ${formatAmount(payload.summary.cost)}` : "—"}</strong></p>
       <p className="text-[11px]">{text.note}</p>
     </div>
-    {usage.error ? <Alert variant="destructive" className="shrink-0"><AlertDescription>{text.failed}：{usage.error}</AlertDescription></Alert> : null}
-    <DataTable label={text.title} locale={locale} headers={[text.time, text.user, text.model, text.action, text.input, text.output, text.cache, text.fee]}
-      empty={usage.error ? text.failed : text.empty} loading={usage.loading} className="min-w-[960px] [&_th]:text-xs [&_td]:text-xs" pagination={{
+    {usage.error ? (
+      <Alert variant="destructive" className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <AlertDescription>{usage.error === "login" ? text.login : text.failed}</AlertDescription>
+        <Button type="button" variant="outline" size="sm" onClick={usage.refresh}>{text.retry}</Button>
+      </Alert>
+    ) : <DataTable label={text.title} locale={locale} headers={[text.time, text.user, text.model, text.action, text.input, text.output, text.cache, text.fee]}
+      empty={text.empty} loading={usage.loading} className="min-w-[960px] [&_th]:text-xs [&_td]:text-xs" pagination={{
         page: payload?.page ?? usage.page, pageSize: usage.pageSize, total: payload?.summary.count ?? 0,
         onPageChange: usage.onPageChange, onPageSizeChange: usage.onPageSizeChange,
       }}>
       {payload?.costs.map(record => <UsageRecordRow key={record.id} record={record} locale={locale} />)}
-    </DataTable>
+    </DataTable>}
   </div>;
 }
 
