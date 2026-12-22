@@ -59,6 +59,7 @@ import type {
 import { shotDialogue } from "../shots/shot-view-model";
 import { AddShotDialog } from "./add-shot-dialog";
 import { PanelEditorDialog } from "./panel-editor-dialog";
+import { PromptText } from "../writing/script-editor";
 import { DirectorReviewPanel } from "./director-review-panel";
 import { StoryboardProgressPanel } from "./storyboard-progress-panel";
 import { StoryboardHistory } from "./storyboard-history";
@@ -425,7 +426,7 @@ export function StoryboardWorkspace({
             <span
               className={cn(
                 durationSeconds > targetSeconds &&
-                  "text-amber-700 dark:text-amber-300",
+                  "text-[color:color-mix(in_srgb,var(--status-warning)_75%,var(--foreground))]",
               )}
             >
               {locale === "en"
@@ -591,7 +592,7 @@ export function StoryboardWorkspace({
                       className={cn(
                         "grid h-16 w-full grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-2.5 rounded-md px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                         panel.id === selectedPanel?.id
-                          ? "bg-muted"
+                          ? "bg-accent text-primary"
                           : "hover:bg-muted/60",
                       )}
                       key={panel.id}
@@ -914,8 +915,8 @@ function PanelDetails({
                 <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
                   {tools.videoPrompt}
                 </h3>
-                <p className="whitespace-pre-wrap break-words text-sm leading-6">
-                  {panel.videoPrompt}
+                <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-6">
+                  <PromptText value={panel.videoPrompt} />
                 </p>
               </section>
             )}
@@ -1144,8 +1145,8 @@ function PromptBlock({
   return (
     <section className="min-w-0">
       <h3 className="text-sm font-semibold">{label}</h3>
-      <p className="mt-3 whitespace-pre-wrap border-y py-4 text-sm leading-6 text-foreground/90">
-        {value || "-"}
+      <p className="mt-3 whitespace-pre-wrap wrap-anywhere border-y py-4 text-sm leading-6 text-foreground/90">
+        {value ? <PromptText value={value} /> : "-"}
       </p>
     </section>
   );

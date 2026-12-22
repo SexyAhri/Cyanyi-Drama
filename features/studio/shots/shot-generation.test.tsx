@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
 import type { StudioStoryboardPanel } from "../types";
+import { PromptPreview } from "./generation-dialogs";
 import { ShotContext } from "./shot-context";
 import { ShotGenerationAction } from "./shot-generation-action";
 import { ShotMonitor } from "./shot-monitor";
@@ -19,6 +20,25 @@ const shot: StudioStoryboardPanel = {
 };
 
 describe("shot generation", () => {
+  it.each([
+    ["video", "0–3秒　俯拍近景，雨落在窗台", "time"],
+    ["image", "场景：窗台\n镜头：近景", "cast"],
+  ] as const)("uses the themed prompt editor for %s with and without a model", (kind, value, tone) => {
+    const panel = { ...shot, imagePrompt: kind === "image" ? value : null, videoPrompt: kind === "video" ? value : null };
+    const model = { id: "m", channelId: "c", channelName: "Test", modelId: "m", name: "Test", type: kind, modalities: [kind] };
+    const render = (models: typeof model[]) => renderToStaticMarkup(<ShotGenerator
+      projectId="p" episodeId="e" kind={kind} locale="zh-CN" panel={panel} panels={[panel]}
+      models={models} analysisModels={[]} active={false} modelId={models[0]?.id ?? ""} onModelChange={vi.fn()}
+      previewOpen={false} monitor={null} context={null}
+      onChooseImage={vi.fn()} onSave={vi.fn()} onCompleted={vi.fn()} />);
+    for (const html of [render([]), render([model])]) {
+      expect(html).toContain(value + "</textarea>");
+      expect(html).toContain('data-tone="' + tone + '"');
+      expect(html).not.toMatch(/<textarea[^>]* disabled=""/);
+    }
+    expect(render([model])).toContain("<summary");
+  });
+
   it("keeps an editable prompt when no channel or first frame is configured", () => {
     const html = renderToStaticMarkup(<ShotGenerator
       projectId="p" episodeId="e" kind="video" locale="zh-CN" panel={shot} panels={[shot]}
@@ -65,6 +85,15 @@ describe("single-shot action", () => {
     batchBudget: { configured: false, limit: null, estimate: "0.1", exceeds: false },
     requestCount: 1, blockers: [],
   };
+  it("shows the final submission with the same tones, without exposing markup as HTML", () => {
+    const preview = { ...plan.items[0].preview!, finalPrompt: "0–3秒 俯拍近景，<img src=x>" };
+    const html = renderToStaticMarkup(<PromptPreview
+      kind="video" locale="zh-CN" error="" loading={false} preview={preview} />);
+    expect(html).toContain('data-tone="time">0–3秒</span>');
+    expect(html).toContain('data-tone="direction">俯拍近景</span>，&lt;img src=x&gt;');
+    expect(html).not.toMatch(/<img|<textarea|双人中景/);
+  });
+
   function renderAction(props: Partial<ComponentProps<typeof ShotGenerationAction>>) {
     return renderToStaticMarkup(<ShotGenerationAction
       kind="video" locale="zh-CN" plan={plan} disabled={false} dirty={false} busy={false}

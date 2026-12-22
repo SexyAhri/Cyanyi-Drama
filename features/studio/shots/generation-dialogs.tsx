@@ -33,6 +33,7 @@ import {
 } from "../api";
 import { ModelSelect } from "../components/model-select";
 import { getStudioCopy } from "../i18n";
+import { PromptText } from "../writing/script-editor";
 import type {
   StudioLocale,
   StudioModelOption,
@@ -664,15 +665,15 @@ export function PromptPreview({
               {text.ready}
             </p>
           )}
-          <pre className="max-h-64 max-w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap wrap-break-word bg-muted/35 p-3 text-xs leading-5">
-            {preview.segments && preview.segments.length > 1
+          <pre className="max-h-64 max-w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap wrap-anywhere rounded-md border bg-sidebar p-3 font-sans text-xs leading-5">
+            <PromptText value={preview.segments && preview.segments.length > 1
               ? preview.segments
                   .map(
                     (segment) =>
                       `${text.segment} ${segment.index + 1} · ${segment.durationSeconds}s\n${segment.prompt}`,
                   )
                   .join("\n\n")
-              : preview.finalPrompt}
+              : preview.finalPrompt} />
           </pre>
           {preview.parameters && (
             <pre className="whitespace-pre-wrap break-anywhere rounded border p-3 text-xs break-anywhere">

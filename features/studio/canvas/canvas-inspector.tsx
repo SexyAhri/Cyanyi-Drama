@@ -6,6 +6,7 @@ import {
 import { X, ArrowUpRight, Trash2, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PanelEditorDialog } from "../storyboard/panel-editor-dialog";
+import { PromptText, PromptTextarea } from "../writing/script-editor";
 import { CanvasPromptDifference } from "./canvas-prompt-difference";
 import type {
   CanvasCard,
@@ -266,10 +267,11 @@ export function CanvasInspector({
                 : linkedAsset
                   ? t("画布补充备注", "Canvas notes")
                   : t("内容与设定", "Notes")}
-              <textarea
+              <PromptTextarea
                 disabled={busy}
                 maxLength={30000}
-                className="h-28 min-w-0 w-full max-w-full resize-y rounded border bg-transparent p-2 text-sm leading-6"
+                className="h-28 min-w-0 max-w-full resize-y rounded field-sizing-fixed"
+                typography="p-2 text-sm leading-6"
                 value={
                   kind === "video" && generating
                     ? (node.videoText ?? "")
@@ -527,7 +529,7 @@ export function CanvasInspector({
                         {new Date(version.createdAt).toLocaleString()}
                       </p>
                       <p className="line-clamp-3 whitespace-pre-wrap leading-5">
-                        {version.prompt}
+                        <PromptText value={version.prompt} />
                       </p>
                       <Button
                         disabled={busy}

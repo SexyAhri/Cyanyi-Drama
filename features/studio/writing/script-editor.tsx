@@ -1,12 +1,13 @@
 "use client";
 
-import { Fragment, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type Ref } from "react";
+import { Fragment, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Ref } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { ScriptMarkup } from "./script-markup";
+import { scriptMarkup, type ScriptMarkup } from "./script-markup";
 
 type Props = Omit<ComponentProps<"textarea">, "ref" | "value"> & {
   markup: ScriptMarkup;
+  promptLayout?: { sizing: string; typography: string };
   ref?: Ref<ScriptEditorHandle>;
 };
 
@@ -15,7 +16,34 @@ export type ScriptEditorHandle = {
   focus: () => void;
 };
 
-export function ScriptEditor({ markup, className, ref, ...props }: Props) {
+function MarkedText({ markup: { text, runs } }: { markup: ScriptMarkup }) {
+  if (!runs.length) return text;
+  return (
+    <>
+      {runs.map(({ start, end, tone }, index) => (
+        <Fragment key={start}>
+          {text.slice(runs[index - 1]?.end ?? 0, start)}
+          <span data-tone={tone}>{text.slice(start, end)}</span>
+        </Fragment>
+      ))}
+      {text.slice(runs[runs.length - 1].end)}
+    </>
+  );
+}
+
+export function PromptText({ value }: { value: string }) {
+  const markup = useMemo(() => scriptMarkup(value, "prompt"), [value]);
+  return <span className="studio-script"><MarkedText markup={markup} /></span>;
+}
+
+export function PromptTextarea({
+  value, className = "", typography = "px-3 py-2 text-sm leading-6", ...props
+}: Omit<Props, "markup" | "ref" | "promptLayout"> & { value: string; typography?: string }) {
+  const markup = useMemo(() => scriptMarkup(value, "prompt"), [value]);
+  return <ScriptEditor {...props} markup={markup} promptLayout={{ sizing: className, typography: cn("wrap-anywhere", typography) }} />;
+}
+
+export function ScriptEditor({ markup, className, ref, promptLayout, ...props }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const [composing, setComposing] = useState(false);
@@ -45,27 +73,21 @@ export function ScriptEditor({ markup, className, ref, ...props }: Props) {
   }), [markup.scenes]);
 
   // Only the textarea participates in editing, selection, undo and accessibility.
-  const typography = "absolute inset-0 size-full overflow-y-auto p-5 text-base leading-8 whitespace-pre-wrap wrap-break-word sm:p-7";
+  const typography = cn("overflow-y-auto whitespace-pre-wrap", promptLayout?.typography ?? "p-5 text-base leading-8 wrap-break-word sm:p-7 md:text-base");
   return (
-    <div className={cn("studio-script relative min-h-32 flex-1", className)}>
+    <div className={cn("studio-script relative min-w-0", !promptLayout && "min-h-32 flex-1", className)}>
       <Textarea
         {...props}
         ref={input}
         value={text}
-        className={cn(typography, "studio-manuscript field-sizing-fixed resize-none rounded-md md:text-base")}
+        className={cn("studio-manuscript rounded-md", typography, promptLayout?.sizing ?? "absolute inset-0 size-full field-sizing-fixed resize-none")}
         onScroll={syncScroll}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
       />
       {highlighted && (
-        <div ref={mirror} aria-hidden="true" className={cn(typography, "pointer-events-none select-none border border-transparent")}>
-          {runs.map(({ start, end, tone }, index) => (
-            <Fragment key={start}>
-              {text.slice(runs[index - 1]?.end ?? 0, start)}
-              <span data-tone={tone}>{text.slice(start, end)}</span>
-            </Fragment>
-          ))}
-          {text.slice(runs[runs.length - 1].end)}
+        <div ref={mirror} aria-hidden="true" className={cn(typography, "absolute inset-0 size-full pointer-events-none select-none border border-transparent")}>
+          <MarkedText markup={markup} />
           {text.endsWith("\n") && "\u200b"}
         </div>
       )}

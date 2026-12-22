@@ -15,7 +15,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
+import { PromptTextarea } from "../writing/script-editor";
 import type { StoryboardPromptDesignDetails } from "@/lib/novel/domain-types";
 
 import { designStudioPanelPrompt, reviewStudioPanelVideo } from "../api";
@@ -329,7 +329,7 @@ export function ShotPromptDesignDialog({
             <TabsContent className="py-4" value="prompt">
               <label className="grid gap-1.5 text-sm font-medium">
                 {kind === "image" ? copy.imagePrompt : copy.videoPrompt}
-                <Textarea
+                <PromptTextarea
                   className="h-96 min-h-56 resize-none overflow-y-auto field-sizing-fixed"
                   disabled={busy}
                   maxLength={12_000}

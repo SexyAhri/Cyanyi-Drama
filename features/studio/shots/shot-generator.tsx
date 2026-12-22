@@ -12,7 +12,6 @@ import {
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
 import {
@@ -22,6 +21,7 @@ import {
 } from "../api";
 import { ExpandableDescription } from "../components/expandable-description";
 import { ModelSelect } from "../components/model-select";
+import { PromptTextarea } from "../writing/script-editor";
 import { ShotGenerationAction } from "./shot-generation-action";
 import { ShotLayout, type ShotPanes } from "./shot-layout";
 import { getStudioCopy } from "../i18n";
@@ -488,13 +488,14 @@ function PromptEditor({
           )}
         </div>
         {saveError && <p role="alert" className="text-xs text-destructive wrap-anywhere">{saveError}</p>}
-        <Textarea
+        <PromptTextarea
           id="shot-prompt"
           value={value}
           disabled={Boolean(busy)}
           placeholder={label}
+          typography="px-3 py-2 text-sm leading-6 @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8"
           className={cn(
-            "field-sizing-content max-h-[14.625rem] min-h-40 resize-y bg-card px-3 py-2 text-sm leading-6 wrap-anywhere focus-visible:ring-2 focus-visible:ring-ring/25 @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)] @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8",
+            "field-sizing-content max-h-[14.625rem] min-h-40 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)]",
             showFramePicker && panel.imageAssetId && "@max-[46rem]:max-h-[clamp(10rem,100dvh_-_42rem,14.625rem)]",
           )}
           onChange={(event) =>

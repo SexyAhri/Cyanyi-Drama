@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ScriptEditor } from "./script-editor";
+import { PromptTextarea, ScriptEditor } from "./script-editor";
 import { scriptMarkup } from "./script-markup";
 
 describe("script markup", () => {
@@ -40,5 +40,38 @@ describe("script markup", () => {
     expect(script).toContain('data-tone="heading"');
     expect(script).not.toContain("<img");
     expect(render("散文原文")).not.toContain("aria-hidden");
+  });
+});
+
+describe("prompt markup", () => {
+  it("marks timed shots without inserting characters or changing the script parser", () => {
+    const value = "🎬 纸扎铺\r\n  0–3秒　案沿近景，抽出一页\r\n3.5s-6s: Wide shot, rain\n[00:06–00:10] 正面中近景转纸面特写，纸页翻开\n";
+    const { text, runs, scenes } = scriptMarkup(value, "prompt");
+    expect(text).toBe(value.replaceAll("\r\n", "\n"));
+    expect(scenes).toEqual([]);
+    expect(runs.map(r => [r.tone, text.slice(r.start, r.end)])).toEqual([
+      ["time", "0–3秒"], ["direction", "案沿近景"],
+      ["time", "3.5s-6s"], ["direction", "Wide shot"],
+      ["time", "[00:06–00:10]"], ["direction", "正面中近景转纸面特写"],
+    ]);
+    expect(scriptMarkup(value).runs).toEqual([]);
+    expect(scriptMarkup("2026-12-22\n3-5 stars\n她等了 0–3秒，转身。", "prompt").runs).toEqual([]);
+  });
+
+  it("marks image fields and keeps a single native input for editing and form submission", () => {
+    const value = "场景：纸扎铺\nLighting: dusk\n镜头：近景 <img src=x>";
+    const render = (disabled: boolean) => renderToStaticMarkup(
+      <PromptTextarea value={value} aria-label="首帧图提示词" maxLength={4000} disabled={disabled} readOnly />,
+    );
+    const html = render(false);
+    expect(html.match(/<textarea/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="首帧图提示词"');
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('data-tone="cast">场景：</span>');
+    expect(html).toContain('data-tone="cast">Lighting:</span>');
+    expect(html).toContain('data-tone="direction">镜头：</span>');
+    expect(html).not.toContain("<img");
+    expect(html).toContain("场景：纸扎铺\nLighting: dusk\n镜头：近景 &lt;img src=x&gt;</textarea>");
+    expect(render(true)).not.toContain("data-tone");
   });
 });

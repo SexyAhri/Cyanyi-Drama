@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/suggested-input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { PromptTextarea } from "../writing/script-editor";
 
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale, StudioStoryboardPanel } from "../types";
@@ -113,7 +114,7 @@ export function PanelEditorDialog({
               <AccordionContent className="grid gap-3 px-1 sm:grid-cols-2">
                 <Field className="sm:col-span-2" label={copy.panelDescription}>
                   <Textarea
-                    className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                    className="studio-manuscript h-20 resize-y overflow-y-auto field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={4_000}
                     onChange={(event) =>
@@ -281,7 +282,7 @@ export function PanelEditorDialog({
                 ))}
                 <Field label={copy.subtitle}>
                   <Textarea
-                    className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                    className="studio-manuscript h-20 resize-y overflow-y-auto field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={2_000}
                     onChange={(event) =>
@@ -339,7 +340,7 @@ export function PanelEditorDialog({
                       label={locale === "zh-CN" ? "口型文本" : "Lip-sync text"}
                     >
                       <Textarea
-                        className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                        className="studio-manuscript h-20 resize-y overflow-y-auto field-sizing-fixed"
                         disabled={isSaving}
                         maxLength={2_000}
                         onChange={(event) =>
@@ -350,7 +351,7 @@ export function PanelEditorDialog({
                     </Field>
                     <Field label={locale === "zh-CN" ? "画外音" : "Voice-over"}>
                       <Textarea
-                        className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                        className="studio-manuscript h-20 resize-y overflow-y-auto field-sizing-fixed"
                         disabled={isSaving}
                         maxLength={2_000}
                         onChange={(event) =>
@@ -454,7 +455,7 @@ export function PanelEditorDialog({
                   }
                 >
                   <Textarea
-                    className="h-32 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
+                    className="studio-manuscript h-32 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={8_000}
                     onChange={(event) =>
@@ -522,7 +523,7 @@ export function PanelEditorDialog({
                   }
                 >
                   <Textarea
-                    className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                    className="studio-manuscript h-20 resize-y overflow-y-auto field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={4_000}
                     onChange={(event) =>
@@ -540,7 +541,7 @@ export function PanelEditorDialog({
                   }
                 >
                   <Textarea
-                    className="h-36 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
+                    className="studio-manuscript h-36 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={12_000}
                     onChange={(event) =>
@@ -558,7 +559,7 @@ export function PanelEditorDialog({
                   }
                 >
                   <Textarea
-                    className="h-36 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
+                    className="studio-manuscript h-36 resize-y overflow-y-auto font-mono text-xs field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={12_000}
                     onChange={(event) =>
@@ -576,7 +577,7 @@ export function PanelEditorDialog({
               </AccordionTrigger>
               <AccordionContent className="grid gap-3 px-1">
                 <Field label={copy.imagePrompt}>
-                  <Textarea
+                  <PromptTextarea
                     className="h-24 resize-y overflow-y-auto field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={4_000}
@@ -587,7 +588,7 @@ export function PanelEditorDialog({
                   />
                 </Field>
                 <Field label={copy.videoPrompt}>
-                  <Textarea
+                  <PromptTextarea
                     className="h-24 resize-y overflow-y-auto field-sizing-fixed"
                     disabled={isSaving}
                     maxLength={4_000}

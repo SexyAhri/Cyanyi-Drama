@@ -12,7 +12,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import { PromptTextarea } from "../writing/script-editor";
 import type { StudioLocale } from "../types";
 
 export function AddShotDialog({
@@ -82,7 +82,7 @@ export function AddShotDialog({
         >
           <label className="grid gap-2 text-sm">
             {en ? "Shot description and video prompt" : "画面描述与视频提示词"}
-            <Textarea
+            <PromptTextarea
               rows={5}
               className="min-h-32"
               required

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { MediaPreviewDialog } from "@/components/ui/media-preview-dialog";
 import { PanelEditorDialog } from "../storyboard/panel-editor-dialog";
+import { PromptText } from "../writing/script-editor";
 import type {
   ProjectMediaAsset,
   StudioLocale,
@@ -231,14 +232,14 @@ export function ShotContinuitySheet({
                     <p className="font-medium">
                       {t("图片提示词", "Image prompt")}
                     </p>
-                    <p className="whitespace-pre-wrap break-words text-muted-foreground">
-                      {panel.imagePrompt || t("未记录", "Not recorded")}
+                    <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+                      {panel.imagePrompt ? <PromptText value={panel.imagePrompt} /> : t("未记录", "Not recorded")}
                     </p>
                     <p className="font-medium">
                       {t("动态提示词", "Motion prompt")}
                     </p>
-                    <p className="whitespace-pre-wrap break-words text-muted-foreground">
-                      {panel.videoPrompt || t("未记录", "Not recorded")}
+                    <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+                      {panel.videoPrompt ? <PromptText value={panel.videoPrompt} /> : t("未记录", "Not recorded")}
                     </p>
                   </div>
                 </details>

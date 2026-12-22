@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Check, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { StoryboardProgress } from "@/lib/novel/storyboard-progress";
 import type { StudioLocale } from "../types";
+import { PromptText } from "../writing/script-editor";
 
 export function StoryboardProgressPanel({
   progress,
@@ -147,7 +148,7 @@ export function StoryboardProgressPanel({
                   item.panelIndex === panel.panelIndex ? "true" : undefined
                 }
                 onClick={() => setSelectedId(item.previewId)}
-                className={`flex w-full items-start gap-2 rounded-md px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-ring ${item.panelIndex === panel.panelIndex ? "bg-muted" : "hover:bg-muted/50"}`}
+                className={`flex w-full items-start gap-2 rounded-md px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-ring ${item.panelIndex === panel.panelIndex ? "bg-accent text-primary" : "hover:bg-muted/50"}`}
               >
                 {item.needsReview ? (
                   <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
@@ -223,8 +224,8 @@ export function StoryboardProgressPanel({
                 <summary className="cursor-pointer text-xs font-medium">
                   {item.label}
                 </summary>
-                <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-muted-foreground">
-                  {item.value}
+                <p className="mt-3 whitespace-pre-wrap wrap-anywhere text-sm leading-7 text-muted-foreground">
+                  {item.value && <PromptText value={item.value} />}
                 </p>
               </details>
             ))}
