@@ -3,7 +3,10 @@ import { Prisma } from "@prisma/client";
 
 const mocks = vi.hoisted(() => ({ prices: vi.fn(), balance: vi.fn(), budget: vi.fn(), recoveryBlocker: vi.fn() }));
 vi.mock("./provider-execution", () => ({ mediaExecutionRetryBlocker: mocks.recoveryBlocker }));
-vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPrice: { findMany: mocks.prices }, userBalance: { findUnique: mocks.balance } } }));
+vi.mock("@/lib/server/prisma", () => ({ prisma: {
+  modelPrice: { findMany: async () => (await mocks.prices()).map((rate: object) => ({ ...rate, active: true, specKey: "default" })) },
+  modelPricingSettings: { findUnique: async () => null }, userBalance: { findUnique: mocks.balance },
+} }));
 vi.mock("@/lib/billing/service", () => ({ mediaBillingUsage: vi.fn(() => ({ requests: 1, images: 2 })) }));
 vi.mock("@/lib/billing/media-budget", () => ({ getMediaBudgetSummary: mocks.budget }));
 

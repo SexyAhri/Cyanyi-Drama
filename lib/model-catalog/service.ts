@@ -3,10 +3,10 @@ import { prisma } from "@/lib/server/prisma";
 import { billingTransaction } from "@/lib/billing/transaction";
 import {
   validatePricePlan,
-  type ModelPriceEntry,
 } from "@/lib/billing/pricing-contract";
 import { CatalogError, catalogModelInput, catalogPriceInput } from "./contract";
-import { priceSpecsAmbiguous } from "./specification";
+import { catalogSchemes, checkPriceSpec, withPricePresets, writableSpecKey } from "@/lib/billing/model-schemes";
+import { normalizePriceSpec } from "./specification";
 
 export async function listCatalogModels() {
   return prisma.catalogModel.findMany({
@@ -93,7 +93,7 @@ export function parseCatalogPrice(raw: unknown) {
 }
 
 export async function saveCatalogPrice(raw: unknown, active = true) {
-  const { catalogModelId, capability, specKey, expectedVersion, rates } = parseCatalogPrice(raw);
+  const { catalogModelId, capability, specKey: normalized, expectedVersion, rates } = parseCatalogPrice(raw);
   return billingTransaction(async (tx) => {
     const model = await tx.catalogModel.findUnique({
       where: { id: catalogModelId },
@@ -104,9 +104,9 @@ export async function saveCatalogPrice(raw: unknown, active = true) {
       !model.capabilities.includes(capability)
     )
       throw new CatalogError("模型未声明此能力");
-    const key = { catalogModelId, capability, specKey };
     const peers = await tx.catalogPriceScheme.findMany({ where: { catalogModelId, capability }, select: { specKey: true } });
-    if (peers.some(peer => priceSpecsAmbiguous(peer.specKey, specKey))) throw new CatalogError("此规格与已有条件重叠，请使用互斥条件或合并为更具体的规格");
+    const specKey = checkPriceSpec(model.key, capability, normalized, peers);
+    const key = { catalogModelId, capability, specKey };
     const scheme = await tx.catalogPriceScheme.upsert({
       where: { catalogModelId_capability_specKey: key },
       create: key,
@@ -128,6 +128,7 @@ export async function saveCatalogPrice(raw: unknown, active = true) {
     });
     return {
       schemeId: scheme.id,
+      model: model.key,
       catalogModelId,
       capability,
       specKey,
@@ -138,27 +139,18 @@ export async function saveCatalogPrice(raw: unknown, active = true) {
   });
 }
 
-export async function listCatalogPriceEntries(): Promise<ModelPriceEntry[]> {
-  const models = await listCatalogModels();
-  return models.flatMap((model) =>
-    model.priceSchemes.flatMap((scheme) => {
-      const revision = scheme.revisions[0];
-      const rates = revision?.rates as
-        | Array<{ unit: string; unitPrice: string }>
-        | undefined;
-      return (rates ?? []).map((rate) => ({
-        id: `${scheme.id}:${rate.unit}`,
-        provider: "catalog",
-        model: model.key,
-        capability: scheme.capability,
-        ...rate,
-        active: scheme.active,
-        catalogModelId: model.id,
-        priceVersion: scheme.version,
-        specKey: scheme.specKey,
-      }));
-    }),
-  );
+export async function disableCatalogPrice(catalogModelId: string, capability: string, spec: string, expectedVersion: number) {
+  const specKey = writableSpecKey(capability, spec);
+  const model = await prisma.catalogModel.findUnique({
+    where: { id: catalogModelId },
+    include: { priceSchemes: { where: { capability }, include: { revisions: { orderBy: { version: "desc" }, take: 1 } } } },
+  });
+  if (!model) throw new CatalogError("统一模型不存在", 404);
+  const scheme = withPricePresets(model.key, capability, catalogSchemes(model.priceSchemes, capability))
+    .find(value => normalizePriceSpec(value.specKey) === specKey);
+  if (!scheme) throw new CatalogError("模型尚未配置此规格", 404);
+  if ((scheme.priceVersion ?? 0) !== expectedVersion) throw new CatalogError("价格版本冲突，请刷新并比较当前方案", 409);
+  return saveCatalogPrice({ catalogModelId, capability, specKey, expectedVersion, rates: scheme.rates }, false);
 }
 
 export async function assertLegacyPriceWritable(
@@ -174,7 +166,10 @@ export async function assertLegacyPriceWritable(
     },
     select: { id: true },
   });
-  if (bound)
+  if (bound && !await client.providerModel.findFirst({
+    where: { modelId: model, catalogModelId: null, selected: true, channel: { providerKey: provider } },
+    select: { id: true },
+  }))
     throw new CatalogError(
       "该模型已绑定统一目录，请使用统一模型价格入口修改",
       409,

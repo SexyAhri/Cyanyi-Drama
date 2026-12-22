@@ -4,7 +4,7 @@ import { parseCatalogPrice } from "./service";
 import { billingTransaction } from "@/lib/billing/transaction";
 import { CatalogError } from "./contract";
 
-/** Read-only preview works before the additive schema migration is installed. */
+/** Automatic migration supports only identities with default prices. */
 export async function previewCatalogMigration() {
   const [bindings, prices] = await Promise.all([
     prisma.providerModel.findMany({ select: { id: true, channelId: true, modelId: true, name: true, modelType: true, capabilitiesJson: true,
@@ -24,9 +24,14 @@ export async function previewCatalogMigration() {
   }
   const entries = [...identities.values()].map(entry => {
     const hash = createHash("sha256").update(JSON.stringify([entry.provider, entry.model])).digest("hex");
+    const modelPrices = prices.filter(price => price.provider === entry.provider && price.model === entry.model);
+    // Binding moves the entire identity. Even a disabled spec must block automatic cutover,
+    // otherwise its requests would start falling back to the catalog's default rate.
+    const needsSpecReview = modelPrices.some(price => price.specKey !== "default");
     const schemes = entry.capabilities.map(capability => {
-      const rates = prices.filter(price => price.active && price.provider === entry.provider && price.model === entry.model && price.capability === capability)
+      const rates = modelPrices.filter(price => price.active && price.specKey === "default" && price.capability === capability)
         .map(price => ({ unit: price.unit, unitPrice: price.unitPrice.toString() }));
+      if (needsSpecReview) return { capability, rates, issue: "legacy_specs_require_review" };
       let issue: string | null = null;
       try { parseCatalogPrice({ catalogModelId: "migration-preview", capability, expectedVersion: 0, rates }); } catch { issue = rates.length ? "legacy_scheme_requires_review" : "price_missing"; }
       return { capability, rates, issue };
@@ -54,9 +59,10 @@ export async function applyCatalogMigration(expectedHash: string) {
       if (unbound.some(binding => binding.modelId !== entry.model || binding.channel.providerKey !== entry.provider)) throw new CatalogError("迁移中渠道映射发生变化，请重新预览", 409);
       // Lock source rows so a concurrent legacy price write cannot race this identity's cutover.
       await tx.$queryRaw`SELECT id FROM model_prices WHERE provider = ${entry.provider} AND model = ${entry.model} FOR UPDATE`;
-      const currentPrices = await tx.modelPrice.findMany({ where: { provider: entry.provider, model: entry.model, active: true } });
+      const currentPrices = await tx.modelPrice.findMany({ where: { provider: entry.provider, model: entry.model } });
+      if (currentPrices.some(price => price.specKey !== "default")) throw new CatalogError("迁移中出现自定义价格规格，请重新预览并人工核对", 409);
       for (const scheme of entry.schemes) {
-        const current = currentPrices.filter(price => price.capability === scheme.capability).map(price => `${price.unit}:${price.unitPrice}`).sort();
+        const current = currentPrices.filter(price => price.active && price.capability === scheme.capability).map(price => `${price.unit}:${price.unitPrice}`).sort();
         const expected = scheme.rates.map(rate => `${rate.unit}:${rate.unitPrice}`).sort();
         if (JSON.stringify(current) !== JSON.stringify(expected)) throw new CatalogError("迁移中价格发生变化，请重新预览", 409);
       }

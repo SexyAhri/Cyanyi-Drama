@@ -1427,11 +1427,20 @@ model MediaHash {
   @@map("media_hashes")
 }
 
+model ModelPricingSettings {
+  id         String   @id @default("global") @db.VarChar(32)
+  multiplier Decimal  @default(1) @db.Decimal(10, 6)
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@map("model_pricing_settings")
+}
+
 model ModelPrice {
   id         String   @id @default(uuid())
   provider   String
   model      String
   capability String
+  specKey    String   @default("default") @map("spec_key")
   unit       String
   unitPrice  Decimal  @map("unit_price") @db.Decimal(18, 6)
   active     Boolean  @default(true)
@@ -1439,7 +1448,7 @@ model ModelPrice {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  @@unique([provider, model, capability, unit])
+  @@unique([provider, model, capability, specKey, unit])
   @@index([provider, model, active])
   @@map("model_prices")
 }

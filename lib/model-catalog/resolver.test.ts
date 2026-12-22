@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Prisma } from "@prisma/client";
-const mocks = vi.hoisted(() => ({ first: vi.fn(), many: vi.fn(), prices: vi.fn(), transaction: vi.fn() }));
-vi.mock("@/lib/server/prisma", () => ({ prisma: { channel: { findFirst: mocks.first, findMany: mocks.many }, modelPrice: { findMany: mocks.prices }, $transaction: mocks.transaction } }));
+const mocks = vi.hoisted(() => ({ first: vi.fn(), many: vi.fn(), prices: vi.fn(), settings: vi.fn(), transaction: vi.fn() }));
+vi.mock("@/lib/server/prisma", () => ({ prisma: { channel: { findFirst: mocks.first, findMany: mocks.many }, modelPrice: { findMany: mocks.prices }, modelPricingSettings: { findUnique: mocks.settings }, $transaction: mocks.transaction } }));
 import { billingSnapshotExecution, captureBillingSnapshotSet, resolveBillingModel } from "./resolver";
 import { withModelBilling } from "@/lib/billing/context";
 import { billingSnapshotSchema, type BillingModelSnapshot } from "./contract";
+import { listConfiguredPrices } from "./binding-prices";
 
 const rates = [{ unit: "request", unitPrice: "0.25" }];
 const channel = (id: string, upstream = `upstream-${id}`) => ({ id, providerKey: `provider-${id}`, protocol: "openai-compatible", baseUrl: `https://${id}.invalid/v1`, models: [{
@@ -15,11 +16,85 @@ const channel = (id: string, upstream = `upstream-${id}`) => ({ id, providerKey:
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.first.mockResolvedValue(channel("a")); mocks.many.mockResolvedValue([channel("a"), channel("b"), channel("c")]);
-  mocks.prices.mockResolvedValue([{ unit: "request", unitPrice: new Prisma.Decimal("9") }]);
-  mocks.transaction.mockImplementation(callback => callback({ channel: { findMany: mocks.many }, modelPrice: { findMany: mocks.prices } }));
+  mocks.settings.mockResolvedValue(null);
+  mocks.prices.mockResolvedValue([{ specKey: "default", active: true, unit: "request", unitPrice: new Prisma.Decimal("9") }]);
+  mocks.transaction.mockImplementation(callback => callback({ channel: { findMany: mocks.many }, modelPrice: { findMany: mocks.prices }, modelPricingSettings: { findUnique: mocks.settings } }));
 });
 
 describe("canonical model resolution and frozen pricing", () => {
+  function videoChannel() {
+    const base = channel("a", "grok-imagine-video");
+    return { ...base, models: [{ ...base.models[0], modelType: "video", capabilitiesJson: "{}", catalogModelId: null, catalogModel: null }] };
+  }
+  const media = { userId: "owner", channelId: "a", model: "grok-imagine-video", capability: "video", parameters: { resolution: "480P" } };
+  const videoPrice = { id: "manual", provider: "provider-a", model: media.model, capability: media.capability,
+    specKey: "default", unit: "second", unitPrice: new Prisma.Decimal("0.6"), active: true };
+  it("applies presets and multiplier once across quotes, workflow capture and late execution", async () => {
+    mocks.many.mockResolvedValue([videoChannel()]);
+    mocks.first.mockResolvedValue(videoChannel());
+    mocks.prices.mockResolvedValue([]);
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal("0.5") });
+    const snapshots = await captureBillingSnapshotSet("owner");
+    expect(snapshots.models).toHaveLength(3);
+    expect(mocks.settings).toHaveBeenCalledTimes(1);
+    expect(await resolveBillingModel(media)).toMatchObject({ specKey: "resolution=480p", rates: [{ unitPrice: "0.175" }] });
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal(0) });
+    expect((await resolveBillingModel(media)).rates[0].unitPrice).toBe("0");
+    expect((await resolveBillingModel({ ...media, snapshots })).rates[0].unitPrice).toBe("0.175");
+    expect((await resolveBillingModel({ ...media, snapshots, parameters: {} })).rates[0].unitPrice).toBe("0.245");
+  });
+  it("protects manual defaults including zero, keeps manual specs independent, and blocks disabled overrides", async () => {
+    mocks.first.mockResolvedValue(videoChannel());
+    mocks.prices.mockResolvedValue([videoPrice]);
+    expect(await resolveBillingModel(media)).toMatchObject({ specKey: "default", rates: [{ unitPrice: "0.6" }] });
+    mocks.prices.mockResolvedValue([{ ...videoPrice, unitPrice: new Prisma.Decimal(0) }]);
+    expect((await resolveBillingModel(media)).rates[0].unitPrice).toBe("0");
+    mocks.prices.mockResolvedValue([videoPrice, { ...videoPrice, specKey: "resolution=480p", active: false }]);
+    await expect(resolveBillingModel(media)).rejects.toMatchObject({ status: 400 });
+    expect((await resolveBillingModel({ ...media, parameters: {} })).rates[0].unitPrice).toBe("0.6");
+    mocks.prices.mockResolvedValue([{ ...videoPrice, active: false }]);
+    await expect(resolveBillingModel(media)).rejects.toMatchObject({ status: 400 });
+  });
+  it("does not let automatic quality sub-tiers bypass a manual resolution price or opt-out", async () => {
+    const input = { ...media, model: "grok-imagine-image-2.0", capability: "image", parameters: { resolution: "2K", quality: "medium" } };
+    const image = videoChannel();
+    Object.assign(image.models[0], { modelId: input.model, modelType: "image" });
+    mocks.first.mockResolvedValue(image);
+    const price = { ...videoPrice, model: input.model, capability: input.capability, specKey: "resolution=2k", unit: "image" };
+    mocks.prices.mockResolvedValue([price]);
+    expect((await resolveBillingModel(input)).rates[0].unitPrice).toBe("0.6");
+    mocks.prices.mockResolvedValue([{ ...price, active: false }]);
+    await expect(resolveBillingModel(input)).rejects.toMatchObject({ status: 400 });
+    expect((await resolveBillingModel({ ...input, parameters: { resolution: "1k", quality: "medium" } })).rates[0].unitPrice).toBe("0.42");
+  });
+  it("deduplicates bindings, drops stale prices and exposes only effective prices to creators", async () => {
+    mocks.many.mockResolvedValue([videoChannel(), videoChannel()]);
+    mocks.prices.mockResolvedValue([videoPrice, { ...videoPrice, model: "deleted" }]);
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal(2) });
+    const admin = await listConfiguredPrices({ id: "admin", role: "ADMIN", anonymous: false });
+    expect(admin).toMatchObject({ multiplier: "2", prices: [{ model: media.model, unitPrice: "1.2", baseUnitPrice: "0.6", preset: false }] });
+    const creator = await listConfiguredPrices({ id: "user", role: "USER", anonymous: false });
+    expect(creator.prices).toHaveLength(1);
+    expect(creator.prices[0].unitPrice).toBe("1.2");
+    expect(creator.prices[0].baseUnitPrice).toBeUndefined();
+    expect(creator.multiplier).toBeUndefined();
+    mocks.many.mockResolvedValue([]);
+    expect((await listConfiguredPrices({ id: "admin", role: "ADMIN", anonymous: false })).prices).toEqual([]);
+    mocks.prices.mockResolvedValue([]);
+    await expect(resolveBillingModel({ ...media, channelId: undefined, provider: "provider-a" })).rejects.toMatchObject({ status: 400 });
+  });
+  it("resolves a catalog preset by its stable key, without using a differently priced upstream alias", async () => {
+    const value = channel("a", "deepseek-v4-pro");
+    const catalog = value.models[0].catalogModel;
+    catalog.key = "deepseek-v4.1-flash";
+    catalog.priceSchemes = [];
+    mocks.first.mockResolvedValue(value);
+    mocks.settings.mockResolvedValue({ multiplier: new Prisma.Decimal("1.5") });
+    const input = { userId: "owner", channelId: "a", model: "deepseek-v4-pro", capability: "text" };
+    expect((await resolveBillingModel(input)).rates.map(rate => rate.unitPrice)).toEqual(["3", "12", "0.06"]);
+    catalog.enabled = false;
+    await expect(resolveBillingModel(input)).rejects.toMatchObject({ status: 400 });
+  });
   it("uses one price identity across three providers and preserves upstream names", async () => {
     const snapshots = await captureBillingSnapshotSet("owner");
     expect(snapshots.models).toHaveLength(3);

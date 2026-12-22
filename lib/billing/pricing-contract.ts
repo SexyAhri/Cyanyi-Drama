@@ -10,7 +10,12 @@ export const CAPABILITY_BILLING_UNITS: Record<string, readonly string[]> = {
 export const TOKEN_PRICE_UNITS = ["1m_input_tokens", "1m_output_tokens", "1m_cached_input_tokens", "1m_cache_write_tokens"] as const;
 export const isTokenPriceUnit = (unit: string) => (TOKEN_PRICE_UNITS as readonly string[]).includes(unit);
 
-export type ModelPriceEntry = { id: string; provider: string; model: string; capability: string; unit: string; unitPrice: string; active: boolean; catalogModelId?: string; priceVersion?: number; specKey?: string };
+export type ModelPriceEntry = {
+  id: string; provider: string; model: string; capability: string; unit: string;
+  /** Effective price for display and quotes. Admin edits always use baseUnitPrice. */
+  unitPrice: string; baseUnitPrice?: string; preset?: boolean; active: boolean;
+  catalogModelId?: string; priceVersion?: number; specKey?: string;
+};
 export type PriceRate = { unit: string; unitPrice: string | number };
 
 /** A saved plan is exclusive: token components together, or one fixed media/request rate. */

@@ -3,44 +3,50 @@ import { Prisma } from "@prisma/client";
 import { decryptSecret, encryptSecret } from "@/lib/server/crypto";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { currentModelBilling } from "@/lib/billing/context";
-import { CAPABILITY_BILLING_UNITS } from "@/lib/billing/pricing-contract";
+import { getPriceMultiplier, scaledRates } from "@/lib/billing/price-multiplier";
+import { channelSchemes, type BaseScheme } from "@/lib/billing/model-schemes";
+import { bindingCapabilities, bindingSchemes, loadChannelPrices, selectedBindings } from "./binding-prices";
 import { CatalogError, billingSnapshotSchema, billingSnapshotSetSchema, requireSnapshotPrice, type BillingModelSnapshot, type BillingSnapshotSet } from "./contract";
 import { priceSpecMatches, selectPriceSpec } from "./specification";
 
-const include = {
-  models: { where: { selected: true }, include: {
-    catalogModel: { include: {
-      priceSchemes: { include: { revisions: { orderBy: { version: "desc" as const }, take: 1 } } },
-    } },
-  } },
-} as const;
+const include = { models: selectedBindings } as const;
 type Channel = Prisma.ChannelGetPayload<{ include: typeof include }>;
+type Binding = Channel["models"][number];
 
-function bindingSupports(binding: Channel["models"][number], capability: string) {
-  let modalities: unknown;
-  try { modalities = JSON.parse(binding.capabilitiesJson).modalities; } catch { modalities = []; }
-  return binding.modelType === capability || (capability === "text" && binding.modelType === "llm") || (Array.isArray(modalities) && modalities.includes(capability));
+function bindingSupports(binding: Binding, capability: string) {
+  return bindingCapabilities(binding).includes(capability);
 }
 
-async function snapshotFor(channel: Channel, binding: Channel["models"][number], capability: string, legacy = false, client: Prisma.TransactionClient = prisma, parameters: Record<string, unknown> = {}, capturedSpec?: string): Promise<BillingModelSnapshot> {
-  const model = !legacy ? binding.catalogModel : null;
-  const base = { schemaVersion: 1 as const, channelId: channel.id, bindingId: binding.id, bindingVersion: binding.bindingVersion,
+function chooseScheme(schemes: BaseScheme[], parameters?: Record<string, unknown>) {
+  try { return selectPriceSpec(schemes, parameters); }
+  catch (error) { throw new CatalogError(error instanceof Error ? error.message : "计费规格冲突"); }
+}
+
+function executionFor(channel: Channel, binding: Binding) {
+  return encryptSecret(JSON.stringify({ baseUrl: channel.baseUrl, capabilitiesJson: binding.capabilitiesJson }));
+}
+
+function snapshotFor(channel: Channel, binding: Binding, capability: string, scheme: BaseScheme | undefined, multiplier: Prisma.Decimal, executionConfig = executionFor(channel, binding)): BillingModelSnapshot {
+  const model = binding.catalogModel;
+  return { schemaVersion: 1, channelId: channel.id, bindingId: binding.id, bindingVersion: binding.bindingVersion,
     provider: channel.providerKey, upstreamModel: binding.modelId, capability, protocol: channel.protocol,
-    executionConfig: encryptSecret(JSON.stringify({ baseUrl: channel.baseUrl, capabilitiesJson: binding.capabilitiesJson })), specKey: "default" as const };
-  if (model) {
-    const capabilities = Array.isArray(model.capabilities) ? model.capabilities : [];
-    const schemes = model.priceSchemes.filter(value => value.capability === capability);
-    let scheme: typeof schemes[number] | undefined;
-    try { scheme = capturedSpec ? schemes.find(value => value.specKey === capturedSpec) : selectPriceSpec(schemes, parameters); }
-    catch (error) { throw new CatalogError(error instanceof Error ? error.message : "计费规格冲突"); }
-    const revision = scheme?.revisions[0];
-    return { ...base, specKey: scheme?.specKey ?? capturedSpec ?? "default", mode: "catalog", catalogModelId: model.id, catalogKey: model.key, catalogName: model.name,
-      schemeId: scheme?.id, priceVersion: scheme?.version,
-      rates: bindingSupports(binding, capability) && model.enabled && capabilities.includes(capability) && scheme?.active && revision?.active
-        ? revision.rates as BillingModelSnapshot["rates"] : [] };
-  }
-  const prices = await client.modelPrice.findMany({ where: { provider: channel.providerKey, model: binding.modelId, capability, active: true }, select: { unit: true, unitPrice: true } });
-  return { ...base, mode: "legacy", rates: prices.map(price => ({ unit: price.unit, unitPrice: price.unitPrice.toString() })) };
+    executionConfig,
+    specKey: scheme?.specKey ?? "default",
+    ...(model ? { mode: "catalog", catalogModelId: model.id, catalogKey: model.key, catalogName: model.name,
+      schemeId: scheme?.schemeId, priceVersion: scheme?.priceVersion } : { mode: "legacy" }),
+    rates: scheme?.active && (!model || model.enabled) ? scaledRates(scheme.rates, multiplier) : [] };
+}
+
+async function currentSnapshot(channel: Channel, binding: Binding, capability: string, legacy: boolean, parameters?: Record<string, unknown>) {
+  const [multiplier, rows] = await Promise.all([
+    getPriceMultiplier(),
+    binding.catalogModel && !legacy ? [] : prisma.modelPrice.findMany({
+      where: { provider: channel.providerKey, model: binding.modelId, capability },
+    }),
+  ]);
+  const target = legacy ? { ...binding, catalogModel: null } : binding;
+  const schemes = legacy ? channelSchemes(rows) : bindingSchemes(target, capability, rows);
+  return snapshotFor(channel, target, capability, chooseScheme(schemes, parameters), multiplier);
 }
 
 export function billingSnapshotExecution(snapshot: BillingModelSnapshot): { baseUrl?: string; capabilitiesJson?: string } {
@@ -62,10 +68,16 @@ export async function captureBillingSnapshotSet(userId: string): Promise<Billing
   return prisma.$transaction(async tx => {
     const result: BillingModelSnapshot[] = [];
     const selected = await tx.channel.findMany({ where: accessibleChannelWhere(userId), orderBy: [{ createdAt: "asc" }, { id: "asc" }], include });
+    const multiplier = await getPriceMultiplier(tx);
+    const lookup = await loadChannelPrices(tx, selected);
     for (const channel of selected) for (const binding of channel.models) {
-      for (const capability of Object.keys(CAPABILITY_BILLING_UNITS).filter(value => bindingSupports(binding, value))) {
-        const specs = new Set(["default", ...binding.catalogModel?.priceSchemes.filter(value => value.capability === capability).map(value => value.specKey) ?? []]);
-        for (const spec of specs) result.push(await snapshotFor(channel, binding, capability, false, tx, {}, spec));
+      const execution = executionFor(channel, binding);
+      for (const capability of bindingCapabilities(binding)) {
+        const schemes = bindingSchemes(binding, capability, lookup(channel.providerKey, binding.modelId, capability));
+        if (!schemes.some(scheme => scheme.specKey === "default")) {
+          result.push(snapshotFor(channel, binding, capability, undefined, multiplier, execution));
+        }
+        for (const scheme of schemes) result.push(snapshotFor(channel, binding, capability, scheme, multiplier, execution));
       }
     }
     return { schemaVersion: 1 as const, models: result };
@@ -108,7 +120,7 @@ export async function resolveBillingModel(input: {
     if (!channel) throw new CatalogError("模型渠道不存在或无权使用", 403);
     const binding = channel.models.find(value => (value.modelId === input.model || `catalog:${value.catalogModelId}` === input.model) && bindingSupports(value, input.capability));
     if (!binding) throw new CatalogError("渠道未绑定此模型", 400);
-    const snapshot = await snapshotFor(channel, binding, input.capability, input.legacy ?? context?.legacyPricing, prisma, input.parameters);
+    const snapshot = await currentSnapshot(channel, binding, input.capability, input.legacy ?? context?.legacyPricing ?? false, input.parameters);
     return input.allowMissing ? snapshot : requireSnapshotPrice(snapshot);
   }
   if (!input.provider) throw new CatalogError("模型缺少供应商或渠道，已停止调用");
@@ -117,20 +129,27 @@ export async function resolveBillingModel(input: {
   if (userId && !(input.legacy ?? context?.legacyPricing)) {
     const candidates = await prisma.channel.findMany({
       where: { ...accessibleChannelWhere(userId), providerKey: input.provider,
-        models: { some: { modelId: input.model, selected: true, catalogModelId: { not: null } } } },
+        models: { some: { modelId: input.model, selected: true } } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }], include,
     });
-    for (const channel of candidates) {
-      const binding = channel.models.find(value => value.catalogModelId && value.modelId === input.model && bindingSupports(value, input.capability));
-      if (!binding) continue;
-      const snapshot = await snapshotFor(channel, binding, input.capability, false, prisma, input.parameters);
+    const matches = candidates.flatMap(channel => channel.models
+      .filter(binding => binding.modelId === input.model).map(binding => ({ channel, binding })));
+    const mapped = matches.filter(({ binding }) => binding.catalogModelId);
+    const found = (mapped.length ? mapped : matches).find(({ binding }) => bindingSupports(binding, input.capability));
+    if (found) {
+      const snapshot = await currentSnapshot(found.channel, found.binding, input.capability, false, input.parameters);
       return input.allowMissing ? snapshot : requireSnapshotPrice(snapshot);
     }
-    if (candidates.length) throw new CatalogError("统一模型绑定不支持请求能力");
+    if (matches.length) throw new CatalogError("模型绑定不支持请求能力");
   }
-  const prices = await prisma.modelPrice.findMany({ where: { provider: input.provider, model: input.model, capability: input.capability, active: true }, select: { unit: true, unitPrice: true } });
+  // Historical provider-only calls cannot acquire a preset for an unconfigured model.
+  const [prices, multiplier] = await Promise.all([
+    prisma.modelPrice.findMany({ where: { provider: input.provider, model: input.model, capability: input.capability } }),
+    getPriceMultiplier(),
+  ]);
+  const scheme = chooseScheme(channelSchemes(prices), input.parameters);
   const snapshot: BillingModelSnapshot = { schemaVersion: 1, mode: "legacy", provider: input.provider, upstreamModel: input.model,
-    capability: input.capability, specKey: "default", rates: prices.map(price => ({ unit: price.unit, unitPrice: price.unitPrice.toString() })) };
+    capability: input.capability, specKey: scheme?.specKey ?? "default", rates: scheme?.active ? scaledRates(scheme.rates, multiplier) : [] };
   return input.allowMissing ? snapshot : requireSnapshotPrice(snapshot);
 }
 

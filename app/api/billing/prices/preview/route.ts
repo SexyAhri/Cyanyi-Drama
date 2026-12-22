@@ -3,6 +3,7 @@ import { AdminRequiredError, requireAdmin } from "@/lib/server/auth";
 import { CatalogError } from "@/lib/model-catalog/contract";
 import { parseCatalogPrice } from "@/lib/model-catalog/service";
 import { priceUsage } from "@/lib/billing/pricing";
+import { getPriceMultiplier, scaledRates } from "@/lib/billing/price-multiplier";
 
 const usageSchema = z.object({ inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative(), cachedInputTokens: z.number().int().nonnegative(), cacheWriteTokens: z.number().int().nonnegative().optional() }).strict();
 
@@ -13,7 +14,7 @@ export async function POST(request: Request) {
     const usage = usageSchema.parse(body.usage);
     // The same decimal precision, units and exclusive pricing contract as saving and billing.
     const plan = parseCatalogPrice({ catalogModelId: "preview", capability: "text", expectedVersion: 0, rates: body.rates });
-    const result = priceUsage(plan.rates, usage);
+    const result = priceUsage(scaledRates(plan.rates, await getPriceMultiplier()), usage);
     return Response.json({ amount: result.amount.toFixed(6), components: result.components });
   } catch (error) {
     const status = error instanceof AdminRequiredError ? 403 : error instanceof CatalogError ? error.status : 400;

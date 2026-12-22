@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ admin: vi.fn() }));
+import { Prisma } from "@prisma/client";
+const mocks = vi.hoisted(() => ({ admin: vi.fn(), settings: vi.fn() }));
 vi.mock("@/lib/server/auth", () => ({ requireAdmin: mocks.admin, AdminRequiredError: class extends Error {} }));
-vi.mock("@/lib/server/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/server/prisma", () => ({ prisma: { modelPricingSettings: { findUnique: mocks.settings } } }));
 import { AdminRequiredError } from "@/lib/server/auth";
 import { POST } from "./route";
 
@@ -13,6 +14,11 @@ describe("server price preview", () => {
     const response = await POST(request({ rates, usage: { inputTokens: 2000, outputTokens: 20000, cachedInputTokens: 0 } }));
     expect(response.status).toBe(200);
     expect((await response.json()).amount).toBe("0.244000");
+  });
+  it("uses the saved multiplier once, even if the request supplies a different value", async () => {
+    mocks.settings.mockResolvedValueOnce({ multiplier: new Prisma.Decimal("0.5") });
+    const response = await POST(request({ rates, multiplier: "0", usage: { inputTokens: 2000, outputTokens: 20000, cachedInputTokens: 0 } }));
+    expect((await response.json()).amount).toBe("0.122000");
   });
   it("rejects non-admins before calculating", async () => {
     mocks.admin.mockRejectedValue(new AdminRequiredError());

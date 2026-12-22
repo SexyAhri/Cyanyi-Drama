@@ -1,6 +1,5 @@
 import {
-  BillingError,
-  listModelPrices,
+  disableModelPricePlan,
   saveModelPricePlan,
 } from "@/lib/billing/service";
 import {
@@ -10,13 +9,27 @@ import {
   requireAdmin,
 } from "@/lib/server/auth";
 import { CatalogError } from "@/lib/model-catalog/contract";
-import { assertLegacyPriceWritable, listCatalogPriceEntries, saveCatalogPrice } from "@/lib/model-catalog/service";
+import { assertLegacyPriceWritable, disableCatalogPrice, saveCatalogPrice } from "@/lib/model-catalog/service";
 import { billingTransaction } from "@/lib/billing/transaction";
+import { listConfiguredPrices } from "@/lib/model-catalog/binding-prices";
+import { savePriceMultiplier } from "@/lib/billing/price-multiplier";
+import { BillingError } from "@/lib/billing/errors";
 
 export async function GET() {
-  const { sessionId } = await ensureAnonymousUser();
-  const prices = [...await listModelPrices(), ...await listCatalogPriceEntries()];
-  return attachSessionCookie(Response.json({ prices }), sessionId);
+  const { user, sessionId } = await ensureAnonymousUser();
+  const payload = await listConfiguredPrices(user);
+  return attachSessionCookie(Response.json(payload, { headers: { "Cache-Control": "private, no-store" } }), sessionId);
+}
+
+export async function PATCH(request: Request) {
+  try { await requireAdmin(); } catch (error) { return priceAdminError(error); }
+  try {
+    const body = await request.json().catch(() => null);
+    return Response.json({ multiplier: await savePriceMultiplier(body?.multiplier) });
+  } catch (error) {
+    if (error instanceof BillingError) return Response.json({ message: error.message }, { status: error.status });
+    return Response.json({ message: "保存倍率失败，请稍后再试" }, { status: 500 });
+  }
 }
 
 export async function PUT(request: Request) {
@@ -33,7 +46,11 @@ export async function PUT(request: Request) {
   try {
     if (body.catalogModelId !== undefined) {
       const scheme = await saveCatalogPrice(body);
-      return Response.json({ ...scheme, prices: (await listCatalogPriceEntries()).filter(price => price.catalogModelId === scheme.catalogModelId && price.capability === scheme.capability && price.specKey === scheme.specKey) });
+      const prices = scheme.rates.map(rate => ({
+        id: scheme.schemeId + ":" + rate.unit, provider: "catalog", model: scheme.model, ...rate, active: scheme.active,
+        catalogModelId: scheme.catalogModelId, priceVersion: scheme.version, capability: scheme.capability, specKey: scheme.specKey,
+      }));
+      return Response.json({ ...scheme, prices });
     }
     const rates = body.rates ?? [{ unit: body.unit, unitPrice: body.unitPrice }];
     if (!Array.isArray(rates) || rates.length > 4 || rates.some(rate => !rate || typeof rate !== "object" || typeof rate.unit !== "string" || !["string", "number"].includes(typeof rate.unitPrice)))
@@ -42,6 +59,7 @@ export async function PUT(request: Request) {
       provider: typeof body.provider === "string" ? body.provider : "",
       model: typeof body.model === "string" ? body.model : "",
       capability: typeof body.capability === "string" ? body.capability : "",
+      ...(body.specKey === undefined ? {} : { specKey: body.specKey }),
       rates: rates as Array<{ unit: string; unitPrice: string | number }>,
     });
     return attachSessionCookie(Response.json({ prices, price: prices[0] }), sessionId);
@@ -64,38 +82,34 @@ export async function DELETE(request: Request) {
     return priceAdminError(error);
   }
   const params = new URL(request.url).searchParams;
-  if (params.has("catalogModelId")) {
-    try {
-      const catalogModelId = params.get("catalogModelId")!;
-      const capability = params.get("capability") ?? "";
-      const entries = (await listCatalogPriceEntries()).filter(price => price.catalogModelId === catalogModelId && price.capability === capability && price.specKey === (params.get("specKey") ?? "default"));
-      if (!entries.length) throw new CatalogError("模型尚未配置价格", 404);
-      const expectedVersion = Number(params.get("expectedVersion"));
-      if (!params.has("expectedVersion")) throw new CatalogError("停用价格必须提供预期版本");
-      return Response.json(await saveCatalogPrice({ catalogModelId, capability, specKey: params.get("specKey") ?? "default", expectedVersion,
-        rates: entries.map(({ unit, unitPrice }) => ({ unit, unitPrice })) }, false));
-    } catch (error) { return Response.json({ message: error instanceof Error ? error.message : "停用失败" }, { status: error instanceof CatalogError ? error.status : 500 }); }
-  }
-  const provider = params.get("provider")?.trim();
-  const model = params.get("model")?.trim();
-  const capability = params.get("capability")?.trim();
+  const capability = params.get("capability")?.trim() ?? "";
+  const spec = params.get("specKey") ?? "default";
   try {
-  return await billingTransaction(async tx => {
-  if (provider && model && capability) {
-    await assertLegacyPriceWritable(provider, model, tx);
-    await tx.modelPrice.updateMany({ where: { provider, model, capability }, data: { active: false } });
-    return Response.json({ ok: true });
+    if (params.has("catalogModelId")) {
+      if (!params.get("expectedVersion")?.trim()) throw new CatalogError("停用价格必须提供预期版本");
+      const expectedVersion = Number(params.get("expectedVersion"));
+      return Response.json(await disableCatalogPrice(params.get("catalogModelId")!, capability, spec, expectedVersion));
+    }
+    const provider = params.get("provider")?.trim();
+    const model = params.get("model")?.trim();
+    if (provider && model && capability) {
+      await disableModelPricePlan(provider, model, capability, spec);
+      return Response.json({ ok: true });
+    }
+    const id = params.get("id")?.trim();
+    if (!id) return Response.json({ message: "价格 ID 不能为空" }, { status: 400 });
+    return await billingTransaction(async tx => {
+      const entry = await tx.modelPrice.findUnique({ where: { id } });
+      if (!entry) return Response.json({ message: "价格不存在" }, { status: 404 });
+      await assertLegacyPriceWritable(entry.provider, entry.model, tx);
+      const { provider, model, capability, specKey } = entry;
+      await tx.modelPrice.updateMany({ where: { provider, model, capability, specKey }, data: { active: false } });
+      return Response.json({ ok: true });
+    });
+  } catch (error) {
+    return Response.json({ message: error instanceof Error ? error.message : "价格不可修改" },
+      { status: error instanceof BillingError || error instanceof CatalogError ? error.status : 500 });
   }
-  const id = params.get("id")?.trim();
-  if (!id) return Response.json({ message: "价格 ID 不能为空" }, { status: 400 });
-  const entry = await tx.modelPrice.findUnique({ where: { id } });
-  if (entry) {
-    await assertLegacyPriceWritable(entry.provider, entry.model, tx);
-  }
-  await tx.modelPrice.updateMany({ where: { id }, data: { active: false } });
-  return Response.json({ ok: true });
-  });
-  } catch (error) { return Response.json({ message: error instanceof Error ? error.message : "价格不可修改" }, { status: error instanceof CatalogError ? error.status : 500 }); }
 }
 
 function priceAdminError(error: unknown) {

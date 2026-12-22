@@ -9,6 +9,7 @@ import { inputCharacterCount } from "./usage";
 import { billingQuantity, CAPABILITY_BILLING_UNITS, priceUsage } from "./pricing";
 import { validatePricePlan, type PriceRate } from "./pricing-contract";
 import { assertLegacyPriceWritable } from "@/lib/model-catalog/service";
+import { checkPriceSpec, channelSchemes, withPricePresets, writableSpecKey } from "./model-schemes";
 import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 import { BillingError } from "./errors";
@@ -118,16 +119,11 @@ export async function listUsageCosts(
   };
 }
 
-export async function listModelPrices() {
-  return prisma.modelPrice.findMany({
-    orderBy: [{ provider: "asc" }, { model: "asc" }, { capability: "asc" }],
-  });
-}
-
-export async function saveModelPricePlan(input: { provider: string; model: string; capability: string; rates: PriceRate[] }) {
+export async function saveModelPricePlan(input: { provider: string; model: string; capability: string; specKey?: unknown; rates: PriceRate[] }) {
   const provider = required(input.provider, "BILLING_PROVIDER_REQUIRED");
   const model = required(input.model, "BILLING_MODEL_REQUIRED");
   const capability = required(input.capability, "BILLING_CAPABILITY_REQUIRED");
+  const spec = writableSpecKey(capability, input.specKey === undefined ? "default" : input.specKey);
   try { validatePricePlan(capability, input.rates); }
   catch (error) { throw new BillingError(error instanceof Error ? error.message : "价格方案无效"); }
   const rates = input.rates.map(rate => {
@@ -139,14 +135,34 @@ export async function saveModelPricePlan(input: { provider: string; model: strin
     // One transaction replaces the effective scheme; old rows and all charge snapshots remain auditable.
     await tx.$queryRaw`SELECT id FROM model_prices WHERE provider = ${provider} AND model = ${model} FOR UPDATE`;
     await assertLegacyPriceWritable(provider, model, tx);
-    await tx.modelPrice.updateMany({ where: { provider, model, capability, active: true }, data: { active: false } });
+    const peers = await tx.modelPrice.findMany({ where: { provider, model, capability }, select: { specKey: true } });
+    const specKey = checkPriceSpec(model, capability, spec, peers);
+    const key = { provider, model, capability, specKey };
+    await tx.modelPrice.updateMany({ where: { ...key, active: true }, data: { active: false } });
     const prices = [];
     for (const rate of rates) prices.push(await tx.modelPrice.upsert({
-      where: { provider_model_capability_unit: { provider, model, capability, unit: rate.unit } },
-      create: { provider, model, capability, ...rate, active: true },
+      where: { provider_model_capability_specKey_unit: { ...key, unit: rate.unit } },
+      create: { ...key, ...rate, active: true },
       update: { unitPrice: rate.unitPrice, active: true },
     }));
     return prices;
+  });
+}
+
+export async function disableModelPricePlan(provider: string, model: string, capability: string, spec: string) {
+  const specKey = writableSpecKey(capability, spec);
+  const identity = { provider, model, capability };
+  return billingTransaction(async tx => {
+    await assertLegacyPriceWritable(provider, model, tx);
+    const stored = await tx.modelPrice.findMany({ where: identity });
+    const scheme = withPricePresets(model, capability, channelSchemes(stored)).find(value => value.specKey === specKey);
+    if (!scheme) throw new BillingError("模型尚未配置此规格", 404);
+    if (scheme.preset) {
+      // Persist an explicit opt-out so future preset updates cannot re-enable this spec.
+      await tx.modelPrice.createMany({ data: scheme.rates.map(rate => ({ ...identity, specKey, ...rate, active: false })) });
+    } else {
+      await tx.modelPrice.updateMany({ where: { ...identity, specKey }, data: { active: false } });
+    }
   });
 }
 
@@ -171,7 +187,7 @@ export async function upsertModelPrice(input: {
     await assertLegacyPriceWritable(provider, model, tx);
     return tx.modelPrice.upsert({
     where: {
-      provider_model_capability_unit: { provider, model, capability, unit },
+      provider_model_capability_specKey_unit: { provider, model, capability, specKey: "default", unit },
     },
     create: {
       provider,
