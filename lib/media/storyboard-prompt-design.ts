@@ -13,7 +13,7 @@ import {
 } from "@/lib/assets/visual-profile";
 import { requestOpenAiText, requestOpenAiStructured } from "@/lib/llm/openai-structured";
 import { spatialAuditContentSchema, type SpatialAudit } from "./visual-review-contract";
-import { getProjectArtStyleDirective } from "@/lib/projects/art-style";
+import { getProjectArtStylePrompt } from "@/lib/projects/art-style";
 import { PROMPT_IDS, renderPrompt, type PromptLocale } from "@/lib/prompts";
 import { accessibleChannelWhere } from "@/lib/server/channel-access";
 import { decryptSecret } from "@/lib/server/crypto";
@@ -21,7 +21,7 @@ import { prisma } from "@/lib/server/prisma";
 import { structuredRequestOptions } from "@/lib/settings/runtime-contract";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { withProductionRules } from "@/lib/prompts/production-rules";
-import { lockVideoAudioPerformance } from "./director-prompt-locks";
+import { visualVideoPrompt } from "./director-prompt-locks";
 import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-contract";
 
 export type StoryboardMediaPromptKind = "image" | "video";
@@ -191,11 +191,11 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
     variables: {
       media_kind: input.kind === "image" ? (locale === "en" ? "image" : "图片") : locale === "en" ? "video" : "视频",
       generation_mode: localizedMode(mode, locale),
-      project_style: getProjectArtStyleDirective(project.config?.artStyle, locale),
+      project_style: getProjectArtStylePrompt(project.config?.artStyle, locale),
       current_shot_json: JSON.stringify(serializePanel(panel), null, 2),
       adjacent_shots_json: JSON.stringify(adjacent.map(serializePanel), null, 2),
       asset_profiles_json: JSON.stringify(assetProfiles, null, 2),
-      current_prompt: currentPrompt || (locale === "en" ? "Not supplied" : "未提供"),
+      current_prompt: (input.kind === "video" ? visualVideoPrompt(currentPrompt) : currentPrompt) || (locale === "en" ? "Not supplied" : "未提供"),
       reference_frames_json: JSON.stringify(referenceAssetIds.map((assetId, index) => ({ imageNumber: index + 1, assetId, role: index === 0 ? "first_frame" : "last_frame" }))),
     },
   });
@@ -213,16 +213,23 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
         designNotes: z.array(z.string().trim().min(1).max(600)).max(16),
         continuitySafeguards: z.array(z.string().trim().min(1).max(600)).max(16),
         spatialAudit: spatialAuditContentSchema }).strict(),
-      validate: data => input.kind === "video" ? validateSceneDialoguePrompt(data.prompt, enabledSpeech) : [],
     })
     : requestOpenAiText({ ...provider, prompt, temperature: 0.35 }));
   const design: StoryboardMediaPromptDesign = "data" in result
     ? { ...result.data, spatialAudit: { ...result.data.spatialAudit, referenceAssetIds } }
     : parseStoryboardMediaPromptDesignText(result.text);
   if (input.kind === "video") {
-    const dialogueIssues = validateSceneDialoguePrompt(design.prompt, enabledSpeech);
-    if (dialogueIssues.length) throw new StoryboardPromptDesignError(`${locale === "en" ? "Dialogue coverage or order differs from the approved lines" : "提示词与已确认台词的顺序、内容或说话人不一致"}：${dialogueIssues.map(issue => issue.message).join("；")}`, 422);
-    design.prompt = lockVideoAudioPerformance(design.prompt, { ...panel, voiceLines: dialogueLedger, locale, soundPolicy: configuration.sound });
+    // Store only editable directions. The preview and production request compile
+    // the same approved speech and sound policy from the shot at submission time.
+    design.prompt = visualVideoPrompt(design.prompt);
+    if (!design.prompt) throw new StoryboardPromptDesignError(locale === "en" ? "Missing shot description" : "未生成镜头画面描述", 422);
+    const includesScript = enabledSpeech.some(({ speaker, content }) =>
+      [`${speaker}：${content}`, `${speaker}: ${content}`, `${speaker}:${content}`,
+        `“${content}”`, `"${content}"`, `「${content}」`].some(phrase => design.prompt.includes(phrase)));
+    if (includesScript) {
+      const dialogueIssues = validateSceneDialoguePrompt(design.prompt, enabledSpeech);
+      if (dialogueIssues.length) throw new StoryboardPromptDesignError(`${locale === "en" ? "Dialogue coverage or order differs from the approved lines" : "提示词与已确认台词的顺序、内容或说话人不一致"}：${dialogueIssues.map(issue => issue.message).join("；")}`, 422);
+    }
   }
   return {
     design,

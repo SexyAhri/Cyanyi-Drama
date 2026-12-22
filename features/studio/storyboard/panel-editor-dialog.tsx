@@ -29,12 +29,8 @@ import { Textarea } from "@/components/ui/textarea";
 
 import { getStudioCopy } from "../i18n";
 import type { StudioLocale, StudioStoryboardPanel } from "../types";
-import {
-  parseActingDirections,
-  parsePhotographyRules,
-  serializeActingDirections,
-  serializePhotographyRules,
-} from "./previs-view-model";
+import { applyPanelDraft, toDraft } from "./panel-editor-draft";
+import { sourceSpeechLines } from "./storyboard-view-model";
 import { getPanelEditorGuidance } from "./panel-editor-guidance";
 
 export function PanelEditorDialog({
@@ -61,13 +57,16 @@ export function PanelEditorDialog({
     onOpenChange?.(next);
   }
   const [draft, setDraft] = useState(() => toDraft(panel));
+  const lines = sourceSpeechLines(panel);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const latestPanel = useRef(panel);
   const openedPanel = useRef(panel);
   useLayoutEffect(() => { latestPanel.current = panel; }, [panel]);
 
   useEffect(() => {
     if (open) {
+      setSaveError("");
       openedPanel.current = latestPanel.current;
       setDraft(toDraft(latestPanel.current));
     }
@@ -75,64 +74,12 @@ export function PanelEditorDialog({
 
   async function save() {
     setIsSaving(true);
+    setSaveError("");
     try {
-      await onSave({
-        ...panel,
-        updatedAt: openedPanel.current.updatedAt,
-        description: nullable(draft.description),
-        sceneNumber: nonnegativeIntegerOrNull(draft.sceneNumber),
-        shotType: nullable(draft.shotType),
-        cameraMove: nullable(draft.cameraMove),
-        locationName: nullable(draft.locationName),
-        characters: parseList(draft.characters),
-        props: parseList(draft.props),
-        imagePrompt: nullable(draft.imagePrompt),
-        videoPrompt: nullable(draft.videoPrompt),
-        durationSeconds: numberOrNull(draft.durationSeconds),
-        subtitleText: nullable(draft.subtitleText),
-        speakingCharacter: nullable(draft.speakingCharacter),
-        lipSyncText: nullable(draft.lipSyncText),
-        voiceoverText: nullable(draft.voiceoverText),
-        startState: {
-          body: draft.startBody,
-          hands: draft.startHands,
-          gaze: draft.startGaze,
-          screenDirection: draft.startScreenDirection,
-          props: draft.startProps,
-        },
-        endState: {
-          body: draft.endBody,
-          hands: draft.endHands,
-          gaze: draft.endGaze,
-          screenDirection: draft.endScreenDirection,
-          props: draft.endProps,
-        },
-        motionBeats: parseMotionBeats(draft.motionBeats, panel.motionBeats),
-        worldContext: {
-          realm: nullable(draft.worldRealm),
-          technique: nullable(draft.worldTechnique),
-          powerRule: nullable(draft.worldPowerRule),
-          environmentScale: nullable(draft.environmentScale),
-          evidence: parseList(draft.worldEvidence),
-        },
-        vfxCues: parseObjectArray(draft.vfxCues, panel.vfxCues),
-        sfxCues: parseObjectArray(draft.sfxCues, panel.sfxCues),
-        linkedToNextPanel: draft.linkedToNextPanel,
-        photographyRules: serializePhotographyRules({
-          camera: draft.cameraAngle,
-          cameraPosition: draft.cameraPosition,
-          focalLength: draft.focalLength,
-          lighting: draft.lighting,
-          composition: draft.composition,
-          depthOfField: draft.depthOfField,
-          colorTone: draft.colorTone,
-        }),
-        actingNotes: serializeActingDirections(
-          panel.characters,
-          draft.actingDirections,
-        ),
-      });
+      await onSave(applyPanelDraft(openedPanel.current, draft));
       setOpen(false);
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : copy.actionFailed);
     } finally {
       setIsSaving(false);
     }
@@ -343,45 +290,77 @@ export function PanelEditorDialog({
                     value={draft.subtitleText}
                   />
                 </Field>
-                <Field
-                  label={locale === "zh-CN" ? "口型角色" : "Lip-sync speaker"}
-                >
-                  <Input
-                    disabled={isSaving}
-                    maxLength={160}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        speakingCharacter: event.target.value,
-                      })
-                    }
-                    value={draft.speakingCharacter}
-                  />
-                </Field>
-                <Field
-                  label={locale === "zh-CN" ? "口型文本" : "Lip-sync text"}
-                >
-                  <Textarea
-                    className="h-20 resize-y overflow-y-auto field-sizing-fixed"
-                    disabled={isSaving}
-                    maxLength={2_000}
-                    onChange={(event) =>
-                      setDraft({ ...draft, lipSyncText: event.target.value })
-                    }
-                    value={draft.lipSyncText}
-                  />
-                </Field>
-                <Field label={locale === "zh-CN" ? "画外音" : "Voice-over"}>
-                  <Textarea
-                    className="h-20 resize-y overflow-y-auto field-sizing-fixed"
-                    disabled={isSaving}
-                    maxLength={2_000}
-                    onChange={(event) =>
-                      setDraft({ ...draft, voiceoverText: event.target.value })
-                    }
-                    value={draft.voiceoverText}
-                  />
-                </Field>
+                {lines.length ? (
+                  <div className="grid gap-2">
+                    <p className="text-sm font-medium">
+                      {locale === "en" ? "Script lines" : "剧本台词"}
+                    </p>
+                    <ol className="divide-y rounded-md border px-3 text-sm">
+                      {lines.map((line, index) => (
+                        <li className="grid gap-1 py-2 sm:grid-cols-[8rem_1fr] sm:gap-3" key={index}>
+                          <span className="break-words font-medium">
+                            {line.speaker}
+                            <span className="ml-1 text-xs font-normal text-muted-foreground">
+                              {line.delivery === "voiceover"
+                                ? locale === "en" ? "Voice-over" : "旁白"
+                                : line.delivery === "inner_monologue"
+                                  ? locale === "en" ? "Inner voice" : "心声"
+                                  : locale === "en" ? "Dialogue" : "对白"}
+                            </span>
+                          </span>
+                          <span className="min-w-0 whitespace-pre-wrap break-words">{line.content}</span>
+                        </li>
+                      ))}
+                    </ol>
+                    <p className="text-xs text-muted-foreground">
+                      {locale === "en"
+                        ? "Subtitles change only the text on screen. To change a line or speaker, edit the script and regenerate the shots."
+                        : "字幕只影响画面文字。要更换说话人或修改台词，请在剧本中调整后重新拆镜。"}
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <Field
+                      label={locale === "zh-CN" ? "口型角色" : "Lip-sync speaker"}
+                    >
+                      <Input
+                        disabled={isSaving}
+                        maxLength={160}
+                        onChange={(event) =>
+                          setDraft({
+                            ...draft,
+                            speakingCharacter: event.target.value,
+                          })
+                        }
+                        value={draft.speakingCharacter}
+                      />
+                    </Field>
+                    <Field
+                      label={locale === "zh-CN" ? "口型文本" : "Lip-sync text"}
+                    >
+                      <Textarea
+                        className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                        disabled={isSaving}
+                        maxLength={2_000}
+                        onChange={(event) =>
+                          setDraft({ ...draft, lipSyncText: event.target.value })
+                        }
+                        value={draft.lipSyncText}
+                      />
+                    </Field>
+                    <Field label={locale === "zh-CN" ? "画外音" : "Voice-over"}>
+                      <Textarea
+                        className="h-20 resize-y overflow-y-auto field-sizing-fixed"
+                        disabled={isSaving}
+                        maxLength={2_000}
+                        onChange={(event) =>
+                          setDraft({ ...draft, voiceoverText: event.target.value })
+                        }
+                        value={draft.voiceoverText}
+                      />
+                    </Field>
+                  </>
+                )}
                 <label className="flex items-center justify-between gap-4 border-y py-3 text-sm font-medium">
                   {copy.linkedShot}
                   <Switch
@@ -623,6 +602,7 @@ export function PanelEditorDialog({
           </Accordion>
         </div>
         <DialogFooter className="rounded-b-lg p-3">
+          {saveError && <p role="alert" className="mr-auto text-sm text-destructive">{saveError}</p>}
           <Button
             disabled={isSaving}
             onClick={() => setOpen(false)}
@@ -712,138 +692,4 @@ function SuggestionField({
       />
     </Field>
   );
-}
-
-function toDraft(panel: StudioStoryboardPanel) {
-  const photography = parsePhotographyRules(panel.photographyRules);
-  const acting = new Map(
-    parseActingDirections(panel.actingNotes).map((item) => [item.name, item]),
-  );
-  return {
-    description: panel.description ?? "",
-    sceneNumber:
-      panel.sceneNumber === null ? "" : String(panel.sceneNumber + 1),
-    shotType: panel.shotType ?? "",
-    cameraMove: panel.cameraMove ?? "",
-    locationName: panel.locationName ?? "",
-    characters: panel.characters.join(", "),
-    props: panel.props.join(", "),
-    imagePrompt: panel.imagePrompt ?? "",
-    videoPrompt: panel.videoPrompt ?? "",
-    durationSeconds: panel.durationSeconds?.toString() ?? "",
-    subtitleText: panel.subtitleText ?? "",
-    speakingCharacter: panel.speakingCharacter ?? "",
-    lipSyncText: panel.lipSyncText ?? "",
-    voiceoverText: panel.voiceoverText ?? "",
-    startBody: stringField(panel.startState.body),
-    startHands: stringField(panel.startState.hands),
-    startGaze: stringField(panel.startState.gaze),
-    startScreenDirection: stringField(panel.startState.screenDirection),
-    startProps: stringField(panel.startState.props),
-    endBody: stringField(panel.endState.body),
-    endHands: stringField(panel.endState.hands),
-    endGaze: stringField(panel.endState.gaze),
-    endScreenDirection: stringField(panel.endState.screenDirection),
-    endProps: stringField(panel.endState.props),
-    motionBeats: JSON.stringify(panel.motionBeats, null, 2),
-    worldRealm: stringField(panel.worldContext.realm),
-    worldTechnique: stringField(panel.worldContext.technique),
-    worldPowerRule: stringField(panel.worldContext.powerRule),
-    environmentScale: stringField(panel.worldContext.environmentScale),
-    worldEvidence: stringArray(panel.worldContext.evidence).join("\n"),
-    vfxCues: JSON.stringify(panel.vfxCues, null, 2),
-    sfxCues: JSON.stringify(panel.sfxCues, null, 2),
-    linkedToNextPanel: panel.linkedToNextPanel ?? false,
-    cameraAngle: photography.camera,
-    cameraPosition: photography.cameraPosition,
-    focalLength: photography.focalLength,
-    lighting: photography.lighting,
-    composition: photography.composition,
-    depthOfField: photography.depthOfField,
-    colorTone: photography.colorTone,
-    actingDirections: Object.fromEntries(
-      panel.characters.map((name) => {
-        const value = acting.get(name);
-        return [
-          name,
-          {
-            emotion: value?.emotion ?? "",
-            action: value?.action ?? "",
-            expression: value?.expression ?? "",
-          },
-        ];
-      }),
-    ),
-  };
-}
-
-function nullable(value: string) {
-  return value.trim() || null;
-}
-
-function numberOrNull(value: string) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-function nonnegativeIntegerOrNull(value: string) {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed >= 1 ? parsed - 1 : null;
-}
-
-function stringField(value: unknown) {
-  return typeof value === "string" ? value : "";
-}
-
-function parseMotionBeats(
-  value: string,
-  fallback: Array<Record<string, unknown>>,
-) {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) &&
-      parsed.every(
-        (item) =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-      ? (parsed as Array<Record<string, unknown>>)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function parseObjectArray(
-  value: string,
-  fallback: Array<Record<string, unknown>>,
-) {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) &&
-      parsed.every(
-        (item) =>
-          Boolean(item) && typeof item === "object" && !Array.isArray(item),
-      )
-      ? (parsed as Array<Record<string, unknown>>)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function stringArray(value: unknown) {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
-}
-
-function parseList(value: string) {
-  return [
-    ...new Set(
-      value
-        .split(/[,，、\n]/)
-        .map((item) => item.trim())
-        .filter(Boolean),
-    ),
-  ];
 }

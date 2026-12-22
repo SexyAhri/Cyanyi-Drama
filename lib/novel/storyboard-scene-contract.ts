@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { screenplayConversionSchema } from "@/lib/prompts/schemas";
-import { estimateSpeechDurationSeconds } from "@/lib/prompts/validators";
-import { MAX_STORYBOARD_SHOT_SECONDS, splitSpokenTextForShots } from "./storyboard-dialogue-timing";
-import { lockVideoAudioPerformance } from "@/lib/media/director-prompt-locks";
+import { visualVideoPrompt } from "@/lib/media/director-prompt-locks";
+import { speechSeconds, splitTurn, type ShotRange } from "@/lib/production/story-shot-plan";
+import { MAX_STORYBOARD_SHOT_SECONDS } from "./storyboard-dialogue-timing";
 import { PanelProductionDesignSchema, validatePanelProductionDesign } from "@/lib/production/panel-production-design";
 
 export type DirectorScene = ReturnType<typeof buildDirectorScenes>[number];
@@ -58,6 +58,21 @@ export function buildDirectorScenes(
   });
 }
 
+const speechFragment = z.object({ source_id: z.string().min(1), text: z.string().min(1) });
+
+// A usable shot needs an opening pose and timed action. Extra direction can
+// be supplied later in the editor, without fabricating unrelated world rules.
+const design = PanelProductionDesignSchema.shape;
+const shotDesignSchema = z.object({
+  startState: design.startState.partial().required({ body: true }),
+  motionBeats: design.motionBeats,
+  photography: design.photography.partial().optional(),
+  acting: design.acting.optional(),
+  worldContext: design.worldContext.partial().optional(),
+  vfxCues: design.vfxCues.optional(),
+  sfxCues: design.sfxCues.optional(),
+});
+
 export const directorShotsSchema = z.object({
   shots: z
     .array(
@@ -83,26 +98,55 @@ export const directorShotsSchema = z.object({
             }),
           )
           .min(1),
-        speech: z
-          .object({ source_id: z.string(), text: z.string().min(1) })
-          .nullable(),
+        // Retain single-fragment drafts and checkpoints created before segment planning.
+        speech: z.union([z.array(speechFragment), speechFragment]).nullable(),
         image_prompt: z.string().min(1),
         video_prompt: z.string().min(1),
-        productionDesign: PanelProductionDesignSchema.optional(),
+        productionDesign: shotDesignSchema.optional(),
       }),
     )
     .min(1)
     .max(200),
 });
 export type DirectorShot = z.infer<typeof directorShotsSchema>["shots"][number];
-export const directorShotsGenerationSchema = z.object({
-  shots: z.array(directorShotsSchema.shape.shots.element.omit({
+
+function spokenFragments(shot: DirectorShot) {
+  return Array.isArray(shot.speech) ? shot.speech : shot.speech ? [shot.speech] : [];
+}
+
+/** A split line may land in one shot. Preserve it verbatim without joining distinct replies. */
+export function joinSpeechFragments<T extends { sourceId: string; content: string }>(lines: T[]) {
+  const result: T[] = [];
+  for (const line of lines) {
+    const prior = result.at(-1);
+    if (prior && prior.sourceId === line.sourceId) prior.content += line.content;
+    else result.push({ ...line });
+  }
+  return result;
+}
+
+export const defaultShotRange: ShotRange = {
+  minDurationSeconds: 1,
+  maxDurationSeconds: MAX_STORYBOARD_SHOT_SECONDS,
+};
+
+function directorDurationSchema(range: ShotRange) {
+  return range.durationOptions?.length
+    ? z.literal(range.durationOptions)
+    : z.number().int().min(range.minDurationSeconds).max(range.maxDurationSeconds);
+}
+
+export function directorSchemaForRange(range: ShotRange) {
+  const shot = directorShotsSchema.shape.shots.element.omit({
     start_state: true,
     motion_beats: true,
   }).extend({
-    productionDesign: PanelProductionDesignSchema,
-  })).min(1).max(200),
-});
+    duration_seconds: directorDurationSchema(range),
+    productionDesign: shotDesignSchema,
+  });
+  return z.object({ shots: z.array(shot).min(1).max(200) });
+}
+export const directorShotsGenerationSchema = directorSchemaForRange(defaultShotRange);
 
 /** Generate the production design once; materialize legacy fields for stored panels. */
 export function materializeDirectorShots(
@@ -120,13 +164,14 @@ export function materializeDirectorShots(
   }));
 }
 
-export function directorSpeechTiming(scene: DirectorScene) {
+export function directorSpeechTiming(scene: DirectorScene, range = defaultShotRange) {
+  const capacity = Math.max(1, range.maxDurationSeconds - 2);
   return scene.units.filter(unit => unit.type !== "action").map(unit => ({
     source_id: unit.id,
-    minimum_seconds: estimateSpeechDurationSeconds(unit.text),
-    suggested_fragments: splitSpokenTextForShots(unit.text).map(text => ({
+    minimum_seconds: Math.max(1, Math.ceil(speechSeconds(unit.text))),
+    suggested_fragments: splitTurn({ content: unit.text }, capacity).map(({ content: text }) => ({
       text,
-      minimum_seconds: estimateSpeechDurationSeconds(text),
+      minimum_seconds: Math.max(1, Math.ceil(speechSeconds(text))),
     })),
   }));
 }
@@ -134,6 +179,9 @@ export function directorSpeechTiming(scene: DirectorScene) {
 export function validateDirectorShots(
   scene: DirectorScene,
   shots: DirectorShot[],
+  suggest?: (shotIndex: number, issue: string, suggestion: string) => void,
+  locale: "en" | "zh" = "zh",
+  range = defaultShotRange,
 ) {
   const errors: string[] = [];
   const allowed = new Set([
@@ -143,12 +191,19 @@ export function validateDirectorShots(
   ]);
   const covered = new Set<string>();
   const spoken = new Map<string, string>();
+  const duration = directorDurationSchema(range);
+  const choices = range.durationOptions?.length
+    ? range.durationOptions.join(", ")
+    : `${range.minDurationSeconds}–${range.maxDurationSeconds}`;
   let lastSpeechIndex = -1;
   let lastSourceIndex = -1;
   for (const [index, shot] of shots.entries()) {
     const label = `shots.${index}`;
+    // Restored drafts use the general storage schema, so recheck the active channel here.
+    if (!duration.safeParse(shot.duration_seconds).success)
+      errors.push(`${label}: unsupported duration_seconds ${shot.duration_seconds}. Allowed whole seconds: ${choices}.`);
     if (shot.productionDesign) {
-      errors.push(...validatePanelProductionDesign(shot.productionDesign, shot.duration_seconds, shot.characters)
+      errors.push(...validatePanelProductionDesign(shot.productionDesign, shot.duration_seconds, shot.characters, { allowPartialActing: true })
         .map(message => `${label}: ${message}`));
       if (shot.productionDesign.startState.body !== shot.start_state ||
           JSON.stringify(shot.productionDesign.motionBeats) !== JSON.stringify(shot.motion_beats.map(beat => ({
@@ -173,14 +228,6 @@ export function validateDirectorShots(
       shot.characters.some((name) => !scene.characters.includes(name))
     )
       errors.push(`${label}: unknown asset or character`);
-    if (new Set(shot.asset_names).size !== shot.asset_names.length)
-      errors.push(`${label}: duplicate asset_names`);
-    if (shot.characters.some((name) => !shot.asset_names.includes(name)))
-      errors.push(
-        `${label}: visible character must be included in asset_names`,
-      );
-    if (!shot.asset_names.includes(scene.heading.location))
-      errors.push(`${label}: scene location must be included in asset_names`);
     const shotVisualText = [
       shot.scene_description,
       shot.action_description,
@@ -195,7 +242,9 @@ export function validateDirectorShots(
         shotVisualText.includes(prop) &&
         !shot.asset_names.includes(prop)
       )
-        errors.push(`${label}: referenced prop ${prop} must be included in asset_names`);
+        suggest?.(index,
+          locale === "zh" ? `画面提到「${prop}」，未列为道具` : `“${prop}” is mentioned but missing from props.`,
+          locale === "zh" ? "如需保持外观，请补选道具参考图" : "Select a prop reference to keep its appearance consistent.");
     }
     let beatEnd = 0;
     for (const beat of shot.motion_beats) {
@@ -207,9 +256,11 @@ export function validateDirectorShots(
         errors.push(`${label}: invalid motion beat interval`);
       beatEnd = beat.end_second;
     }
-    if (shot.speech) {
+    const fragments = spokenFragments(shot);
+    let spokenSeconds = 0;
+    for (const fragment of fragments) {
       const source = scene.units.find(
-        (unit) => unit.id === shot.speech!.source_id,
+        (unit) => unit.id === fragment.source_id,
       );
       if (
         !source ||
@@ -222,7 +273,7 @@ export function validateDirectorShots(
       if (source.contentIndex < lastSpeechIndex)
         errors.push(`${label}: dialogue order changed`);
       lastSpeechIndex = source.contentIndex;
-      const value = (spoken.get(source.id) ?? "") + shot.speech.text;
+      const value = (spoken.get(source.id) ?? "") + fragment.text;
       spoken.set(source.id, value);
       if (!source.text.startsWith(value))
         errors.push(`${label}: speech is not an exact source fragment`);
@@ -232,18 +283,21 @@ export function validateDirectorShots(
         !shot.characters.includes(source.speaker)
       )
         errors.push(`${label}: speaking character must be visible`);
-      const minimumSeconds = estimateSpeechDurationSeconds(shot.speech.text);
-      if (minimumSeconds > shot.duration_seconds)
-        errors.push(`${label}: speech exceeds shot duration: source_id=${source.id}, needs at least ${minimumSeconds}s, declared ${shot.duration_seconds}s. ${minimumSeconds > MAX_STORYBOARD_SHOT_SECONDS ? "Split into more shots using exact source substrings; each shot must be at most 15s." : "Increase duration and update motion beats, cue timing and video prompt, or split into exact source substrings."}`);
+      spokenSeconds += speechSeconds(fragment.text);
     }
+    const minimum = Math.ceil(spokenSeconds - 1e-6);
+    if (minimum > shot.duration_seconds)
+      errors.push(`${label}: ordered speech needs at least ${minimum}s, declared ${shot.duration_seconds}s. Split at a reply or an exact phrase boundary, or extend the segment and its motion beats. Allowed whole seconds: ${choices}.`);
     const previous = shots[index - 1];
     if (
       previous &&
       previous.action_description === shot.action_description &&
       previous.image_prompt === shot.image_prompt &&
-      !shot.speech
+      !fragments.length
     )
-      errors.push(`${label}: duplicated shot`);
+      suggest?.(index,
+        locale === "zh" ? "与上一段画面和动作相同" : "The previous segment uses the same action and frame.",
+        locale === "zh" ? "检查是否需要删去重复段落或调整取景" : "Check the duplicate or change the framing.");
   }
   for (const unit of scene.units) {
     if (!covered.has(unit.id)) errors.push(`missing source unit ${unit.id}`);
@@ -281,13 +335,20 @@ export function directorScenePanels(
     ];
   };
   return shots.map((shot, localIndex) => {
-    const speech = scene.units.find(
-      (unit) => unit.id === shot.speech?.source_id,
-    );
-    const speakingCharacter =
-      speech?.type === "dialogue" ? speech.speaker : null;
-    const voiceoverText =
-      speech?.type === "voiceover" ? shot.speech!.text : null;
+    const dialogueLedger = joinSpeechFragments(spokenFragments(shot).map((fragment) => {
+      const unit = scene.units.find((item) => item.id === fragment.source_id)!;
+      return {
+        sourceId: unit.id,
+        contentIndex: unit.contentIndex,
+        speaker: unit.speaker ?? (locale === "zh" ? "旁白" : "Narrator"),
+        content: fragment.text,
+        delivery: unit.type === "dialogue" ? "dialogue" : unit.speaker ? "inner_monologue" : "voiceover",
+      };
+    }));
+    const dialogue = dialogueLedger.filter(line => line.delivery === "dialogue");
+    const speakers = new Set(dialogue.map(line => line.speaker));
+    const speakingCharacter = speakers.size === 1 ? dialogue[0].speaker : null;
+    const voiceoverText = dialogueLedger.filter(line => line.delivery !== "dialogue").map(line => line.content).join("\n") || null;
     return {
       previewId: `${scene.id}:shot:${localIndex}`,
       sceneId: scene.id,
@@ -302,18 +363,12 @@ export function directorScenePanels(
       locationName: scene.heading.location,
       characters: shot.characters,
       props: scene.props.filter((name) => shot.asset_names.includes(name)),
-      imagePrompt: shot.image_prompt,
-      videoPrompt: lockVideoAudioPerformance(shot.video_prompt, {
-        speakingCharacter,
-        lipSyncText: speakingCharacter ? shot.speech!.text : null,
-        voiceoverText,
-        voiceoverCharacter: speech?.type === "voiceover" ? speech.speaker : null,
-        locale,
-      }),
+      imagePrompt: shot.image_prompt.trim(),
+      videoPrompt: visualVideoPrompt(shot.video_prompt) || shot.action_description,
       durationSeconds: shot.duration_seconds,
-      subtitleText: null,
+      subtitleText: dialogueLedger.map(line => `${line.speaker}：${line.content}`).join("\n") || null,
       speakingCharacter,
-      lipSyncText: speakingCharacter ? shot.speech!.text : null,
+      lipSyncText: speakingCharacter ? dialogue.map(line => line.content).join("\n") : null,
       voiceoverText,
       startState: shot.productionDesign?.startState ?? { body: shot.start_state },
       endState: { body: shot.end_state },
@@ -327,24 +382,22 @@ export function directorScenePanels(
         title: shot.title,
         sourceSceneId: scene.id,
         sourceUnitIds: shot.source_unit_ids,
-        sourceSpeech: speech
-          ? { contentIndex: speech.contentIndex, sourceId: speech.id }
+        sourceSpeech: dialogueLedger.length === 1
+          ? { contentIndex: dialogueLedger[0].contentIndex, sourceId: dialogueLedger[0].sourceId }
           : null,
-        characters: shot.productionDesign?.acting ?? shot.characters.map((name) => ({
-          name,
-          emotion: "",
-          expression: "",
-          action: shot.action_description,
-        })),
+        characters: shot.characters.map((name) =>
+          shot.productionDesign?.acting?.find(actor => actor.name === name) ??
+          { name, emotion: "", expression: "", action: shot.action_description }),
       },
-      photographyRules: JSON.stringify(shot.productionDesign?.photography ?? {
+      photographyRules: JSON.stringify({
         camera: shot.camera_move,
         composition: shot.shot_type,
         cameraPosition: shot.scene_description,
+        ...shot.productionDesign?.photography,
       }),
       phase: "scene",
       status: "ready",
-      worldContext: shot.productionDesign?.worldContext,
+      worldContext: { ...shot.productionDesign?.worldContext, dialogueLedger },
       linkedToNextPanel: localIndex < shots.length - 1,
       vfxCues: shot.productionDesign?.vfxCues ?? scene.units.flatMap((unit) =>
         (unit.actionDesign?.vfxPlan ?? [])

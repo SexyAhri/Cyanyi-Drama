@@ -15,8 +15,11 @@ describe("storyboard episode duration budget", () => {
     expect(budget.scenes.reduce((sum, item) => sum + item.maximumSeconds, 0)).toBe(120);
     expect(budget.scenes.every(item => item.maximumSeconds >= item.minimumSpeechSeconds)).toBe(true);
   });
-  it("rejects an impossible speech budget before making model requests", () => {
-    expect(() => allocateStoryboardDuration([scene("a", "天".repeat(100))], 5)).toThrow("不能通过加速或删除原文对白");
+  it("preserves speech when a target is too short and keeps the original target for review", () => {
+    const budget = allocateStoryboardDuration([scene("a", "天".repeat(100))], 5)!;
+    expect(budget.targetSeconds).toBe(5);
+    expect(budget.scenes[0].maximumSeconds).toBe(budget.minimumSeconds);
+    expect(budget.minimumSeconds).toBeGreaterThan(5);
   });
   it("keeps source text intact and reserves split long speech", () => {
     const source = scene("a", "天".repeat(100));

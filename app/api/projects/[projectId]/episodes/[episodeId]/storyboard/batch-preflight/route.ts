@@ -1,6 +1,6 @@
 import { attachSessionCookie, ensureAnonymousUser } from "@/lib/server/auth";
 import { preflightStoryboardBatch, type StoryboardBatchPreflightItemInput } from "@/lib/media/storyboard-batch-preflight";
-import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
+import { loadProjectMediaDefaults } from "@/lib/settings/runtime-store";
 import { productionRequestOptionsSchema, productionRequestErrorStatus } from "@/lib/production-configuration/execution";
 
 type Context = { params: Promise<{ projectId: string; episodeId: string }> };
@@ -21,7 +21,7 @@ export async function POST(request: Request, context: Context) {
   try {
     productionRequestOptionsSchema.parse(body);
     items.forEach((item) => productionRequestOptionsSchema.parse(item));
-    const mediaDefaults = await loadUserRuntimeSettings(user.id);
+    const mediaDefaults = await loadProjectMediaDefaults(user.id, projectId);
     const result = await preflightStoryboardBatch({
       userId: user.id,
       projectId,

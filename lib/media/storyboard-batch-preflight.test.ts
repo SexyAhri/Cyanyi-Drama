@@ -88,6 +88,20 @@ describe("storyboard batch billing preflight", () => {
     expect(mocks.preview).toHaveBeenCalledTimes(2);
   });
 
+  it("estimates the actual normalized duration of each video request", async () => {
+    mocks.preview.mockResolvedValue({
+      kind: "video", finalPrompt: "夜景", issues: [], parameters: { durations: ["5s", "4s"] },
+      segments: [{ durationSeconds: 5, prompt: "第一段" }, { durationSeconds: 3, prompt: "第二段" }],
+    });
+    mocks.priceFindMany.mockResolvedValue([{ unit: "second", unitPrice: "1" }]);
+    mocks.balanceFindUnique.mockResolvedValue({ balance: new Prisma.Decimal(8), frozenAmount: new Prisma.Decimal(0) });
+    const result = await preflightStoryboardBatch({
+      userId: "owner", projectId: "project", episodeId: "episode", channelId: "channel-1",
+      model: "video-model", kind: "video", items: [{ panelId: "shot" }], mediaDefaults: {} as never,
+    });
+    expect(result.quota).toMatchObject({ status: "insufficient", estimatedCredits: "9" });
+  });
+
   it("blocks the full batch when the project budget would be exceeded", async () => {
     mocks.preview.mockImplementation(async ({ panelId }: { panelId: string }) => ({ kind: "image", finalPrompt: panelId, issues: [] }));
     mocks.priceFindMany.mockResolvedValue([{ unit: "request", unitPrice: "2" }]);

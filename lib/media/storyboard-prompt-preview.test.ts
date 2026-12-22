@@ -54,7 +54,6 @@ vi.mock("@/lib/assets/story-world", () => ({
     lock: { setting: "premodern", evidence: ["王朝"] },
     groundingText: "王朝古镇",
   }),
-  getStoryWorldDirective: vi.fn(() => "故事时代硬约束：前现代世界"),
 }));
 
 import {
@@ -62,6 +61,7 @@ import {
   createStoryboardPanelVideoTask,
   previewStoryboardPanelPrompt,
 } from "./project-asset-tasks";
+import { sanitizeMediaProviderRequest } from "./provider-prompt-safety";
 
 describe("storyboard prompt preview", () => {
   beforeEach(() => {
@@ -99,10 +99,10 @@ describe("storyboard prompt preview", () => {
     });
 
     expect(preview.compiledPrompt).toContain(
-      "项目统一画风（最高优先级）：中国水墨动画风格",
+      "中国水墨动画风格，",
     );
-    expect(preview.compiledPrompt).toContain("故事时代硬约束：前现代世界");
-    expect(preview.compiledPrompt).toContain("镜头起始画面");
+    expect(preview.compiledPrompt).toContain("前现代风貌");
+    expect(preview.compiledPrompt).not.toMatch(/无额外规则|未指定|body=|起始画面|锚点/u);
     expect(preview.compiledPrompt).toContain("林玄站立");
     expect(preview.compiledPrompt).not.toContain("林玄后退后站稳");
     expect(preview.compiledPrompt).not.toContain("后退一步");
@@ -126,13 +126,13 @@ describe("storyboard prompt preview", () => {
       kind: "image",
     });
 
-    expect(preview.compiledPrompt).toContain("故事时代硬约束");
+    expect(preview.compiledPrompt).toContain("前现代风貌");
     expect(preview.issues).not.toContainEqual(
       expect.objectContaining({ code: "story_world_conflict" }),
     );
   });
 
-  it("previews the audiovisual contract and only blocks a missing reference frame", async () => {
+  it("previews the audiovisual contract without requiring a reference for text-to-video", async () => {
     const preview = await previewStoryboardPanelPrompt({
       userId: "user-1",
       projectId: "project-1",
@@ -145,9 +145,9 @@ describe("storyboard prompt preview", () => {
       resolution: "1080p",
     });
 
-    expect(preview.issues.map((issue) => issue.code)).toEqual([
-      "missing_reference_frame",
-    ]);
+    expect(preview.issues).toEqual([]);
+    expect(preview.referenceCount).toBe(0);
+    expect(preview.sources).toContainEqual(expect.objectContaining({ key: "frame_mode", value: "文生视频" }));
     expect(preview.submissionMode).toBe("compiled");
     expect(preview.basePrompt).toBe("林玄后退一步");
     expect(preview.compiledPrompt).toContain(preview.basePrompt);
@@ -172,6 +172,44 @@ describe("storyboard prompt preview", () => {
         expect.objectContaining({ key: "visual_profiles" }),
       ]),
     );
+  });
+
+  it("allows a reviewed text-only trial with multiple speakers, preserving their order", async () => {
+    const input = {
+      userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-1",
+      channelId: "channel-1", model: "video-model", mode: "reference" as const,
+    };
+    mocks.storyboardPanelFindFirst.mockResolvedValue({
+      ...panel(),
+      storyboard: { ...panel().storyboard, status: "director_review_required" },
+      voiceLines: [
+        { speaker: "甲", content: "见到他了吗？", delivery: "dialogue" },
+        { speaker: "乙", content: "在楼下。", delivery: "dialogue" },
+      ],
+    });
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind: "video" });
+    expect(preview.issues.filter(issue => issue.blocking)).toEqual([]);
+    expect(preview.finalPrompt).toMatch(/见到他了吗？[\s\S]*在楼下。/);
+    await createStoryboardPanelVideoTask({ ...input, previewRequestHash: preview.requestHash, previewConfigurationHash: preview.configurationHash });
+    const { request } = mocks.taskCreate.mock.calls[0][0];
+    expect(request.prompt).toBe(preview.finalPrompt);
+    expect(request.referenceImages).toBeUndefined();
+    expect(request.deferredSelection).toBe(true);
+  });
+
+  it.each([
+    ["minimax_h3_lightx2v_v5", "missing_reference_frame"],
+    ["minimax_h3_lightx2v", "first_last_required"],
+  ])("keeps the required frame contract for %s", async (model, issue) => {
+    const input = {
+      userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-1",
+      channelId: "channel-1", model, mode: "reference" as const,
+    };
+    mocks.channelFindFirst.mockResolvedValue({ protocol: "autodl-comfyui", models: [{ capabilitiesJson: "{}" }] });
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind: "video" });
+    expect(preview.issues).toContainEqual(expect.objectContaining({ code: issue, blocking: true }));
+    await expect(createStoryboardPanelVideoTask(input)).rejects.toThrow(/帧|参考图/);
+    expect(mocks.taskCreate).not.toHaveBeenCalled();
   });
 
   it("preserves the visual design when adding sound during preview", async () => {
@@ -274,13 +312,31 @@ describe("storyboard prompt preview", () => {
     expect(preview.parameters?.durations).toEqual([task.request.duration]);
     expect(task.request.prompt).not.toContain("不生成可辨识人声");
     expect(task.request.prompt).toContain("我们走吧。");
-    expect(task.request.prompt).toContain("心声／内心独白");
+    expect(task.request.prompt).toContain("韩宇（心声）");
     expect(task.request.prompt).toContain("这一次我一定要成功。");
     expect(task.request.prompt).toContain("夜色渐深。");
     expect(task.request.prompt).toContain("不生成字幕");
     expect(task.request.referenceImages).toEqual([
       expect.objectContaining({ role: "first_frame" }),
     ]);
+  });
+
+  it.each(["image", "video"] as const)("previews the worker's exact sanitized %s prompt without changing the request fingerprint", async kind => {
+    mocks.storyboardPanelFindFirst.mockResolvedValue({
+      ...panel(), storyboard: { ...panel().storyboard, status: "ready" },
+    });
+    const input = {
+      userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-1",
+      channelId: "channel-1", model: kind + "-model", prompt: "林玄嘴角溢出鲜血，倚墙坐下。",
+    };
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind });
+    const submit = kind === "image" ? createStoryboardPanelImageTask : createStoryboardPanelVideoTask;
+    await submit({ ...input, previewRequestHash: preview.requestHash });
+    const { request } = mocks.taskCreate.mock.calls[0][0];
+    expect(request.prompt).toBe(preview.compiledPrompt);
+    expect(preview.finalPrompt).toBe(sanitizeMediaProviderRequest(request, kind).request.prompt);
+    expect(preview.finalPrompt).toContain("嘴角留有少量红色水迹");
+    if (kind === "video") expect(preview.segments?.[0].prompt).toBe(preview.finalPrompt);
   });
 
   it("rejects a changed prompt after preview before persisting or queueing", async () => {
@@ -383,6 +439,10 @@ describe("storyboard prompt preview", () => {
       videoAssetId: "existing-video",
       description: "韩宇看向铁盒。韩子枫打开盒盖。古籍泛起微光。",
       durationSeconds: 18,
+      voiceLines: [
+        { speaker: "韩宇", content: "这是什么？", delivery: "dialogue" },
+        { speaker: "韩子枫", content: "收好。", delivery: "dialogue" },
+      ],
       videoPrompt:
         "场景：简陋屋舍\n可见画面与动作：完整动作\n仅生成静音视频。",
       imageAsset: {
@@ -392,26 +452,32 @@ describe("storyboard prompt preview", () => {
       },
     });
 
-    const result = await createStoryboardPanelVideoTask({
+    const input = {
       userId: "user-1",
       projectId: "project-1",
       episodeId: "episode-1",
       panelId: "panel-1",
       channelId: "channel-1",
       model: "video-model",
-      mode: "reference",
-    });
+      mode: "reference" as const,
+    };
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind: "video" });
+    const result = await createStoryboardPanelVideoTask({ ...input, previewRequestHash: preview.requestHash });
 
     expect(result.tasks).toHaveLength(2);
     expect(
       mocks.taskCreate.mock.calls.map(([task]) => task.request.duration),
     ).toEqual(["9s", "9s"]);
-    expect(mocks.taskCreate.mock.calls[0][0].request.prompt).toContain(
-      "本场次第 1/2 段",
-    );
-    expect(mocks.taskCreate.mock.calls[1][0].request.prompt).toContain(
-      "本场次第 2/2 段",
-    );
+    const prompts = mocks.taskCreate.mock.calls.map(([task]) => task.request.prompt);
+    expect(prompts).toEqual(preview.segments?.map(segment => segment.prompt));
+    expect(prompts[0]).toContain("韩宇看向铁盒");
+    expect(prompts[0]).not.toContain("古籍泛起微光");
+    expect(prompts[1]).toContain("古籍泛起微光");
+    expect(prompts[1]).not.toContain("韩宇看向铁盒");
+    expect(prompts[0]).toContain("这是什么？");
+    expect(prompts[0]).not.toContain("收好。");
+    expect(prompts[1]).toContain("收好。");
+    expect(prompts[1]).not.toContain("这是什么？");
     // Generating candidates must preserve adopted media; segment rows are created on adoption.
     expect(mocks.storyboardVideoSegmentUpsert).not.toHaveBeenCalled();
     expect(mocks.storyboardVideoSegmentDeleteMany).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ const listProductionProps = vi.hoisted(() => vi.fn());
 const getStoryboard = vi.hoisted(() => vi.fn());
 const saveStoryboard = vi.hoisted(() => vi.fn());
 const episodeFindFirst = vi.hoisted(() => vi.fn());
+const channelFindMany = vi.hoisted(() => vi.fn());
 const storyClipUpdate = vi.hoisted(() => vi.fn());
 const voiceLineFindMany = vi.hoisted(() => vi.fn());
 const voiceLineDeleteMany = vi.hoisted(() => vi.fn());
@@ -19,6 +20,7 @@ vi.mock("./domain-store", () => ({ getStoryboard, saveStoryboard }));
 vi.mock("@/lib/server/prisma", () => ({
   prisma: {
     episode: { findFirst: episodeFindFirst },
+    channel: { findMany: channelFindMany },
     storyClip: { update: storyClipUpdate },
     voiceLine: { findMany: voiceLineFindMany },
     $transaction: vi.fn(async (callback) =>
@@ -90,8 +92,26 @@ const clip = {
   updatedAt: "2026-09-02T00:00:00.000Z",
 };
 
+it("binds each repeated utterance and split fragment to its actual video segment", () => {
+  const turns = [
+    { type: "dialogue", character: "韩宇", parenthetical: null, lines: "走吗？" },
+    { type: "dialogue", character: "小雨", parenthetical: null, lines: "先等等，我还要收拾。" },
+    { type: "dialogue", character: "韩宇", parenthetical: null, lines: "走吗？" },
+  ];
+  const source = { ...clip, screenplay: JSON.stringify({ ...screenplay,
+    scenes: [{ ...screenplay.scenes[0], characters: ["韩宇", "小雨"], content: turns }] }) };
+  const panels = [
+    [{ sourceId: "clip-1:0:0", content: "走吗？" }, { sourceId: "clip-1:0:1", content: "先等等，" }],
+    [{ sourceId: "clip-1:0:1", content: "我还要收拾。" }, { sourceId: "clip-1:0:2", content: "走吗？" }],
+  ].map((dialogueLedger, index) => ({ id: `p${index}`, clipId: clip.id, sceneNumber: 0,
+    panelIndex: index, worldContext: { dialogueLedger } }));
+  expect(buildScreenplayVoiceLines([source], panels).map(line => [line.matchedPanelId, line.speaker, line.content]))
+    .toEqual([["p0", "韩宇", "走吗？"], ["p0", "小雨", "先等等，"], ["p1", "小雨", "我还要收拾。"], ["p1", "韩宇", "走吗？"]]);
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  channelFindMany.mockResolvedValue([]);
   episodeFindFirst.mockResolvedValue({
     novelText: productionScript,
     project: { config: { artStyle: "chinese-ink" } },
@@ -128,7 +148,7 @@ describe("scene storyboard runtime", () => {
     });
   });
 
-  it("splits one approved scene into short semantic action beats", () => {
+  it("groups connected action beats while keeping audio separate from editable prompts", () => {
     const panels = buildSceneStoryboardPanels([clip], {
       artStyle: "中国水墨动画风格",
       productionSpec: "约120秒，16:9",
@@ -136,92 +156,46 @@ describe("scene storyboard runtime", () => {
       propNames: ["铁石"],
       locale: "zh",
     });
+    expect(panels).toHaveLength(1);
+    const [panel] = panels;
+    expect(panel).toMatchObject({
+      clipId: "clip-1", clipPanelIndex: 0, panelIndex: 0, sceneNumber: 0,
+      locationName: "韩家庄练武场", characters: ["韩宇"], props: ["铁石"],
+      durationSeconds: 15, voiceoverText: "寒夜见证少年的坚持。",
+      speakingCharacter: "韩宇", lipSyncText: "我一定要变强。",
+      phase: "scene", status: "ready", linkedToNextPanel: false,
+    });
+    expect(panel.motionBeats.map(beat => beat.action)).toEqual([
+      "韩宇双手紧握铁石。", "韩宇猛然发力。", "铁石缓缓离地。", "画面停留在韩家庄练武场。",
+    ]);
+    expect(panel.motionBeats[0].startSecond).toBe(0);
+    expect(panel.motionBeats.at(-1)?.endSecond).toBe(15);
+    expect(panel.motionBeats.every(beat => beat.endSecond - beat.startSecond <= 6)).toBe(true);
+    expect(panel.cameraMove).toContain("缓慢向上推镜");
+    expect(panel.startState.hands).toContain("距铁石受力接触点仅数厘米");
+    expect(panel.imagePrompt).toContain("低角度中景");
+    expect(panel.imagePrompt).toContain("双手悬在面前的铁石上方");
+    expect(panel.imagePrompt).not.toMatch(/t=0|起始姿态|缓慢向上推镜|韩宇双手紧握铁石|约120秒/);
+    expect(panel.videoPrompt).toContain("韩宇猛然发力。");
+    expect(panel.videoPrompt).toContain("铁石缓缓离地。");
+    expect(panel.videoPrompt).not.toMatch(/参考画面|生成完整|台词|我一定要变强|寒夜见证|凛冽寒风|可见动作：/);
+    expect(panel.vfxCues).toEqual([expect.objectContaining({ description: "稀薄劲气环绕双臂。" })]);
+    expect(panel.sfxCues).toEqual([expect.objectContaining({ description: "凛冽寒风，铁石摩擦声。" })]);
+  });
 
-    expect(panels).toHaveLength(3);
-    expect(panels[0]).toMatchObject({
-      clipId: "clip-1",
-      clipPanelIndex: 0,
-      panelIndex: 0,
-      sceneNumber: 0,
-      description: "韩宇双手紧握铁石。",
-      locationName: "韩家庄练武场",
-      characters: ["韩宇"],
-      props: ["铁石"],
-      durationSeconds: 5,
-      cameraMove: "低角度中景，固定机位",
-      voiceoverText: "寒夜见证少年的坚持。",
-      speakingCharacter: null,
-      lipSyncText: null,
-      phase: "scene",
-      status: "ready",
-      linkedToNextPanel: true,
+  it("adapts the same scene to the model and never splits a group across scene boundaries", () => {
+    const panels = buildSceneStoryboardPanels([clip, { ...clip, id: "clip-2" }], {
+      artStyle: "水墨", productionSpec: "", visualRules: "", propNames: ["铁石"], locale: "zh",
+      shotRange: { minDurationSeconds: 4, maxDurationSeconds: 10 },
     });
-    expect(panels.map((panel) => panel.clipPanelIndex)).toEqual([0, 1, 2]);
-    expect(panels.map((panel) => panel.panelIndex)).toEqual([0, 1, 2]);
-    expect(panels.map((panel) => panel.sceneNumber)).toEqual([0, 0, 0]);
-    expect(panels.map((panel) => panel.durationSeconds)).toEqual([5, 5, 5]);
-    expect(panels.map((panel) => panel.description)).toEqual([
-      "韩宇双手紧握铁石。",
-      "韩宇猛然发力。",
-      "铁石缓缓离地。",
-    ]);
-    expect(panels.map((panel) => panel.linkedToNextPanel)).toEqual([
-      true,
-      true,
-      false,
-    ]);
+    expect(panels.map(panel => panel.clipPanelIndex)).toEqual([0, 1, 0, 1]);
+    expect(panels.map(panel => panel.panelIndex)).toEqual([0, 1, 2, 3]);
+    expect(panels.map(panel => panel.sceneNumber)).toEqual([0, 0, 1, 1]);
+    expect(panels.map(panel => panel.linkedToNextPanel)).toEqual([true, false, true, false]);
     expect(panels[1].startState).toEqual(panels[0].endState);
-    expect(panels[2].startState).toEqual(panels[1].endState);
-    expect(panels[0].motionBeats).toEqual([
-      expect.objectContaining({
-        startSecond: 0,
-        endSecond: 5,
-        action: "韩宇双手紧握铁石。",
-        camera: "低角度中景，固定机位",
-      }),
-    ]);
-    expect(panels[1].cameraMove).toBe("低角度中景，缓慢向上推镜");
-    expect(panels[2].cameraMove).toContain("清楚呈现韩宇的面部与口部");
-    expect(panels[0].startState).toMatchObject({
-      hands: expect.stringContaining("距铁石受力接触点仅数厘米"),
-      props: expect.stringContaining("不得放在人物身后、画外或远景"),
-    });
-    expect(panels[0].imagePrompt).toContain("t=0 起始姿态");
-    expect(panels[0].imagePrompt).toContain("起始构图与机位：低角度中景");
-    expect(panels[0].imagePrompt).not.toContain("缓慢向上推镜");
-    expect(panels[0].imagePrompt).not.toContain("韩宇双手紧握铁石");
-    expect(panels[1].imagePrompt).toContain("韩宇双手紧握铁石");
-    expect(panels[1].imagePrompt).not.toContain("猛然发力");
-    expect(panels[2].imagePrompt).toContain("韩宇猛然发力");
-    expect(panels[2].imagePrompt).toContain("可见说话人：韩宇的面部与口部必须清晰入画");
-    expect(panels[2].imagePrompt).not.toContain("铁石缓缓离地");
-    expect(panels[0].videoPrompt).toContain(
-      "可见动作：韩宇双手紧握铁石。",
-    );
-    expect(panels[0].videoPrompt).toContain(
-      "摄影机：低角度中景，固定机位",
-    );
-    expect(panels[1].videoPrompt).toContain("可见动作：韩宇猛然发力。");
-    expect(panels[2].videoPrompt).toContain("可见动作：铁石缓缓离地。");
-    expect(panels[2].videoPrompt).toContain("本镜由韩宇说话");
-    expect(panels[2]).toMatchObject({
-      speakingCharacter: "韩宇",
-      lipSyncText: "我一定要变强。",
-    });
-    expect(panels[0].videoPrompt).toContain("从参考画面自然承接 5 秒");
-    expect(panels[0].videoPrompt).toContain("生成完整声画视频");
-    expect(panels[0].videoPrompt).not.toContain("嘴部自然闭合");
-    expect(panels[0].videoPrompt).not.toContain("我一定要变强");
-    expect(panels.map((panel) => panel.videoPrompt).join("\n")).toContain("凛冽寒风");
-    expect(panels[2].videoPrompt).toContain("我一定要变强。");
-    expect(panels.filter((panel) => panel.voiceoverText)[0].videoPrompt).toContain("寒夜见证少年的坚持。");
-    expect(panels.filter((panel) => panel.voiceoverText)).toHaveLength(1);
-    expect(panels.flatMap((panel) => panel.vfxCues)).toEqual([
-      expect.objectContaining({ description: "稀薄劲气环绕双臂。" }),
-    ]);
-    expect(panels.flatMap((panel) => panel.sfxCues)).toEqual([
-      expect.objectContaining({ description: "凛冽寒风，铁石摩擦声。" }),
-    ]);
+    expect(panels[1].imagePrompt).not.toContain("铁石缓缓离地");
+    expect(panels.every(panel => panel.durationSeconds >= 4 && panel.durationSeconds <= 10)).toBe(true);
+    expect(panels.reduce((sum, panel) => sum + panel.durationSeconds, 0)).toBe(30);
   });
 
   it("does not stretch one simple action across an empty 15-second shot", () => {
@@ -274,7 +248,7 @@ describe("scene storyboard runtime", () => {
         speaker: "韩宇",
         content: "我一定要变强。",
         delivery: "dialogue",
-        matchedPanelId: "panel-2",
+        matchedPanelId: "panel-0",
       }),
       expect.objectContaining({
         lineIndex: 1,
@@ -286,7 +260,7 @@ describe("scene storyboard runtime", () => {
     ]);
   });
 
-  it("gives a speaker change its own visible dialogue panel", () => {
+  it("keeps a two-speaker exchange and its ordered voice ledger together", () => {
     const twoSpeakerClip = {
       ...clip,
       screenplay: JSON.stringify({
@@ -310,11 +284,10 @@ describe("scene storyboard runtime", () => {
       locale: "zh",
     }).map((panel, index) => ({ ...panel, id: `panel-${index}` }));
 
-    expect(panels).toHaveLength(4);
-    expect(panels[2]).toMatchObject({ speakingCharacter: "韩宇", lipSyncText: "父亲，你回来了。" });
-    expect(panels[3]).toMatchObject({ speakingCharacter: "韩子枫", lipSyncText: "我回来了。" });
-    expect(buildScreenplayVoiceLines([twoSpeakerClip], panels).map((line) => line.matchedPanelId))
-      .toEqual(["panel-2", "panel-3"]);
+    expect(panels).toHaveLength(1);
+    expect(panels[0]).toMatchObject({ speakingCharacter: null, lipSyncText: null });
+    expect(buildScreenplayVoiceLines([twoSpeakerClip], panels).map(line => [line.matchedPanelId, line.speaker, line.content]))
+      .toEqual([["panel-0", "韩宇", "父亲，你回来了。"], ["panel-0", "韩子枫", "我回来了。"]]);
   });
 
   it("splits long speech into separate short lip sync shots", () => {
@@ -333,6 +306,7 @@ describe("scene storyboard runtime", () => {
       }),
     };
     const panels = buildSceneStoryboardPanels([longClip], {
+      shotRange: { minDurationSeconds: 4, maxDurationSeconds: 5 },
       artStyle: "中国水墨动画风格",
       productionSpec: "约120秒，16:9",
       visualRules: "冷调青蓝光影",
@@ -341,7 +315,7 @@ describe("scene storyboard runtime", () => {
     }).map((panel, index) => ({ ...panel, id: `panel-${index}` }));
     const dialoguePanels = panels.filter((panel) => panel.lipSyncText);
     expect(dialoguePanels.length).toBeGreaterThan(1);
-    expect(dialoguePanels.every((panel) => panel.durationSeconds <= 5)).toBe(true);
+    expect(dialoguePanels.every((panel) => panel.durationSeconds >= 4 && panel.durationSeconds <= 5)).toBe(true);
     expect(dialoguePanels.map((panel) => panel.lipSyncText).join("")).toBe(longLine);
     expect(buildScreenplayVoiceLines([longClip], panels)
       .filter((line) => line.delivery === "dialogue")
@@ -364,7 +338,7 @@ describe("scene storyboard runtime", () => {
       source: "local-production-script",
       clipCount: 1,
       sceneCount: 1,
-      panelCount: 3,
+      panelCount: 1,
       voiceLineCount: 2,
       promptTraces: [],
     });
@@ -372,7 +346,7 @@ describe("scene storyboard runtime", () => {
       "user-1",
       "project-1",
       "episode-1",
-      expect.objectContaining({ status: "ready", preserveImagePrompts: false }),
+      expect.objectContaining({ status: "ready", preserveImagePrompts: false, archivePrevious: true }),
     );
     expect(hooks.persistArtifact).toHaveBeenCalledWith(
       "storyboard.scenes",
@@ -381,7 +355,7 @@ describe("scene storyboard runtime", () => {
     );
     expect(storyClipUpdate).toHaveBeenCalledWith({
       where: { id: "clip-1" },
-      data: { status: "storyboard_ready", shotCount: 3 },
+      data: { status: "storyboard_ready", shotCount: 1 },
     });
     expect(voiceLineCreate).toHaveBeenCalledTimes(2);
     expect(voiceLineCreate).toHaveBeenCalledWith({
@@ -389,7 +363,7 @@ describe("scene storyboard runtime", () => {
           episodeId: "episode-1",
           speaker: "韩宇",
           content: "我一定要变强。",
-          matchedPanelId: "panel-2",
+          matchedPanelId: "panel-0",
       }),
     });
     expect(voiceLineCreate).toHaveBeenCalledWith({
@@ -400,5 +374,27 @@ describe("scene storyboard runtime", () => {
           matchedPanelId: "panel-0",
       }),
     });
+  });
+
+  it("selects the project model over the first video option and invalidates stale local plans", async () => {
+    channelFindMany.mockResolvedValue([{
+      id: "channel", protocol: "autodl-comfyui",
+      models: ["minimax_h3_lightx2v_v5_15s", "minimax_h3_lightx2v_v5"].map(modelId => ({
+        modelId, modelType: "video", capabilitiesJson: "{}",
+      })),
+    }]);
+    const input = { projectId: "project-1", episodeId: "episode-1" };
+    const hooks = { assertActive: async () => {}, persistArtifact: async () => {} };
+    const previous = await buildEpisodeStoryboard("user-1", input, hooks);
+    expect(previous.panelCount).toBe(1);
+    getStoryboard.mockResolvedValue({ sourceHash: previous.sourceHash });
+    episodeFindFirst.mockResolvedValue({
+      novelText: productionScript,
+      project: { config: { artStyle: "chinese-ink", videoModel: "channel::minimax_h3_lightx2v_v5" } },
+    });
+    const result = await buildEpisodeStoryboard("user-1", input, hooks);
+    expect(result.panelCount).toBe(2);
+    expect(result.sourceHash).not.toBe(previous.sourceHash);
+    expect(saveStoryboard.mock.calls[1][3].preserveImagePrompts).toBe(false);
   });
 });

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const episodeCount = vi.hoisted(() => vi.fn());
 const storyboardUpsert = vi.hoisted(() => vi.fn());
+const lockBoard = vi.hoisted(() => vi.fn());
+const findBoard = vi.hoisted(() => vi.fn());
+const createRevision = vi.hoisted(() => vi.fn());
 const storyClipCount = vi.hoisted(() => vi.fn());
 const storyboardPanelFindMany = vi.hoisted(() => vi.fn());
 const storyboardPanelUpdateMany = vi.hoisted(() => vi.fn());
@@ -16,9 +19,12 @@ vi.mock("@/lib/server/prisma", () => ({
     $transaction: async (callback: (tx: unknown) => Promise<unknown>) =>
       callback({
         storyboard: {
+          updateMany: lockBoard,
+          findFirst: findBoard,
           upsert: storyboardUpsert,
           findUniqueOrThrow: storyboardFindUniqueOrThrow,
         },
+        productionDeliverable: { create: createRevision },
         storyClip: { count: storyClipCount },
         storyboardPanel: {
           findMany: storyboardPanelFindMany,
@@ -75,6 +81,22 @@ beforeEach(() => {
 });
 
 describe("storyboard persistence", () => {
+  it("archives the locked plan with selections before a replan, never on a stale write", async () => {
+    const previous = { ...storyboardRow(), version: 6, panels: [{ id: "original", videoAssetId: "video" }] };
+    findBoard.mockResolvedValue(previous);
+    lockBoard.mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
+    const replan = () => saveStoryboard("owner", "project", "episode", {
+      expectedVersion: 6, archivePrevious: true, panels: [{ panelIndex: 0 }],
+    });
+    await expect(replan()).rejects.toThrow("分镜已在其他页面更新");
+    expect(createRevision).not.toHaveBeenCalled();
+    await replan();
+    expect(createRevision).toHaveBeenCalledWith({ data: expect.objectContaining({
+      userId: "owner", projectId: "project", episodeId: "episode", version: 6,
+      payload: expect.objectContaining({ panels: previous.panels }),
+    }) });
+    expect(createRevision).toHaveBeenCalledBefore(storyboardUpsert);
+  });
   it("keeps a panel id stable by clip-local identity", async () => {
     await saveStoryboard("user-1", "project-1", "episode-1", {
       status: "ready",

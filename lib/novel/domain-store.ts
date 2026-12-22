@@ -7,6 +7,7 @@ import {
   sanitizeCanonicalSummary,
 } from "@/lib/assets/canonical-summary";
 import { prisma } from "@/lib/server/prisma";
+import { archiveStoryboard } from "./storyboard-history";
 import { markAssetDependentPanelsStale, type ChangedProjectAsset } from "@/lib/media/asset-dependencies";
 import { spatialAuditSchema } from "@/lib/media/visual-review-contract";
 import type {
@@ -154,6 +155,7 @@ export async function saveStoryboard(
   episodeId: string,
   input: {
     expectedVersion?: number | null;
+    archivePrevious?: boolean;
     status?: string;
     sourceHash?: string | null;
     preserveImagePrompts?: boolean;
@@ -212,6 +214,8 @@ export async function saveStoryboard(
       });
       if (!locked.count)
         throw new Error("分镜已在其他页面更新，请重新加载后再保存");
+      if (input.archivePrevious)
+        await archiveStoryboard(tx, { userId, projectId, episodeId });
     }
     const clipIds = Array.from(
       new Set(

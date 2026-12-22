@@ -34,18 +34,23 @@ export async function PUT(request: Request, context: Context) {
   const body = await readObject(request);
   if (!Array.isArray(body.panels) || body.panels.some((panel) => !isPanelInput(panel)))
     return attachSessionCookie(Response.json({ message: "分镜或提示词设计数据无效，未保存任何修改" }, { status: 400 }), sessionId);
-  const panels = Array.isArray(body.panels)
-    ? body.panels.filter(isPanelInput)
-    : [];
-  const storyboard = await saveStoryboard(user.id, projectId, episodeId, {
-    expectedVersion:
-      typeof body.expectedVersion === "number"
-        ? body.expectedVersion
-        : undefined,
-    status: typeof body.status === "string" ? body.status : undefined,
-    sourceHash: typeof body.sourceHash === "string" ? body.sourceHash : null,
-    panels,
-  });
+  if (body.expectedVersion != null && !Number.isSafeInteger(body.expectedVersion))
+    return attachSessionCookie(Response.json({ message: "分镜版本无效" }, { status: 400 }), sessionId);
+  let storyboard;
+  try {
+    storyboard = await saveStoryboard(user.id, projectId, episodeId, {
+      expectedVersion: body.expectedVersion as number | null | undefined,
+      status: typeof body.status === "string" ? body.status : undefined,
+      sourceHash: typeof body.sourceHash === "string" ? body.sourceHash : null,
+      panels: body.panels.filter(isPanelInput),
+    });
+  } catch (error) {
+    if (error instanceof Error && (error.message.includes("分镜已在其他页面更新") ||
+      ("code" in error && error.code === "P2002"))) {
+      return attachSessionCookie(Response.json({ message: "分镜已更新，请刷新后再保存" }, { status: 409 }), sessionId);
+    }
+    throw error;
+  }
   if (!storyboard)
     return attachSessionCookie(
       Response.json({ message: "剧集不存在" }, { status: 404 }),

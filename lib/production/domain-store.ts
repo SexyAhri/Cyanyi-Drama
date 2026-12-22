@@ -270,16 +270,25 @@ export async function getProductionProjectData(
   projectId: string,
   episodeId: string,
 ) {
-  const [props, clips, voiceLines, audioTracks, editorProject] =
+  const [props, clips, voiceLines, audioTracks, editorProject, panels] =
     await Promise.all([
     listProductionProps(userId, projectId),
     listProductionClips(userId, projectId, episodeId),
     listVoiceLines(userId, projectId, episodeId),
     listEpisodeAudioTracks(userId, projectId, episodeId),
     getEditorProject(userId, projectId, episodeId),
+    prisma.storyboardPanel.findMany({
+      where: { storyboard: { episodeId, projectId, project: { userId } }, clipId: { not: null } },
+      select: { id: true, clipId: true, panelIndex: true },
+      orderBy: { panelIndex: "asc" },
+    }),
   ]);
   if (!props || !clips) return null;
-  return { props, clips, voiceLines, audioTracks, editorProject };
+  const byClip = new Map(clips.map(clip => [clip.id, { ...clip, storyboardPanels: [] as { id: string; panelIndex: number }[] }]));
+  for (const { id, clipId, panelIndex } of panels) {
+    if (clipId) byClip.get(clipId)?.storyboardPanels.push({ id, panelIndex });
+  }
+  return { props, clips: Array.from(byClip.values()), voiceLines, audioTracks, editorProject };
 }
 
 export async function listVoiceLines(

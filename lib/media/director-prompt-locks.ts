@@ -1,5 +1,6 @@
 import { DEFAULT_SOUND_POLICY, soundPolicyInstructions, type SoundPolicy, type ConfiguredSpeechLine } from "@/lib/production-configuration/contract";
 import { currentProductionConfiguration } from "@/lib/production-configuration/context";
+import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-contract";
 
 export type VideoSpeechLine = {
   speaker: string;
@@ -10,19 +11,24 @@ export type VideoSpeechLine = {
   endSeconds?: number;
 };
 
-/** Compile approved sound without inventing spoken story text. */
-export function lockVideoAudioPerformance(
-  prompt: string,
-  input: {
-    speakingCharacter?: string | null;
-    lipSyncText?: string | null;
-    voiceoverText?: string | null;
-    voiceoverCharacter?: string | null;
-    voiceLines?: readonly VideoSpeechLine[];
-    locale?: "zh" | "en";
-    soundPolicy?: SoundPolicy;
-  } = {},
-) {
+const soundBlock = /(?:\r?\n|^)(?:【声音与台词】|\[Sound and speech\])\r?\n[\s\S]*?(?:【声音与台词结束】|\[End sound and speech\])/gu;
+
+export function visualVideoPrompt(prompt: string) {
+  return prompt.replace(soundBlock, "").trim();
+}
+
+export type VideoAudioInput = {
+  speakingCharacter?: string | null;
+  lipSyncText?: string | null;
+  voiceoverText?: string | null;
+  voiceoverCharacter?: string | null;
+  voiceLines?: readonly VideoSpeechLine[];
+  locale?: "zh" | "en";
+  soundPolicy?: SoundPolicy;
+};
+
+/** Resolve the authoritative lines before slicing a legacy shot into requests. */
+export function resolveVideoAudio(prompt: string, input: VideoAudioInput) {
   const en = input.locale === "en";
   const policy = input.soundPolicy ?? currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY;
   const lines = [...(policy.speechLines ?? input.voiceLines ?? [])];
@@ -44,41 +50,54 @@ export function lockVideoAudioPerformance(
       content: voiceover,
       delivery: input.voiceoverCharacter ? "inner_monologue" : "voiceover",
     });
-  const sanitized = removeLegacySilentVideoInstructions(prompt);
-  const contract = /(?:\n|^)(?:【声音与台词】|\[Sound and speech\])\n[\s\S]*?(?:【声音与台词结束】|\[End sound and speech\])/gu;
   // Recover approved lines, including multiline dialogue, from standalone
   // canvas prompts when they are recompiled under another published policy.
-  if (!lines.length && !policy.speechLines) for (const block of sanitized.match(contract) ?? []) {
+  if (!lines.length && !policy.speechLines) for (const block of prompt.match(soundBlock) ?? []) {
     const patterns = [
-      /(?:^|\n)([^\n]+?)(逐字说出原文对白一次|以心声／内心独白逐字朗读原文一次|以画外音／旁白逐字朗读原文一次)：“([\s\S]*?)”。/gu,
-      /(?:^|\n)([^\n]+?) (speaks the original dialogue|delivers inner monologue|delivers off-screen narration) exactly once: “([\s\S]*?)”\./gu,
+      /(?:^|\n)([^\n]+?)(（对白）|（心声）|（旁白）| \((?:dialogue|inner monologue|narration)\))?[：:] ?“([\s\S]*?)”(?=[；;\r\n]|$)/gu,
+      /(?:^|\n)([^\n]+?)(逐字说出原文对白一次|以心声／内心独白逐字朗读原文一次|以画外音／旁白逐字朗读原文一次)：“([\s\S]*?)”(?=[。；])/gu,
+      /(?:^|\n)([^\n]+?) (speaks the original dialogue|delivers inner monologue|delivers off-screen narration) exactly once: “([\s\S]*?)”(?=[.;])/gu,
     ];
-    for (const pattern of patterns) for (const match of block.matchAll(pattern))
-      lines.push({ speaker: match[1], content: match[3], delivery: /对白|dialogue/u.test(match[2]) ? "dialogue" : /心声|inner monologue/u.test(match[2]) ? "inner_monologue" : "voiceover" });
+    const matches = patterns.flatMap(pattern => [...block.matchAll(pattern)]).sort((a, b) => a.index - b.index);
+    for (const [, speaker, delivery, content] of matches) {
+      if (!delivery && !/^(旁白|画外音)$/u.test(speaker)) continue;
+      lines.push({ speaker, content, delivery: /对白|dialogue/u.test(delivery) ? "dialogue" : /心声|inner monologue/u.test(delivery) ? "inner_monologue" : "voiceover" });
+    }
   }
+  return { lines, policy };
+}
+
+/** Compile approved sound without inventing spoken story text. */
+export function lockVideoAudioPerformance(prompt: string, input: VideoAudioInput = {}) {
+  const { lines, policy } = resolveVideoAudio(prompt, input);
+  const en = input.locale === "en";
+  const base = removeLegacySilentVideoInstructions(visualVideoPrompt(prompt));
   const sound = soundPolicyInstructions(policy, en ? "en" : "zh");
-  const spoken = lines.filter((line) => policy.mode === "native" && line.content.trim() &&
-    (line.delivery === "dialogue" ? policy.dialogue : line.delivery === "inner_monologue" ? policy.innerMonologue : policy.voiceover)).map((line) => {
-    const timing = soundCueTiming(line, en);
-    const text = `“${line.content}”${timing}${line.direction ? (en ? "; performance: " : "；表演要求：") + line.direction : ""}`;
-    if (line.delivery === "dialogue")
-      return en
-        ? `${line.speaker} speaks the original dialogue exactly once: ${text}. Synchronize their mouth movements to their voice; listeners react without speaking.`
-        : `${line.speaker}逐字说出原文对白一次：${text}。该角色口型与发声同步，其他人物倾听或回应，不做说话口型。`;
-    const inner = line.delivery === "inner_monologue";
-    return en
-      ? `${line.speaker} delivers ${inner ? "inner monologue" : "off-screen narration"} exactly once: ${text}. This is off-screen audio, not visible speech; visible characters do not lip-sync to it.`
-      : `${line.speaker}以${inner ? "心声／内心独白" : "画外音／旁白"}逐字朗读原文一次：${text}。声音来自画外，画面人物不对这段声音做口型，自然保持表情与身体动作。`;
+  const enabled = lines.filter((line) => policy.mode === "native" && line.content.trim() &&
+    (line.delivery === "dialogue" ? policy.dialogue : line.delivery === "inner_monologue" ? policy.innerMonologue : policy.voiceover));
+  // Do not echo dialogue already spoken verbatim, in order, in a hand-written shot.
+  const inline = enabled.length > 0 && enabled.every(line => line.delivery === "dialogue" &&
+    !line.direction && !soundCueTiming(line, en) && base.includes(line.content)) &&
+    !validateSceneDialoguePrompt(base, enabled).length;
+  const spoken = inline ? [] : enabled.map((line) => {
+    const delivery = line.delivery === "dialogue" ? (en ? "dialogue" : "对白")
+      : line.delivery === "inner_monologue" ? (en ? "inner monologue" : "心声") : (en ? "narration" : "旁白");
+    const unnamedNarration = line.delivery === "voiceover" && /^(旁白|画外音)$/u.test(line.speaker);
+    const label = en ? `${line.speaker} (${delivery}): ` : unnamedNarration ? `${line.speaker}：` : `${line.speaker}（${delivery}）：`;
+    const direction = line.direction ? (en ? "; performance: " : "；表演要求：") + line.direction : "";
+    return `${label}“${line.content}”${soundCueTiming(line, en)}${direction}`;
   });
-  const base = sanitized.replace(contract, "").trim();
   return [
     base,
     en ? "[Sound and speech]" : "【声音与台词】",
     ...spoken,
-    ...(policy.mode === "native" && (policy.dialogue || policy.voiceover || policy.innerMonologue) ? (policy.voiceProfiles ?? []).map(profile =>
-      en ? `${profile.speaker}: language ${profile.language || "follow approved speech"}; voice and performance ${profile.direction || "keep consistent"}.`
-        : `${profile.speaker}：语言 ${profile.language || "沿用已确认台词"}；声音与表演 ${profile.direction || "保持一致"}。`,
-    ) : []),
+    ...(policy.mode === "native" && (policy.dialogue || policy.voiceover || policy.innerMonologue) ? (policy.voiceProfiles ?? []).map(profile => {
+      const directions = [
+        profile.language && (en ? "Language " : "语言 ") + profile.language,
+        profile.direction,
+      ].filter(Boolean);
+      return directions.length ? profile.speaker + (en ? ": " : "：") + directions.join(en ? ", " : "，") : "";
+    }) : []),
     ...(policy.mode === "native" && policy.effects ? (policy.effectCues ?? []).map(cue =>
       (en ? "Action sound: " : "动作音效：") + cue.description + soundCueTiming(cue, en),
     ) : []),

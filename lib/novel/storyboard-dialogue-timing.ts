@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { storyboardPlanningSchema } from "@/lib/prompts/schemas";
+import { storyboardPlanningSchema, type ScreenplayConversion } from "@/lib/prompts/schemas";
 import { estimateSpeechDurationSeconds } from "@/lib/prompts/validators";
 
 type StoryboardPlanning = z.infer<typeof storyboardPlanningSchema>;
@@ -8,6 +8,48 @@ type StoryboardPanel = StoryboardPlanning["panels"][number];
 
 export const STORYBOARD_DIALOGUE_TIMING_VERSION = 1;
 export const MAX_STORYBOARD_SHOT_SECONDS = 15;
+
+const directorLedger = z.object({
+  dialogueLedger: z.array(z.object({ sourceId: z.string(), content: z.string().min(1) })),
+});
+
+/** Recover exact turns from the approved script, including identical replies and lines spanning segments. */
+export function directorVoiceSegments<T extends { panelIndex: number; worldContext?: unknown }>(
+  clipId: string,
+  screenplay: ScreenplayConversion,
+  panels: T[],
+) {
+  if (!panels.length) return null;
+  const sources = screenplay.scenes.flatMap((scene, sceneIndex) =>
+    scene.content.flatMap((line, index) => line.type === "action" ? [] : [{
+      id: `${clipId}:${sceneIndex}:${index}`,
+      text: line.type === "dialogue" ? line.lines : line.text,
+      speaker: line.character ?? "旁白",
+      delivery: line.type === "dialogue" ? "dialogue" as const
+        : line.character ? "inner_monologue" as const : "voiceover" as const,
+      emotionPrompt: line.type === "dialogue" ? line.parenthetical ?? null : null,
+    }]),
+  );
+  const segments = [];
+  let position = 0;
+  let consumed = "";
+  for (const panel of [...panels].sort((a, b) => a.panelIndex - b.panelIndex)) {
+    const ledger = directorLedger.safeParse(panel.worldContext);
+    if (!ledger.success) return null;
+    for (const turn of ledger.data.dialogueLedger) {
+      const source = sources[position];
+      if (!source || turn.sourceId !== source.id || !source.text.startsWith(consumed + turn.content)) return null;
+      segments.push({ panel, sourceId: source.id, speaker: source.speaker, delivery: source.delivery,
+        emotionPrompt: source.emotionPrompt, content: turn.content, emotionStrength: 0.5 });
+      consumed += turn.content;
+      if (consumed === source.text) {
+        position++;
+        consumed = "";
+      }
+    }
+  }
+  return position === sources.length ? segments : null;
+}
 
 export function normalizeStoryboardDialogueTiming(
   planning: StoryboardPlanning,

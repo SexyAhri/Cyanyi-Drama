@@ -170,7 +170,9 @@ export function StoryboardProgressPanel({
                       ? t("已生成 · 待复核", "Generated · needs review")
                       : item.reviewState === "pending"
                         ? t("已生成 · 待汇总审核", "Generated · review pending")
-                        : t("已生成 · 审核通过", "Generated · reviewed")}
+                        : item.reviewState === "skipped"
+                          ? t("已生成", "Generated")
+                          : t("已生成 · 审核通过", "Generated · reviewed")}
                   </span>
                 </span>
               </button>

@@ -26,6 +26,16 @@ beforeEach(() => {
 });
 
 describe("image preview submission contract", () => {
+  it("uses the primary name ahead of aliases and never sends a partial or ambiguous alias", async () => {
+    const person = (name: string, aliases: string[]) => ({
+      name, aliases: JSON.stringify(aliases), visualProfileJson: null, appearances: [{ imageAsset: reference(name) }],
+    });
+    const other = [person("B", ["A"]), person("C", ["A"]), person("D", ["AA"])];
+    mocks.characters.mockResolvedValue([...other, person("A", [])]);
+    expect((await previewStoryboardPanelPrompt({ ...input, kind: "image" })).references?.map(r => r.assetId)).toEqual(["A"]);
+    mocks.characters.mockResolvedValue(other);
+    expect((await previewStoryboardPanelPrompt({ ...input, kind: "image" })).references).toEqual([]);
+  });
   it("returns complete image parameters/references and submits the unchanged approved request", async () => {
     const preview = await previewStoryboardPanelPrompt({ ...input, kind: "image" });
     expect(preview.requestHash).toMatch(/^[a-f0-9]{64}$/);

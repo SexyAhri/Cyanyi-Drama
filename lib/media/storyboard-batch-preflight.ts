@@ -146,10 +146,11 @@ export async function preflightStoryboardBatch(input: {
     const { preview } = item;
     if (!preview || item.issues.some((issue) => issue.blocking)) continue;
     if (input.kind === "video") {
-      billableRequests.push(...(preview.segments?.length ? preview.segments : [{ durationSeconds: 5, prompt: preview.finalPrompt }]).map((segment) => ({
+      const durations = preview.parameters?.durations;
+      billableRequests.push(...(preview.segments?.length ? preview.segments : [{ durationSeconds: 5, prompt: preview.finalPrompt }]).map((segment, index) => ({
         ...preview.parameters,
         prompt: segment.prompt,
-        duration: `${segment.durationSeconds}s`,
+        duration: Array.isArray(durations) && durations[index] ? durations[index] : `${segment.durationSeconds}s`,
       })));
     } else {
       billableRequests.push({ ...preview.parameters, prompt: preview.finalPrompt, count: input.mediaDefaults.imageGenerationCount ?? 1 });

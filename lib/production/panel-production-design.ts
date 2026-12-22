@@ -69,18 +69,22 @@ export const SceneContinuitySchema = z.object({
 });
 
 export function validatePanelProductionDesign(
-  design: PanelProductionDesign,
+  design: Pick<PanelProductionDesign, "motionBeats"> &
+    Partial<Pick<PanelProductionDesign, "acting" | "vfxCues" | "sfxCues">>,
   duration: number,
   characters: string[],
+  options?: { allowPartialActing?: boolean },
 ) {
   const errors: string[] = [];
-  const names = design.acting.map((actor) => actor.name);
+  const names = design.acting?.map((actor) => actor.name) ?? [];
   if (
     new Set(names).size !== names.length ||
     names.some((name) => !characters.includes(name)) ||
-    characters.some((name) => !names.includes(name))
+    (!options?.allowPartialActing && characters.some((name) => !names.includes(name)))
   )
-    errors.push("acting must cover each visible character exactly once");
+    errors.push(options?.allowPartialActing
+      ? "acting may only name visible characters, at most once each"
+      : "acting must cover each visible character exactly once");
   let end = 0;
   for (const beat of design.motionBeats) {
     if (
@@ -93,10 +97,10 @@ export function validatePanelProductionDesign(
   }
   if (Math.abs(end - duration) > 0.01)
     errors.push("motionBeats must end at the declared duration");
-  if (design.vfxCues.some((cue) => cue.atSecond > duration))
+  if (design.vfxCues?.some((cue) => cue.atSecond > duration))
     errors.push("VFX cue exceeds duration");
   if (
-    design.sfxCues.some(
+    design.sfxCues?.some(
       (cue) => cue.endSecond <= cue.startSecond || cue.endSecond > duration,
     )
   )
@@ -104,7 +108,7 @@ export function validatePanelProductionDesign(
   return errors;
 }
 
-export const PANEL_PRODUCTION_DESIGN_INSTRUCTIONS = `Include productionDesign using the provided schema. It supplies the existing storyboard editor's photography, acting, startState, motionBeats, worldContext, vfxCues and sfxCues.
+export const PANEL_PRODUCTION_DESIGN_INSTRUCTIONS = `Stage each scene from continuity.startState. Use that moment for the image and the start of motion. Do not repeat it in productionDesign.
 Design actionable camera position, focal length, composition/blocking, lighting, depth of field and color tone, consistent with the image/video prompts. These are proposed directing choices, not claims quoted from the screenplay.
 acting must cover every visible character exactly once, with emotion, action and visible expression. Empty acting is allowed only when no character is visible.
 motionBeats must cover the declared duration continuously from 0, without gaps or overlaps, and agree with the video prompt.

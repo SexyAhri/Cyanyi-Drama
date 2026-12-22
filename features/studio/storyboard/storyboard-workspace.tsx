@@ -12,7 +12,7 @@ import {
   Merge,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -41,6 +41,7 @@ import {
 } from "../api";
 import { StatusIndicator } from "../components/status-indicator";
 import { ModelSelect } from "../components/model-select";
+import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { getStudioCopy } from "../i18n";
 import {
   getWorkflowForStage,
@@ -55,15 +56,20 @@ import type {
   WorkspaceSnapshot,
   StudioModelOption,
 } from "../types";
+import { shotDialogue } from "../shots/shot-view-model";
+import { AddShotDialog } from "./add-shot-dialog";
 import { PanelEditorDialog } from "./panel-editor-dialog";
 import { DirectorReviewPanel } from "./director-review-panel";
 import { StoryboardProgressPanel } from "./storyboard-progress-panel";
+import { StoryboardHistory } from "./storyboard-history";
+import { ReplanPrice } from "./replan-price";
 import {
-  isPackageSceneDraft as isPackageSceneDraftModel,
   getPanelContinuityIssues,
   mergeStoryboardPanelWithNext,
   replaceStoryboardPanel,
   splitStoryboardPanel,
+  storyboardMergeIssue,
+  storyboardSplitIssue,
 } from "./storyboard-view-model";
 import {
   getPrevisReadiness,
@@ -74,6 +80,9 @@ import {
 
 export function StoryboardWorkspace({
   focusedPanelId,
+  onPanelChange,
+  onProduce,
+  onConfigure,
   analysisModelId,
   models,
   onAnalysisModelChange,
@@ -84,6 +93,9 @@ export function StoryboardWorkspace({
   snapshot,
 }: {
   focusedPanelId?: string;
+  onPanelChange: (id: string) => void;
+  onProduce: (id: string) => void;
+  onConfigure: () => void;
   analysisModelId: string;
   models: StudioModelOption[];
   onAnalysisModelChange: (id: string) => void;
@@ -94,6 +106,7 @@ export function StoryboardWorkspace({
   snapshot: WorkspaceSnapshot;
 }) {
   const copy = getStudioCopy(locale);
+  const { confirm, confirmationDialog } = useStudioConfirmation(locale);
   const cacheRevision = useStudioCacheRevision();
   const cacheUrl = `/api/projects/${encodeURIComponent(snapshot.project.id)}/episodes/${encodeURIComponent(episode.id)}/storyboard`;
   const [data, setData] = useState<StudioStoryboardData | null>(
@@ -102,12 +115,12 @@ export function StoryboardWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(() => !peekStudioCache(cacheUrl));
   const [isActing, setIsActing] = useState(false);
-  const [selectedPanelId, setSelectedPanelId] = useState("");
+
+  const [reviewStoryboard, setReviewStoryboard] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [replanConfirmOpen, setReplanConfirmOpen] = useState(false);
-  useEffect(() => {
-    if (focusedPanelId) setSelectedPanelId(focusedPanelId);
-  }, [focusedPanelId]);
+  const analysisModel = models.find(item => item.id === analysisModelId);
+
   const projectId = snapshot.project.id;
   const workflows = snapshot.workflows.filter(
     (workflow) => workflow.episodeId === episode.id,
@@ -176,9 +189,8 @@ export function StoryboardWorkspace({
     () => data?.storyboard?.panels ?? [],
     [data?.storyboard?.panels],
   );
-  const isPackageSceneDraft = isPackageSceneDraftModel(panels);
   const selectedPanel =
-    panels.find((panel) => panel.id === selectedPanelId) ?? panels[0];
+    panels.find((panel) => panel.id === focusedPanelId) ?? panels[0];
   const durationSeconds =
     Math.round(
       panels.reduce((sum, panel) => sum + (panel.durationSeconds ?? 0), 0) * 10,
@@ -187,23 +199,12 @@ export function StoryboardWorkspace({
   const missingDurations = panels.filter(
     (panel) => !panel.durationSeconds,
   ).length;
-  const showProgress =
+  const hasProgress =
     !!data?.progress &&
     (progressActive ||
-      data.progress.completedPanels > 0 ||
-      data.progress.status === "paused") &&
-    !showSaved;
-  const focusedOnce = useRef("");
-  useEffect(() => {
-    if (
-      focusedPanelId &&
-      focusedOnce.current !== focusedPanelId &&
-      panels.some((panel) => panel.id === focusedPanelId)
-    ) {
-      focusedOnce.current = focusedPanelId;
-      setSelectedPanelId(focusedPanelId);
-    }
-  }, [focusedPanelId, panels]);
+      (data.progress.completedPanels > 0 && data.progress.status !== "succeeded") ||
+      data.progress.status === "paused");
+  const showProgress = hasProgress && (!showSaved || !panels.length);
 
   useEffect(() => {
     onContextChange(
@@ -213,6 +214,7 @@ export function StoryboardWorkspace({
             kind: "panel",
             label: `${copy.panel} ${String(selectedPanel.panelIndex + 1).padStart(2, "0")}`,
             metadata: {
+              clipId: selectedPanel.clipId,
               duration: selectedPanel.durationSeconds ?? 0,
               shotType: selectedPanel.shotType ?? "",
             },
@@ -220,16 +222,6 @@ export function StoryboardWorkspace({
         : undefined,
     );
   }, [copy.panel, onContextChange, selectedPanel, showProgress]);
-
-  useEffect(() => {
-    if (!panels.length) {
-      setSelectedPanelId("");
-      return;
-    }
-    if (!panels.some((panel) => panel.id === selectedPanelId)) {
-      setSelectedPanelId(panels[0].id);
-    }
-  }, [panels, selectedPanelId]);
 
   async function refreshAll() {
     await Promise.all([load(), onRefresh()]);
@@ -244,7 +236,7 @@ export function StoryboardWorkspace({
   }
 
   async function runWorkflow() {
-    const model = models.find((item) => item.id === analysisModelId);
+    const model = analysisModel;
     if (!model) {
       toast.error(
         locale === "zh-CN"
@@ -262,6 +254,7 @@ export function StoryboardWorkspace({
           locale: locale === "en" ? "en" : "zh",
           channelId: model.channelId,
           model: model.modelId,
+          options: { reviewStoryboard },
         },
       );
       toast.success(result.reused ? copy.workflowReused : copy.workflowStarted);
@@ -278,7 +271,7 @@ export function StoryboardWorkspace({
   }
 
   async function controlWorkflow(
-    action: "cancel" | "retry" | "pause" | "resume",
+    action: "cancel" | "continue" | "pause" | "resume",
   ) {
     if (!workflow) return;
     setIsActing(true);
@@ -296,8 +289,50 @@ export function StoryboardWorkspace({
     }
   }
 
+  async function addShot(prompt: string, durationSeconds: number) {
+    const existing = data?.storyboard;
+    const panelIndex = panels.reduce(
+      (next, panel) => Math.max(next, panel.panelIndex + 1),
+      0,
+    );
+    const result = await saveStudioStoryboard(projectId, episode.id, {
+      expectedVersion: existing?.version ?? null,
+      status: existing?.status ?? "review_required",
+      sourceHash: existing?.sourceHash ?? null,
+      panels: [
+        ...panels,
+        {
+          panelIndex,
+          description: prompt,
+          videoPrompt: prompt,
+          durationSeconds,
+        },
+      ],
+    });
+    const next = result.storyboard?.panels.find(
+      (panel) => panel.panelIndex === panelIndex,
+    );
+    if (!next) throw new Error(copy.actionFailed);
+    setData((current) =>
+      current ? { ...current, storyboard: result.storyboard } : result,
+    );
+    onPanelChange(next.id);
+    toast.success(copy.panelSaved);
+    void onRefresh();
+  }
+
   async function savePanel(nextPanel: StudioStoryboardPanel) {
     if (!data?.storyboard) return;
+    const current = data.storyboard.panels.find(
+      (panel) => panel.id === nextPanel.id,
+    );
+    if (!current || current.updatedAt !== nextPanel.updatedAt) {
+      throw new Error(
+        locale === "en"
+          ? "This shot changed. Reopen it before saving."
+          : "镜头已有更新，请重新打开后再编辑。",
+      );
+    }
     return savePanels(
       replaceStoryboardPanel(data.storyboard.panels, nextPanel),
       data.storyboard.status,
@@ -308,7 +343,8 @@ export function StoryboardWorkspace({
     nextPanels: StudioStoryboardPanel[],
     status: string,
   ) {
-    if (!data?.storyboard) return;
+    if (!data?.storyboard) throw new Error(copy.loadFailed);
+    setIsActing(true);
     try {
       const result = await saveStudioStoryboard(projectId, episode.id, {
         status,
@@ -321,31 +357,56 @@ export function StoryboardWorkspace({
       );
       toast.success(copy.panelSaved);
       await onRefresh();
-    } catch (requestError) {
-      toast.error(
-        requestError instanceof Error
-          ? requestError.message
-          : copy.actionFailed,
-      );
-      throw requestError;
+    } finally {
+      setIsActing(false);
     }
   }
 
-  async function splitPanel(panelId: string) {
-    if (!data?.storyboard) return;
-    const panels = splitStoryboardPanel(data.storyboard.panels, panelId);
-    if (!panels) return;
-    await savePanels(panels, "review_required");
-  }
-
-  async function mergePanel(panelId: string) {
-    if (!data?.storyboard) return;
-    const panels = mergeStoryboardPanelWithNext(
-      data.storyboard.panels,
-      panelId,
-    );
-    if (!panels) return;
-    await savePanels(panels, "review_required");
+  async function changeShots(action: "merge" | "split" | "approve") {
+    if (!data?.storyboard || !selectedPanel || isActing) return;
+    const panelId = selectedPanel.id;
+    const index = panels.indexOf(selectedPanel);
+    const changed =
+      action === "merge" ? panels.slice(index, index + 2) : [selectedPanel];
+    if (
+      action !== "approve" &&
+      changed.some(
+        (panel) =>
+          panel.videoAssetId ||
+          panel.lipSyncAssetId ||
+          panel.imageAssetId ||
+          panel.videoSegments.some((segment) => segment.videoAssetId),
+      )
+    ) {
+      if (
+        !(await confirm({
+          title:
+            locale === "en"
+              ? "Change the selected shots?"
+              : "调整已选用素材的镜头？",
+          description:
+            locale === "en"
+              ? "This changes the timing. You may need to select or generate the media again."
+              : "调整会改变镜头时长，可能需要重新选用或生成这些镜头的素材。",
+        }))
+      )
+        return;
+    }
+    const next =
+      action === "split"
+        ? splitStoryboardPanel(panels, panelId)
+        : action === "merge"
+          ? mergeStoryboardPanelWithNext(panels, panelId)
+          : panels;
+    if (!next) return;
+    try {
+      await savePanels(
+        next,
+        action === "approve" ? "ready" : "review_required",
+      );
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : copy.actionFailed);
+    }
   }
 
   if (isLoading && !data) {
@@ -357,41 +418,33 @@ export function StoryboardWorkspace({
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-5 sm:px-7 sm:py-7 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
-      <header className="flex shrink-0 flex-col gap-4 border-b pb-5 2xl:flex-row 2xl:items-end 2xl:justify-between">
-        <div className="min-w-0">
-          <p className="truncate text-xs text-muted-foreground">
-            {String(episode.episodeNumber).padStart(2, "0")} · {episode.name}
-          </p>
-          <div className="mt-1 flex items-center gap-2">
-            <h1 className="break-keep text-xl font-semibold">
-              {copy.storyboardWorkspace}
-            </h1>
-            {workflow &&
-            ["queued", "running", "paused", "canceling"].includes(
-              workflow.status,
-            ) ? (
-              <StatusIndicator
-                locale={locale}
-                status={runtimeStatusToStageStatus(workflow.status)}
-              />
-            ) : panels.length > 0 ? (
-              <Badge variant="outline">
-                {data?.storyboard?.status === "ready"
-                  ? locale === "en"
-                    ? "Confirmed"
-                    : "已确认"
-                  : locale === "en"
-                    ? "Draft awaiting review"
-                    : "草案待确认"}
-              </Badge>
-            ) : (
-              <StatusIndicator locale={locale} status="not_started" />
-            )}
+    <div className="w-full px-3 py-3 sm:px-5 xl:flex xl:h-full xl:min-h-0 xl:flex-col xl:overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b pb-3">
+        {panels.length > 0 && (
+          <div className="mr-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                durationSeconds > targetSeconds &&
+                  "text-amber-700 dark:text-amber-300",
+              )}
+            >
+              {locale === "en"
+                ? `${panels.length} shots · ${durationSeconds}s / ${targetSeconds}s target`
+                : `${panels.length} 镜 · ${durationSeconds} 秒 / 目标 ${targetSeconds} 秒`}
+            </span>
+            {!!missingDurations &&
+              (locale === "en"
+                ? missingDurations + " missing durations"
+                : missingDurations + " 镜未设时长")}
           </div>
-        </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {data?.progress && panels.length > 0 && (
+        )}
+        {workflow && (progressActive || workflow.status === "paused") && (
+          <StatusIndicator
+            locale={locale}
+            status={runtimeStatusToStageStatus(workflow.status)}
+          />
+        )}
+        {hasProgress && panels.length > 0 && (
             <Button
               size="sm"
               variant="outline"
@@ -399,97 +452,98 @@ export function StoryboardWorkspace({
             >
               {showSaved
                 ? locale === "en"
-                  ? "Generation progress"
-                  : "返回生成进度"
+                  ? "Progress"
+                  : "生成进度"
                 : locale === "en"
-                  ? "Previous production shots"
-                  : "查看已有正式分镜"}
+                  ? "Existing shots"
+                  : "查看已有镜头"}
             </Button>
           )}
-          <ModelSelect
-            models={models}
-            value={analysisModelId}
-            onChange={onAnalysisModelChange}
-            placeholder={locale === "zh-CN" ? "导演模型" : "Director model"}
-            className="w-52"
-            disabled={isActing || workflow?.status === "running"}
-          />
+        {models.length > 0 ? (
+          <>
+            <ModelSelect
+              models={models}
+              value={analysisModelId}
+              onChange={onAnalysisModelChange}
+              placeholder={locale === "en" ? "Director model" : "拆镜模型"}
+              className="w-44"
+              disabled={isActing || progressActive}
+            />
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={reviewStoryboard}
+                disabled={isActing || progressActive}
+                onChange={(event) => setReviewStoryboard(event.target.checked)}
+              />
+              {locale === "en"
+                ? "Extra AI review (uses credits)"
+                : "追加 AI 审核（消耗额度）"}
+            </label>
+          </>
+        ) : (
+          <Button size="sm" variant="outline" onClick={onConfigure}>
+            {locale === "en" ? "Configure AI model" : "配置拆镜模型"}
+          </Button>
+        )}
+        {(models.length > 0 ||
+          workflow?.status === "blocked" ||
+          progressActive ||
+          workflow?.status === "paused" ||
+          workflow?.status === "failed") && (
           <WorkflowButtons
-            disabled={isActing || !analysisModelId}
+            disabled={isActing}
             hasWorkflow={panels.length > 0}
-            isPackageSceneDraft={isPackageSceneDraft}
             locale={locale}
             onAction={controlWorkflow}
             onStart={startWorkflow}
             status={workflow?.status}
           />
-        </div>
+        )}
+        <AddShotDialog
+          disabled={isActing || progressActive || !!error || !data}
+          locale={locale}
+          onAdd={addShot}
+        />
+        {data?.storyboard && (
+          <StoryboardHistory
+            disabled={isActing || progressActive}
+            projectId={projectId}
+            episodeId={episode.id}
+            version={data.storyboard.version}
+            locale={locale}
+            onRestored={async () => {
+              setShowSaved(true);
+              await refreshAll();
+            }}
+          />
+        )}
+        {selectedPanel && !showProgress && (
+          <Button size="sm" onClick={() => onProduce(selectedPanel.id)}>
+            <Clapperboard />
+            {locale === "en" ? "Produce shot" : "制作此镜"}
+          </Button>
+        )}
       </header>
-
-      <div className="shrink-0 border-b py-3 text-xs leading-6 text-muted-foreground">
-        {locale === "zh-CN"
-          ? "统一导演流程适用于原著改编和原创剧本：结构化剧本 → 按场次拆镜与表演设计 → 整集时长及对白校验 → 汇总审核与定向修复 → 分镜确认。镜头数量随剧情和演出需要变化，不按来源固定。"
-          : "The same director flow handles adapted and original screenplays: structured screenplay → scene based shot planning → episode duration and dialogue checks → review and targeted repair → confirmation. Shot count follows the story and performance, not its source."}
-      </div>
-      {data?.storyboard?.status === "director_review_required" ? (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b py-3 text-sm">
-          <p className="text-destructive">
-            {isPackageSceneDraft
-              ? locale === "zh-CN"
-                ? "当前是原创策划包按场景生成的分镜草稿，不等同于正式拆镜。推荐使用统一 AI 导演流程按动作与对白拆分并校验整集时长；这会消耗所选模型用量。也可保留草稿直接制作。"
-                : "These are original package scene drafts, not a director-planned shot list. Run the shared AI director to split action and dialogue and validate episode duration; this uses the selected model. You may also produce from these drafts as-is."
-              : locale === "zh-CN"
-                ? "请检查整集时长、对白完整性和镜头连续性。需要统一导演拆镜时使用上方 AI 操作；确认后可进入媒体制作。"
-                : "Review episode duration, dialogue coverage and continuity. Use the shared AI director above to replan, or confirm this shot plan for media production."}
-          </p>
+      {data?.storyboard?.status === "director_review_required" && (
+        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b py-2 text-xs">
+          {locale === "en"
+            ? "Check timing and dialogue, or try the shot now."
+            : "建议核对时长和对白，也可直接试拍。"}
           <Button
             variant="outline"
             size="sm"
-            disabled={isActing}
-            onClick={() => void savePanels(panels, "ready")}
+            disabled={isActing || progressActive}
+            onClick={() => void changeShots("approve")}
           >
-            {isPackageSceneDraft
-              ? locale === "zh-CN"
-                ? "保留场景草稿并继续制作"
-                : "Use scene drafts as-is"
-              : locale === "zh-CN"
-                ? "已检查，确认分镜"
-                : "Confirm reviewed storyboard"}
+            {locale === "en" ? "Mark reviewed" : "标记已核对"}
           </Button>
         </div>
-      ) : null}
+      )}
       <DirectorReviewPanel
         value={selectedPanel?.actingNotes?.directorReview}
         locale={locale}
       />
-      {panels.length > 0 && (
-        <div className="shrink-0 space-y-2 border-b py-3 text-xs">
-          <p>
-            {isPackageSceneDraft
-              ? locale === "en"
-                ? `${panels.length} scene drafts · ${durationSeconds}s / ${targetSeconds}s target · not yet expanded into final shots`
-                : `${panels.length} 个场景草稿 · ${durationSeconds} 秒 / 目标 ${targetSeconds} 秒 · 尚未拆成正式镜头`
-              : locale === "en"
-                ? `${panels.length} shots · ${durationSeconds}s planned / ${targetSeconds}s target${missingDurations ? ` · ${missingDurations} shots need duration` : ""}`
-                : `${panels.length} 个镜头 · 已知时长 ${durationSeconds} 秒 / 目标 ${targetSeconds} 秒${missingDurations ? ` · ${missingDurations} 镜尚未设置时长` : ""}`}
-          </p>
-          {durationSeconds > targetSeconds && (
-            <Alert>
-              <TriangleAlert />
-              <AlertTitle>
-                {locale === "en"
-                  ? `Episode exceeds target by ${Math.round((durationSeconds - targetSeconds) * 10) / 10}s`
-                  : `整集超出目标 ${Math.round((durationSeconds - targetSeconds) * 10) / 10} 秒`}
-              </AlertTitle>
-              <AlertDescription>
-                {locale === "en"
-                  ? "Review screenplay length and redundant reaction shots before producing media, or increase the target duration. Preserve dialogue and natural speech speed."
-                  : "制作媒体前请核对剧本长度与重复反应镜头，或提高目标时长。保留原文对白和自然语速，不能只按镜头数量压缩。"}
-              </AlertDescription>
-            </Alert>
-          )}
-        </div>
-      )}
 
       <div className="min-w-0 pt-4 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col xl:overflow-hidden">
         {error ? (
@@ -514,8 +568,8 @@ export function StoryboardWorkspace({
             <Clapperboard className="size-6" />
             <p className="max-w-md text-sm leading-6">
               {locale === "en"
-                ? "No storyboard material is available for this episode. Adopt an original package or organize the screenplay first."
-                : "本集尚无分镜内容。原创剧本采用后会接入已有场景与提示词；只有大纲的剧集需先完成正文。"}
+                ? "Add your first shot, or use AI to turn the episode script into shots."
+                : "手动添加第一镜，或用 AI 从本集剧本拆镜。"}
             </p>
           </div>
         ) : (
@@ -523,31 +577,27 @@ export function StoryboardWorkspace({
             <aside className="border-b lg:border-r lg:border-b-0 xl:flex xl:min-h-0 xl:flex-col">
               <div className="flex h-11 items-center justify-between border-b px-3">
                 <h2 className="text-xs font-semibold">
-                  {isPackageSceneDraft
-                    ? locale === "en"
-                      ? "Scene drafts"
-                      : "场景草稿"
-                    : copy.storyboardPanels}
+                  {locale === "en" ? "Shots" : "镜头"}
                 </h2>
                 <Badge variant="secondary">{panels.length}</Badge>
               </div>
-              <div className="max-h-80 overflow-y-auto p-1.5 xl:max-h-none xl:flex-1">
+              <div className="max-h-40 overflow-y-auto p-1.5 lg:max-h-96 xl:max-h-none xl:flex-1">
                 {panels.map((panel) => {
-                  const issues = getPanelContinuityIssues(
-                    panel,
-                    data?.continuityIssues ?? [],
-                  );
-                  const readiness = getPrevisReadiness(panel, issues);
                   return (
                     <button
+                      aria-current={
+                        panel.id === selectedPanel?.id ? "true" : undefined
+                      }
                       className={cn(
-                        "grid h-16 w-full grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        "grid h-16 w-full grid-cols-[1.5rem_minmax(0,1fr)] items-center gap-2.5 rounded-md px-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                         panel.id === selectedPanel?.id
                           ? "bg-muted"
                           : "hover:bg-muted/60",
                       )}
                       key={panel.id}
-                      onClick={() => setSelectedPanelId(panel.id)}
+                      onClick={() => {
+                        onPanelChange(panel.id);
+                      }}
                       type="button"
                     >
                       <span className="font-mono text-[11px] text-muted-foreground">
@@ -555,7 +605,10 @@ export function StoryboardWorkspace({
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">
-                          {panel.shotType || copy.panel}
+                          {panel.description ||
+                            panel.videoPrompt ||
+                            panel.shotType ||
+                            copy.panel}
                         </span>
                         <span
                           className="mt-1 block truncate text-xs text-muted-foreground"
@@ -564,16 +617,6 @@ export function StoryboardWorkspace({
                           {panelListMetadata(panel, copy.seconds)}
                         </span>
                       </span>
-                      <Badge
-                        className={cn(
-                          "shrink-0 font-mono text-[10px]",
-                          readiness.isReady &&
-                            "border-status-success/30 text-status-success",
-                        )}
-                        variant="outline"
-                      >
-                        {readiness.complete}/{readiness.total}
-                      </Badge>
                     </button>
                   );
                 })}
@@ -582,46 +625,45 @@ export function StoryboardWorkspace({
 
             {selectedPanel ? (
               <PanelDetails
-                canMerge={Boolean(
-                  mergeStoryboardPanelWithNext(panels, selectedPanel.id),
+                key={selectedPanel.id}
+                mergeIssue={storyboardMergeIssue(
+                  panels,
+                  selectedPanel.id,
+                  locale,
                 )}
-                canSplit={(selectedPanel.durationSeconds ?? 0) >= 2}
+                splitIssue={storyboardSplitIssue(selectedPanel, locale)}
+                busy={isActing}
                 issues={getPanelContinuityIssues(
                   selectedPanel,
                   data?.continuityIssues ?? [],
                 )}
                 locale={locale}
-                onMerge={mergePanel}
+                onMerge={() => changeShots("merge")}
                 onSave={savePanel}
-                onSplit={splitPanel}
+                onSplit={() => changeShots("split")}
                 panel={selectedPanel}
               />
             ) : null}
           </div>
         )}
       </div>
+      {confirmationDialog}
       <AlertDialog onOpenChange={setReplanConfirmOpen} open={replanConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {isPackageSceneDraft
-                ? locale === "en"
-                  ? "Turn scene drafts into a formal shot plan?"
-                  : "将场景草稿拆成正式分镜？"
-                : locale === "en"
-                  ? "Replan this episode’s storyboard?"
-                  : "重新拆分本集分镜？"}
+              {locale === "en"
+                ? `Replace all ${panels.length} shots in this episode?`
+                : `替换本集已有的 ${panels.length} 个镜头？`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <span className="block">
-                {locale === "en"
-                  ? "This runs the shared AI director with the selected model and uses its tokens or credits."
-                  : "将使用已选模型运行统一 AI 导演流程，并消耗该模型对应的 Token/额度。"}
-              </span>
+            {replanConfirmOpen && analysisModel && (
+              <ReplanPrice model={analysisModel} locale={locale} review={reviewStoryboard} />
+            )}
               <span className="mt-2 block">
                 {locale === "en"
-                  ? "The current shot plan will be replaced. Review existing media selections afterward."
-                  : "当前分镜将被替换；完成后请重新核对已有素材的采用状态。"}
+                  ? "The current plan will be saved in Shot history before replacement. Review media selections afterward."
+                  : "替换前会保留当前版，可在「分镜历史」恢复。新分镜的素材需要重新核对。"}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -648,6 +690,7 @@ export function StoryboardWorkspace({
 
 function panelListMetadata(panel: StudioStoryboardPanel, secondsLabel: string) {
   return [
+    panel.shotType,
     panel.locationName,
     panel.cameraMove,
     panel.durationSeconds ? `${panel.durationSeconds} ${secondsLabel}` : null,
@@ -657,8 +700,9 @@ function panelListMetadata(panel: StudioStoryboardPanel, secondsLabel: string) {
 }
 
 function PanelDetails({
-  canMerge,
-  canSplit,
+  mergeIssue,
+  splitIssue,
+  busy,
   issues,
   locale,
   onMerge,
@@ -666,8 +710,9 @@ function PanelDetails({
   onSplit,
   panel,
 }: {
-  canMerge: boolean;
-  canSplit: boolean;
+  mergeIssue: string | null;
+  splitIssue: string | null;
+  busy: boolean;
   issues: StudioStoryboardData["continuityIssues"];
   locale: StudioLocale;
   onMerge: (panelId: string) => Promise<unknown> | void;
@@ -679,7 +724,14 @@ function PanelDetails({
   const photography = parsePhotographyRules(panel.photographyRules);
   const acting = parseActingDirections(panel.actingNotes);
   const readiness = getPrevisReadiness(panel, issues);
-  const description = panel.description || copy.panelDescription;
+  const dialogue = shotDialogue(panel);
+  const metadata = [
+    [copy.location, panel.locationName],
+    [copy.cast, panel.characters.join(" · ")],
+    [copy.propAssets, panel.props.join(" · ")],
+  ].filter(([, value]) => value);
+  const description =
+    panel.description || panel.videoPrompt || panel.imagePrompt;
   const tools =
     locale === "zh-CN"
       ? {
@@ -699,10 +751,10 @@ function PanelDetails({
           environmentScale: "场景尺度",
           vfxCues: "VFX 时间点",
           sfxCues: "SFX / Foley 时间点",
-          overview: "镜头概览",
-          actionPerformance: "动作与表演",
-          cameraDesign: "摄影设计",
-          generationPrompts: "生成提示",
+          overview: "画面",
+          actionPerformance: "表演",
+          cameraDesign: "摄影",
+          generationPrompts: "提示词",
           continuity: "连续性",
           dialogue: "对白与声音",
           imagePrompt: "图片提示词",
@@ -740,20 +792,15 @@ function PanelDetails({
         };
 
   return (
-    <section className="min-w-0 p-4 sm:p-5 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col">
-      <header className="flex shrink-0 flex-col gap-3 border-b pb-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0">
-          <div className="flex min-w-0 items-baseline gap-3">
-            <span className="font-mono text-sm text-muted-foreground">
-              {String(panel.panelIndex + 1).padStart(2, "0")}
-            </span>
-            <h2 className="truncate text-lg font-semibold">
-              {panel.shotType || copy.panelDescription}
-            </h2>
-          </div>
-          <p className="mt-1 truncate text-xs text-muted-foreground">
+    <section className="studio-enter min-w-0 py-3 sm:p-5 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b pb-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="shrink-0 text-sm font-medium">
+            {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")}
+          </span>
+          <span className="truncate text-xs text-muted-foreground">
             {[
-              panel.locationName,
+              panel.shotType,
               panel.cameraMove,
               panel.durationSeconds
                 ? `${panel.durationSeconds} ${copy.seconds}`
@@ -761,24 +808,17 @@ function PanelDetails({
             ]
               .filter(Boolean)
               .join(" · ")}
-          </p>
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span
-            className={cn(
-              "mr-1 text-xs",
-              readiness.isReady ? "text-status-success" : "text-status-warning",
-            )}
-          >
-            {readiness.isReady
-              ? copy.previsReady
-              : `${readiness.complete}/${readiness.total}`}
-          </span>
           <Button
-            disabled={!canSplit}
-            onClick={() => void onSplit(panel.id)}
+            disabled={busy}
+            aria-disabled={!!splitIssue}
+            onClick={() =>
+              splitIssue ? toast.info(splitIssue) : void onSplit(panel.id)
+            }
             size="icon-sm"
-            title={tools.split}
+            title={splitIssue ?? tools.split}
             type="button"
             variant="outline"
           >
@@ -786,10 +826,13 @@ function PanelDetails({
             <span className="sr-only">{tools.split}</span>
           </Button>
           <Button
-            disabled={!canMerge}
-            onClick={() => void onMerge(panel.id)}
+            disabled={busy}
+            aria-disabled={!!mergeIssue}
+            onClick={() =>
+              mergeIssue ? toast.info(mergeIssue) : void onMerge(panel.id)
+            }
             size="icon-sm"
-            title={tools.merge}
+            title={mergeIssue ?? tools.merge}
             type="button"
             variant="outline"
           >
@@ -825,51 +868,64 @@ function PanelDetails({
           className="mt-0 min-h-0 overflow-y-auto py-5 pr-2"
           value="overview"
         >
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.65fr)]">
-            <div className="min-w-0 space-y-6">
-              <section>
-                <h3 className="text-xs font-semibold text-muted-foreground">
-                  {copy.panelDescription}
+          <div className="max-w-4xl space-y-5">
+            {metadata.length > 0 && (
+              <dl className="flex flex-wrap gap-x-8 gap-y-3 text-sm">
+                {metadata.map(([label, value]) => (
+                  <PanelSpec key={label} label={label ?? ""} value={value} />
+                ))}
+              </dl>
+            )}
+            {description && (
+              <p className="whitespace-pre-wrap break-words text-base leading-8">
+                {description}
+              </p>
+            )}
+            {(dialogue.length > 0 || panel.subtitleText) && (
+              <section className="border-t pt-4">
+                <h3 className="mb-3 text-xs font-semibold text-muted-foreground">
+                  {tools.dialogue}
                 </h3>
-                <p className="mt-2 whitespace-pre-wrap text-base leading-7">
-                  {description}
+                {dialogue.length > 0 ? (
+                  <ol className="space-y-2 text-sm leading-6">
+                    {dialogue.map(({ speaker, content }, index) => (
+                      <li
+                        key={index}
+                        className="grid grid-cols-[minmax(4rem,18%)_1fr] gap-3"
+                      >
+                        <span className="font-medium">
+                          {speaker || tools.voiceover}
+                        </span>
+                        <span className="whitespace-pre-wrap break-words">
+                          {content}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="whitespace-pre-wrap text-sm leading-6">
+                    {panel.subtitleText}
+                  </p>
+                )}
+              </section>
+            )}
+            {panel.videoPrompt && panel.videoPrompt !== description && (
+              <section className="border-t pt-4">
+                <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
+                  {tools.videoPrompt}
+                </h3>
+                <p className="whitespace-pre-wrap break-words text-sm leading-6">
+                  {panel.videoPrompt}
                 </p>
               </section>
-              <section className="border-t pt-5">
-                <h3 className="text-sm font-semibold">{tools.dialogue}</h3>
-                <dl className="mt-3 grid gap-4 sm:grid-cols-2">
-                  <PanelSpec label={copy.subtitle} value={panel.subtitleText} />
-                  <PanelSpec
-                    label={tools.speaker}
-                    value={panel.speakingCharacter}
-                  />
-                  <PanelSpec label={tools.lipSync} value={panel.lipSyncText} />
-                  <PanelSpec
-                    label={tools.voiceover}
-                    value={panel.voiceoverText}
-                  />
-                </dl>
-              </section>
-            </div>
-            <aside className="border-t pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold">{copy.previsReadiness}</span>
-                <span className="font-mono text-muted-foreground">
-                  {readiness.complete}/{readiness.total}
-                </span>
-              </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div
-                  className={cn(
-                    "h-full bg-status-warning",
-                    readiness.isReady && "bg-status-success",
-                  )}
-                  style={{
-                    width: `${(readiness.complete / readiness.total) * 100}%`,
-                  }}
-                />
-              </div>
-              {readiness.missing.length ? (
+            )}
+            {!!readiness.missing.length && (
+              <details className="border-t py-3 text-xs text-muted-foreground">
+                <summary className="cursor-pointer">
+                  {locale === "en"
+                    ? "Optional shot details"
+                    : "可补充的镜头细节"}
+                </summary>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {readiness.missing.map((key) => (
                     <Badge key={key} variant="outline">
@@ -877,35 +933,8 @@ function PanelDetails({
                     </Badge>
                   ))}
                 </div>
-              ) : null}
-              <dl className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                <PanelSpec
-                  label={tools.scene}
-                  value={
-                    panel.sceneNumber === null
-                      ? null
-                      : String(panel.sceneNumber + 1)
-                  }
-                />
-                <PanelSpec
-                  label={copy.duration}
-                  value={
-                    panel.durationSeconds
-                      ? `${panel.durationSeconds} ${copy.seconds}`
-                      : null
-                  }
-                />
-                <PanelSpec label={copy.location} value={panel.locationName} />
-                <PanelSpec
-                  label={copy.cast}
-                  value={panel.characters.join(" · ")}
-                />
-                <PanelSpec
-                  label={copy.propAssets}
-                  value={panel.props.join(" · ")}
-                />
-              </dl>
-            </aside>
+              </details>
+            )}
           </div>
         </TabsContent>
 
@@ -1254,7 +1283,6 @@ function previsSpecLabel(
 function WorkflowButtons({
   disabled,
   hasWorkflow,
-  isPackageSceneDraft,
   locale,
   onAction,
   onStart,
@@ -1262,9 +1290,8 @@ function WorkflowButtons({
 }: {
   disabled: boolean;
   hasWorkflow: boolean;
-  isPackageSceneDraft: boolean;
   locale: StudioLocale;
-  onAction: (action: "cancel" | "retry" | "pause" | "resume") => void;
+  onAction: (action: "cancel" | "continue" | "pause" | "resume") => void;
   onStart: () => void;
   status?: string;
 }) {
@@ -1331,27 +1358,17 @@ function WorkflowButtons({
   }
   if (status === "failed" || status === "blocked") {
     return (
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button
           disabled={disabled}
-          onClick={() => onAction("resume")}
+          onClick={() => onAction("continue")}
           size="sm"
-          variant="outline"
         >
           <Play className="size-4" />
           {copy.continueWorkflow}
         </Button>
-        <Button
-          disabled={disabled}
-          onClick={() => onAction("retry")}
-          size="sm"
-          variant="outline"
-        >
+        <Button disabled={disabled} onClick={onStart} size="sm" variant="outline">
           <RotateCcw className="size-4" />
-          {copy.retryWorkflow}
-        </Button>
-        <Button disabled={disabled} onClick={onStart} size="sm">
-          <Play className="size-4" />
           {copy.rerunStoryboard}
         </Button>
       </div>
@@ -1364,24 +1381,18 @@ function WorkflowButtons({
       size="sm"
       variant={hasWorkflow ? "outline" : "default"}
     >
-      {disabled ? (
-        <LoaderCircle className="size-4 animate-spin" />
-      ) : hasWorkflow ? (
+      {hasWorkflow ? (
         <RotateCcw className="size-4" />
       ) : (
         <Play className="size-4" />
       )}
       {hasWorkflow
-        ? isPackageSceneDraft
-          ? locale === "en"
-            ? "Run shared AI director"
-            : "用统一 AI 导演拆成正式镜头"
-          : locale === "en"
-            ? "Replan with shared AI director"
-            : "用统一 AI 导演重新拆镜"
+        ? locale === "en"
+          ? "Replan shots"
+          : "重新拆镜"
         : locale === "en"
-          ? "Start shared AI director"
-          : "开始统一导演拆镜"}
+          ? "Plan shots"
+          : "AI 拆镜"}
     </Button>
   );
 }

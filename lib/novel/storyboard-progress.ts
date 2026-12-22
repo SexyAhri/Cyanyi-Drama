@@ -22,7 +22,7 @@ const checkpointSchema = z.object({
   sceneId: z.string().optional(),
   sceneNumber: z.number().optional(),
   updatedAt: z.string().optional(),
-  reviewState: z.enum(["pending", "approved", "required"]).optional(),
+  reviewState: z.enum(["skipped", "pending", "approved", "required"]).optional(),
   review: z
     .object({
       approved: z.boolean(),
@@ -45,7 +45,7 @@ export type StoryboardProgress = {
   panels: (z.infer<typeof previewPanelSchema> & {
     previewId: string;
     needsReview: boolean;
-    reviewState: "pending" | "approved" | "required";
+    reviewState: "skipped" | "pending" | "approved" | "required";
   })[];
 };
 

@@ -12,9 +12,11 @@ import {
 } from "@/lib/prompts/production-rules";
 import { PROMPT_IDS } from "@/lib/prompts";
 import type { RenderedPrompt } from "@/lib/prompts/types";
+import type { ShotRange } from "@/lib/production/story-shot-plan";
 import {
+  defaultShotRange,
+  directorSchemaForRange,
   directorShotsSchema,
-  directorShotsGenerationSchema,
   materializeDirectorShots,
   directorSpeechTiming,
   directorScenePanels,
@@ -22,7 +24,6 @@ import {
   type DirectorScene,
   type DirectorShot,
 } from "./storyboard-scene-contract";
-import { PANEL_PRODUCTION_DESIGN_INSTRUCTIONS } from "@/lib/production/panel-production-design";
 import { allocateStoryboardDuration, validateStoryboardDuration } from "./storyboard-duration-budget";
 import { recordWorkflowArtifactReuse, trackWorkflowRequest, type WorkflowRequestUpdate } from "@/lib/workflow/request-events";
 
@@ -55,6 +56,8 @@ export async function directStoryboard(input: {
   locale: "zh" | "en";
   productionSpec: string;
   targetDurationSeconds?: number;
+  shotRange?: ShotRange;
+  reviewStoryboard?: boolean;
   visualRules: string;
   assets: {
     characters: Array<{ name: string; visualSpec: string }>;
@@ -70,36 +73,49 @@ export async function directStoryboard(input: {
   loadArtifact?: (type: string, refId: string) => Promise<unknown | null>;
   recordRequest?: (request: WorkflowRequestUpdate) => Promise<void>;
 }) {
-  const durationBudget = allocateStoryboardDuration(input.scenes, input.targetDurationSeconds);
-  const validateShots = (scene: DirectorScene, shots: DirectorShot[]) => [
-    ...validateDirectorShots(scene, shots),
-    ...validateStoryboardDuration(shots, durationBudget?.scenes.find(item => item.sceneId === scene.id)?.maximumSeconds),
-  ];
+  const range = input.shotRange ?? defaultShotRange;
+  const schema = directorSchemaForRange(range);
+  const durationBudget = allocateStoryboardDuration(input.scenes, input.targetDurationSeconds, range);
+  const localFindings = new Map<string, Review["findings"]>();
+  const validateShots = (scene: DirectorScene, shots: DirectorShot[]) => {
+    const findings: Review["findings"] = [];
+    const errors = validateDirectorShots(scene, shots, (index, issue, suggestion) => {
+      findings.push({ severity: "minor", scene_ids: [scene.id], shot_indices: [index], issue, suggestion });
+    }, input.locale, range);
+    const budget = durationBudget?.scenes.find(item => item.sceneId === scene.id);
+    if (budget && (validateStoryboardDuration(shots, budget.maximumSeconds).length ||
+        (durationBudget && durationBudget.minimumSeconds > durationBudget.targetSeconds))) {
+      const seconds = shots.reduce((sum, shot) => sum + shot.duration_seconds, 0);
+      findings.push({
+        severity: "minor", scene_ids: [scene.id], shot_indices: [],
+        issue: input.locale === "zh" ? `本场约 ${seconds} 秒，整集可能超过目标时长` : `This ${seconds}s scene may put the episode over its target.`,
+        suggestion: input.locale === "zh" ? "可合并相邻动作或调整目标时长，台词已保留。" : "Combine adjacent actions or adjust the target. Dialogue is preserved.",
+      });
+    }
+    localFindings.set(scene.id, findings);
+    return errors;
+  };
   const provider = await resolvePromptDesignProvider(input);
   const traces: unknown[] = [];
   const results = new Map<string, DirectorShot[]>();
   const hashes = new Map<string, string>();
   const sceneTraces = new Map<string, unknown[]>();
-  const contract = `The supplied scene.units are the authoritative screenplay, not an existing shot list.
-Plan as many shots as needed for readable action, reactions and pacing; never force one shot per unit.
-Respect duration_budget.maximumSeconds for this scene. Combine compatible actions and reactions with spoken shots rather than adding unnecessary separate shots. Preserve all speech and source units; never accelerate speech to satisfy the budget. Shot count is determined by performance, not by a fixed quota.
-Cover every source unit in source_unit_ids, preserving plot order and exact speech.
-speech is null or {source_id,text}: at most one original dialogue/voiceover fragment per shot.
-Concatenating fragments for each spoken unit must reproduce its text exactly, including whitespace and punctuation.
-Long lines must be split into exact substrings so speech fits duration_seconds (1-15 seconds).
-speech_timing supplies the platform's minimum seconds and suggested exact fragments for each spoken unit. If using a suggested fragment unchanged, duration_seconds must be at least its minimum_seconds. For different fragments, estimate with ceil(CJK characters / 4.2 + remaining whitespace-delimited words / 2.6 + punctuation pauses * 0.18), at least 1 second. Never fit a longer line by speeding up speech or changing its text. Split lines needing more than 15 seconds into more shots, and make the motion beats, timed cues and video prompt fit each shot's actual duration.
-characters lists visible characters; asset_names uses only scene characters, props and location. Include the scene location in every shot's asset_names, and include every prop explicitly visible or named in that shot's visual description, action, image prompt, or video prompt. Do not list off-screen props.
-Use productionDesign.startState, end_state and ordered productionDesign.motionBeats to describe continuous performance and camera.
-image_prompt is a static first frame; video_prompt animates from it, ending at end_state.
-${soundPolicyInstructions(currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY, "en")}
-${PANEL_PRODUCTION_DESIGN_INSTRUCTIONS}
-productionDesign is the single source of truth for startState and motionBeats. Do not output duplicate start_state or motion_beats fields, including when repairing older shots that contain them. The platform derives those compatibility fields itself.
-Output {shots:[{title,shot_type,duration_seconds,source_unit_ids,characters,asset_names,scene_description,action_description,camera_move,end_state,speech,image_prompt,video_prompt,productionDesign}]}.
-Required JSON Schema: ${JSON.stringify(z.toJSONSchema(directorShotsGenerationSchema))}
-Review output uses scene_ids and zero-based shot_indices to locate findings. Do not use prose-only locations.`;
+  const preferredMinimum = Math.max(range.minDurationSeconds, 8);
+  const target = preferredMinimum < range.maxDurationSeconds
+    ? `${preferredMinimum}–${range.maxDurationSeconds}s`
+    : `${range.maxDurationSeconds}s`;
+  const durationRule = range.durationOptions?.length
+    ? `Use only these exact values for duration_seconds: ${range.durationOptions.join(", ")}. Choose the shortest option that fits the action and speech.`
+    : `Use whole seconds in [${range.minDurationSeconds}, ${range.maxDurationSeconds}]. Aim for ${target} when action supports it. A shorter complete action within the range is fine.`;
+  const contract = `Each shots item is ONE video request. ${durationRule} Group 2–4 connected camera beats of roughly 2–6s where possible. Cut at an action boundary or change of scene. The model limits take priority over pacing targets.
+scene.units is authoritative. Cover every unit in source_unit_ids in order. speech is an ordered array of {source_id,text} fragments, [] for silence. Multiple speakers, repeated lines, off-screen narration and inner monologue may coexist. Do not invent IDs, move a line to another speaker or paraphrase. Joined fragments per source must equal the original including punctuation and whitespace.
+Plan about 4.5 Chinese characters per second plus 2s per segment for acting when possible. Use speech_timing to split at replies and natural pauses. Visible speakers belong in characters. Off-screen voices have no lip movement.
+Use exact asset names. image_prompt describes one opening image. video_prompt describes visible actions, reactions and camera moves in order. Keep dialogue only in speech, timing only in motionBeats. Omit reference slots, timecodes, instructions, and sound settings from both prompts.
+${soundPolicyInstructions(currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY, input.locale)}
+Describe the opening pose in startState.body. Cover the segment from 0 to duration_seconds with connected, non-overlapping motionBeats. Give camera and acting details that affect the performance. Omit irrelevant fields, especially unsupported world rules, powers and effects. Time any effects to visible action and cite the source.
+Write startState and motionBeats only in productionDesign. Return JSON matching ${JSON.stringify(z.toJSONSchema(schema))}`;
   const templates = [
     "storyboard-generation",
-    "storyboard-review",
     "storyboard-repair",
   ].map((task) => readProductionTemplate(task as ProductionPromptTask));
   const snapshots = input.scenes.map((scene, index) => {
@@ -124,9 +140,9 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
       production_spec: input.productionSpec,
       visual_rules: input.visualRules,
       audio_mode: currentProductionConfiguration()?.snapshot.sound ?? DEFAULT_SOUND_POLICY,
-      production_configuration: currentProductionConfiguration()?.snapshot ?? null,
       scene,
-      speech_timing: directorSpeechTiming(scene),
+      shot_range: range,
+      speech_timing: directorSpeechTiming(scene, range),
       duration_budget: durationBudget ? { episodeTargetSeconds: durationBudget.targetSeconds, ...durationBudget.scenes[index] } : null,
       assets: {
         characters: related(input.assets.characters, scene.characters),
@@ -144,8 +160,9 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
         channel: input.channelId,
         locale: input.locale,
         templates,
+        configuration: currentProductionConfiguration()?.snapshot,
         contract,
-        version: 6,
+        version: 8,
       }),
     );
     return snapshot;
@@ -153,7 +170,7 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
   const progress = async (phase: string) => {
     await input.assertActive();
     await input.persistArtifact("storyboard.director.progress", "total", {
-      version: 6,
+      version: 8,
       phase,
       totalScenes: input.scenes.length,
       completedScenes: results.size,
@@ -177,7 +194,7 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
       traces: sceneTraces.get(scene.id) ?? [],
       review,
       reviewState: !review
-        ? "pending"
+        ? input.reviewStoryboard ? "pending" : "skipped"
         : approved(review)
           ? "approved"
           : "required",
@@ -188,7 +205,7 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
     await input.assertActive();
     const requestId = randomUUID();
     const scene = input.scenes[index];
-    const requestInput = { ...snapshots[index], repair_mode: "partial", feedback };
+    const requestInput = feedback ? { ...snapshots[index], feedback } : snapshots[index];
     const response = await trackWorkflowRequest({
       recordRequest: input.recordRequest,
       request: {
@@ -210,7 +227,7 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
             contract,
             input.locale,
           ),
-          schema: directorShotsGenerationSchema,
+          schema,
           validate: data => validateShots(scene, materializeDirectorShots(data.shots)).map(message => ({
             code: "director_shot_invalid", path: "shots", message,
           })),
@@ -275,37 +292,24 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
             model: input.model,
             inputHash: hashes.get(scene.id),
             input: snapshots[index],
-            cacheVersion: "storyboard-director-v6",
-            promptVersion: "storyboard-director-v6",
-            promptVersionHash: hash(templates),
+            cacheVersion: "storyboard-director-v8",
+            promptVersion: "storyboard-director-v8",
+            promptVersionHash: hash({ templates, contract }),
           },
           artifactRefs: [`storyboard.director.plan:${scene.id}`, `storyboard.director.scene:${scene.id}`],
           reuseReason: "cache_fingerprint_match",
         });
       } else {
         let shots: DirectorShot[];
-        let corrected = false;
         try {
           shots = await requestShots(index);
         } catch (error) {
           if (!(error instanceof StructuredOutputError)) throw error;
-          corrected = true;
           shots = await requestShots(index, {
             validation_errors: error.details,
             original_output: error.rawText,
           });
         }
-        const errors = validateShots(scene, shots);
-        if (errors.length && !corrected)
-          shots = await requestShots(index, {
-            validation_errors: errors,
-            original_shots: shots,
-          });
-        const remaining = validateShots(scene, shots);
-        if (remaining.length)
-          throw new Error(
-            `STORYBOARD_SCENE_CONTRACT_INVALID:${scene.id}:${remaining.join(";")}`,
-          );
         results.set(scene.id, shots);
         await input.persistArtifact("storyboard.director.plan", scene.id, {
           hash: hashes.get(scene.id),
@@ -316,17 +320,18 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
       await saveScene(scene);
     },
   );
-  await progress("reviewing");
-  const review = async (scope?: Set<string>) => {
+  const review = async () => {
+    await progress("reviewing");
     await input.assertActive();
     const reviewSnapshot = {
+      ...(range.durationOptions?.length ? { duration_rule: durationRule } : {}),
       project_style: input.style,
       production_spec: input.productionSpec,
       visual_rules: input.visualRules,
-      review_scope: scope ? "repaired_scenes_and_boundaries" : "whole_episode",
+      review_scope: "whole_episode",
+      shot_range: range,
       episode_duration_budget: durationBudget,
       scenes: input.scenes
-        .filter((scene) => !scope || scope.has(scene.id))
         .map((scene) => ({
           scene,
           shots: results.get(scene.id)!.map((shot, index) => ({
@@ -339,10 +344,10 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
     };
     const reviewHash = hash({
       reviewSnapshot,
-      fullShotHashes: input.scenes.filter((scene) => !scope || scope.has(scene.id))
+      fullShotHashes: input.scenes
         .map((scene) => hash(results.get(scene.id))),
-      templates,
-      contract,
+      template: readProductionTemplate("storyboard-review"),
+      configuration: currentProductionConfiguration()?.snapshot,
       model: input.model,
       channel: input.channelId,
       locale: input.locale,
@@ -361,14 +366,14 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
       prompt: directorPrompt(
         "storyboard-review",
         reviewSnapshot,
-        contract,
+        `Return review JSON using supplied scene_ids and zero-based shot_indices. ${JSON.stringify(z.toJSONSchema(reviewSchema))}`,
         input.locale,
       ),
       schema: reviewSchema,
       validate: (data) =>
         data.findings.flatMap((finding, index) =>
           finding.scene_ids.some(
-            (id) => !results.has(id) || (scope && !scope.has(id)),
+            (id) => !results.has(id),
           ) ||
           finding.shot_indices.some(
             (shotIndex) =>
@@ -395,107 +400,20 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
     });
     return response.data;
   };
-  let verdict = await review();
-  const reviews = [verdict];
-  if (!approved(verdict)) {
-    const affected = new Set(
-      verdict.findings
-        .filter((finding) => finding.severity !== "minor")
-        .flatMap((finding) => finding.scene_ids),
-    );
-    if (affected.size) {
-      await progress("repairing");
-      const boundaryResults = new Map(results);
-      await parallel(
-        input.scenes.flatMap((scene, index) =>
-          affected.has(scene.id) ? [index] : [],
-        ),
-        async (index) => {
-          const scene = input.scenes[index];
-          const feedback = {
-            original_shots: boundaryResults.get(scene.id),
-            findings: verdict.findings.filter((finding) =>
-              finding.scene_ids.includes(scene.id),
-            ),
-            previous_shot:
-              boundaryResults.get(input.scenes[index - 1]?.id)?.at(-1) ?? null,
-            next_shot:
-              boundaryResults.get(input.scenes[index + 1]?.id)?.[0] ?? null,
-          };
-          const repairHash = hash({ source: hashes.get(scene.id), feedback });
-          const cached = directorShotsSchema.safeParse(
-            await input.loadArtifact?.(
-              "storyboard.director.repair",
-              repairHash,
-            ),
-          );
-          const shots = cached.success
-            ? cached.data.shots
-            : await requestShots(index, feedback);
-          const errors = validateShots(scene, shots);
-          if (errors.length)
-            throw new Error(
-              `STORYBOARD_REPAIR_CONTRACT_INVALID:${scene.id}:${errors.join(";")}`,
-            );
-          await input.assertActive();
-          if (cached.success) {
-            await recordWorkflowArtifactReuse({
-              recordRequest: input.recordRequest,
-              request: {
-                requestId: randomUUID(),
-                requestType: "storyboard_scene_repair",
-                targetType: "scene",
-                targetId: scene.id,
-                provider: input.channelId,
-                model: input.model,
-                inputHash: repairHash,
-                input: { snapshot: snapshots[index], feedback },
-                cacheVersion: "storyboard-director-v6",
-                promptVersion: "storyboard-repair-v6",
-                promptVersionHash: hash(templates),
-              },
-              artifactRefs: [`storyboard.director.repair:${repairHash}`, `storyboard.director.scene:${scene.id}`],
-              reuseReason: "cache_fingerprint_match",
-            });
-          }
-          await input.persistArtifact(
-            "storyboard.director.repair",
-            repairHash,
-            { shots },
-          );
-          results.set(scene.id, shots);
-          await saveScene(scene);
-        },
-      );
-      await progress("reviewing");
-      const scope = new Set(affected);
-      input.scenes.forEach((scene, index) => {
-        if (!affected.has(scene.id)) return;
-        if (input.scenes[index - 1]) scope.add(input.scenes[index - 1].id);
-        if (input.scenes[index + 1]) scope.add(input.scenes[index + 1].id);
-      });
-      const followUp = await review(scope);
-      verdict = {
-        ...followUp,
-        findings: [
-          ...verdict.findings.filter(
-            (finding) => !finding.scene_ids.some((id) => scope.has(id)),
-          ),
-          ...followUp.findings,
-        ],
-      };
-      reviews.push(verdict);
-    }
-  }
-  for (const scene of input.scenes) {
-    const findings = verdict.findings.filter((finding) =>
-      finding.scene_ids.includes(scene.id),
-    );
+  const reviewResult = input.reviewStoryboard ? await review() : undefined;
+  const findings = [...localFindings.values()].flat().concat(reviewResult?.findings ?? []);
+  const verdict: Review = {
+    approved: reviewResult ? approved(reviewResult) : true,
+    summary: reviewResult?.summary ?? (input.locale === "zh" ? "本地检查建议" : "Local editing suggestions"),
+    findings,
+  };
+  const reviews = reviewResult || findings.length ? [verdict] : [];
+  for (const scene of reviewResult ? input.scenes : []) {
+    const sceneFindings = findings.filter(finding => finding.scene_ids.includes(scene.id));
     await saveScene(scene, {
       ...verdict,
-      approved:
-        verdict.approved && !findings.some((f) => f.severity !== "minor"),
-      findings,
+      approved: !sceneFindings.some(finding => finding.severity !== "minor"),
+      findings: sceneFindings,
     });
   }
   const clipCounts = new Map<string, number>();
@@ -510,7 +428,14 @@ Review output uses scene_ids and zero-based shot_indices to locate findings. Do 
         ...panel,
         panelIndex,
         clipPanelIndex,
-        actingNotes: { ...panel.actingNotes, directorReview: verdict },
+        actingNotes: {
+          ...panel.actingNotes,
+          ...(reviews.length ? { directorReview: {
+            ...verdict,
+            findings: findings.filter(item => item.scene_ids.includes(panel.sceneId) &&
+              (!item.shot_indices.length || item.shot_indices.includes(panel.localIndex))),
+          } } : {}),
+        },
       };
     });
   await progress("saving");
@@ -541,7 +466,7 @@ function directorPrompt(
     agentId: `production_${task}`,
     maxSemanticCorrections: 0,
     locale,
-    version: 6,
+    version: 8,
     templateHash: hash(source),
     systemHash: hash(systemText),
     versionHash: hash({ source, contract, locale, systemText }),

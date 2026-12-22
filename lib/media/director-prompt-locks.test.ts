@@ -22,10 +22,10 @@ describe("video sound contract", () => {
     expect(prompt).toContain("镜头推近。");
     expect(prompt).not.toContain("无声");
     expect(prompt.match(/等我回来！/gu)).toHaveLength(1);
-    expect(prompt).toContain("乙以心声／内心独白");
+    expect(prompt).toContain("乙（心声）");
     expect(prompt).toContain("  他会回来吗？\n我不知道。");
-    expect(prompt).toContain("旁白以画外音／旁白");
-    expect(prompt).toContain("不对这段声音做口型");
+    expect(prompt).toContain("旁白：“风声渐急。”");
+    expect(prompt).toContain("仅对白者对口型");
     expect(prompt).toContain("不生成字幕");
   });
 
@@ -34,6 +34,7 @@ describe("video sound contract", () => {
     const prompt = lockVideoAudioPerformance("甲无声地走入房间。甲说：“不生成可辨识人声。”\n仅生成静音视频。", input);
     expect(prompt).toContain("甲无声地走入房间。");
     expect(prompt).toContain("甲说：“不生成可辨识人声。”");
+    expect(prompt.match(/不生成可辨识人声/gu)).toHaveLength(1);
     expect(prompt).not.toContain("仅生成静音视频");
     expect(lockVideoAudioPerformance(prompt, input)).toBe(prompt);
   });
@@ -50,8 +51,38 @@ describe("video sound contract", () => {
     expect(lockVideoAudioPerformance(initial)).toBe(initial);
     const updated = lockVideoAudioPerformance(initial, { voiceLines: [{ speaker: "甲", content: "我会回来。", delivery: "inner_monologue" }] });
     expect(updated.match(/我会回来。/gu)).toHaveLength(1);
-    expect(updated).toContain("甲以心声／内心独白");
+    expect(updated).toContain("甲（心声）");
     expect(updated).not.toContain("画外音以画外音／旁白");
+  });
+
+  it("states shared audio direction once and preserves approved repetitions and user settings", () => {
+    const voiceLines = ["甲", "乙", "甲"].map(speaker => ({ speaker, content: "等等。", delivery: "dialogue" }));
+    const prompt = lockVideoAudioPerformance("镜头推近。", { voiceLines, soundPolicy: {
+      ...DEFAULT_SOUND_POLICY, voiceDirection: "声音轻柔", ambienceDirection: "屋外风声",
+      effects: false, effectsDirection: "门轴声", music: "post", musicDirection: "弦乐", subtitles: "model",
+    } });
+    expect(prompt.match(/等等。/gu)).toHaveLength(3);
+    expect(prompt.match(/口型/gu)).toHaveLength(1);
+    expect(prompt).toContain("声音轻柔");
+    expect(prompt).toContain("屋外风声");
+    expect(prompt).toContain("仅为已有台词生成字幕");
+    expect(prompt).not.toMatch(/门轴声|弦乐|切换机位/u);
+  });
+
+  it("recovers prior canvas speech in both legacy and compact formats", () => {
+    const legacy = "镜头推近。\n【声音与台词】\n甲逐字说出原文对白一次：“原台词”。该角色口型与发声同步。\n【声音与台词结束】";
+    const refreshed = lockVideoAudioPerformance(legacy, { locale: "en" });
+    expect(refreshed).toContain("甲 (dialogue): “原台词”");
+    expect(lockVideoAudioPerformance(refreshed, { locale: "en" })).toBe(refreshed);
+  });
+
+  it("retains narration between dialogue turns when reopening a compiled prompt", () => {
+    const prompt = lockVideoAudioPerformance("镜头缓慢推进。", { voiceLines: [
+      { speaker: "甲", delivery: "dialogue", content: "雨停了吗？" },
+      { speaker: "旁白", delivery: "voiceover", content: "窗外响起雷声。" },
+      { speaker: "乙", delivery: "dialogue", content: "还没。" },
+    ] });
+    expect(lockVideoAudioPerformance(prompt.replaceAll("\n", "\r\n"))).toBe(prompt);
   });
 
   it("recovers multiline approved dialogue when a saved canvas prompt is recompiled", () => {

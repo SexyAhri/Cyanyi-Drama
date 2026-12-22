@@ -47,6 +47,7 @@ import {
   captureStoryboardPromptContext,
 } from "./storyboard-prompt-design";
 import { withProductionConfiguration } from "@/lib/production-configuration/context";
+import { lockVideoAudioPerformance } from "./director-prompt-locks";
 import { mergeProductionConfigurations, type ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
 
 const profile = JSON.stringify({
@@ -215,11 +216,10 @@ describe("storyboard media prompt design", () => {
     expect(text).toContain("铁盒边缘冷光");
     expect(text).toContain("衣袖摩擦与铁盒轻响");
     expect(text).toContain('"ironBox": "韩宇双手托住"');
-    expect(text).toContain("视频 prompt 必须逐字保留并生成本镜头已有的对白、旁白、画外音和心声");
-    expect(text).toContain("明确只有该角色自然开口，其他人物倾听或回应");
-    expect(text).toContain("动作须适合给定时长，避免逐秒命令");
-    expect(text).toContain("audioMode 由提交层提供");
-    expect(text).toContain("2–4 个主要、可观察信号");
+    expect(text).toContain("已确认台词由平台逐字加入");
+    expect(text).toContain("只写一个连续镜头");
+    expect(text).toContain("不按秒分段");
+    expect(text).not.toContain("安排子镜头");
   });
 
   const videoInput = { userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-2", channelId: "channel-1", model: "analysis-model", kind: "video" as const };
@@ -233,6 +233,12 @@ describe("storyboard media prompt design", () => {
     storyboardPanelFindFirst.mockResolvedValue({ ...panel, voiceLines: voiceLines.slice().reverse() });
     const configuration: ProductionConfigurationSnapshot = { ...mergeProductionConfigurations([{ sound: { mode: "native", dialogue: true } }]), format: "production-configuration-v1", sources: [] };
     const run = () => withProductionConfiguration("user-1", configuration, () => designStoryboardMediaPrompt({ ...videoInput, capturedContext }));
+    const visual = await run();
+    expect(visual.design.prompt).not.toContain("【声音与台词】");
+    const compiled = lockVideoAudioPerformance(visual.design.prompt, { voiceLines: capturedContext.panel.voiceLines });
+    expect(compiled.indexOf("这是母亲的？")).toBeGreaterThan(0);
+    expect(compiled.indexOf("替她收好。")).toBeGreaterThan(compiled.indexOf("这是母亲的？"));
+    expect(requestOpenAiStructured).toHaveBeenCalledOnce();
     for (const prompt of ["韩子枫：替她收好。 韩宇：这是母亲的？", "韩宇：这是母亲的？"]) {
       requestOpenAiStructured.mockImplementationOnce(async ({ schema }) => ({ data: schema.parse({ prompt, designNotes: [], continuitySafeguards: [], spatialAudit: { observations: ["人物与铁盒可见"], allowedMotion: ["沿轴线递接"], forbiddenAdditions: [], conflicts: [], timeBudget: "6秒" } }), trace: {}, outputText: prompt }));
       await expect(run()).rejects.toThrow("顺序、内容或说话人不一致");
@@ -240,7 +246,12 @@ describe("storyboard media prompt design", () => {
     const prompt = "韩宇：这是母亲的？ 韩子枫：替她收好。";
     requestOpenAiStructured.mockImplementationOnce(async ({ schema }) => ({ data: schema.parse({ prompt, designNotes: [], continuitySafeguards: [], spatialAudit: { observations: ["人物与铁盒可见"], allowedMotion: ["沿轴线递接"], forbiddenAdditions: [], conflicts: [], timeBudget: "6秒" } }), trace: {}, outputText: prompt }));
     const result = await run();
-    expect(result.design.prompt).toContain("这是母亲的？");
+    expect(result.design.prompt.match(/这是母亲的？/gu)).toHaveLength(1);
+    expect(result.design.prompt.match(/替她收好。/gu)).toHaveLength(1);
+    const submitted = lockVideoAudioPerformance(result.design.prompt, { voiceLines });
+    expect(submitted.match(/这是母亲的？/gu)).toHaveLength(1);
+    expect(submitted.match(/替她收好。/gu)).toHaveLength(1);
+    expect(submitted).not.toContain("[第1句]");
     expect(requestOpenAiStructured.mock.calls.at(-1)?.[0].prompt.text).toContain('"id": "line-1"');
   });
 
@@ -252,7 +263,17 @@ describe("storyboard media prompt design", () => {
     expect(request.imageUrls).toEqual(["data:image/png;base64,image-2"]);
     expect(request.prompt.text).not.toContain("edited description");
     expect(result.design.spatialAudit?.referenceAssetIds).toEqual(["image-2"]);
-    expect(result.design.prompt).toContain("这是你母亲留下的。");
+    expect(result.design.prompt).not.toContain("这是你母亲留下的。");
+    expect(lockVideoAudioPerformance(result.design.prompt, capturedContext.panel)).toContain("这是你母亲留下的。");
+  });
+
+  it("keeps manual shot direction but excludes a previous submission's sound block during redesign", async () => {
+    const currentPrompt = lockVideoAudioPerformance("镜头贴近铁盒，停在封口处。", { lipSyncText: "已经替换的旧台词" });
+    const result = await designStoryboardMediaPrompt({ ...videoInput, currentPrompt });
+    const text = requestOpenAiStructured.mock.calls[0][0].prompt.text;
+    expect(text).toContain("镜头贴近铁盒，停在封口处。");
+    expect(text).not.toContain("已经替换的旧台词");
+    expect(result.design.prompt).not.toMatch(/【声音与台词】|不生成字幕|时间码/u);
   });
 
   it("rejects foreign/deleted images and revoked shot access before model requests", async () => {
