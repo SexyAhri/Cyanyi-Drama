@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/select";
 import {
   DEFAULT_RUNTIME_SETTINGS,
+  runtimeSettingsSchema,
   type RuntimeSettings,
 } from "@/lib/settings/runtime-contract";
 import {
@@ -198,7 +199,7 @@ export function RuntimeSettingsPanel({
             disabled={loading || saving}
             label={copy.settingsGenerationRatio}
             onChange={(value) => update("videoGenerationRatio", value as RuntimeSettings["videoGenerationRatio"])}
-            options={RATIO_OPTIONS}
+            options={VIDEO_RATIO_OPTIONS}
             value={settings.videoGenerationRatio}
           />
           <SelectField
@@ -212,10 +213,7 @@ export function RuntimeSettingsPanel({
             disabled={loading || saving}
             label={copy.settingsVideoDuration}
             onChange={(value) => update("videoGenerationDuration", value as RuntimeSettings["videoGenerationDuration"])}
-            options={[
-              { label: "5s", value: "5s" },
-              { label: "10s", value: "10s" },
-            ]}
+            options={VIDEO_DURATION_OPTIONS}
             value={settings.videoGenerationDuration}
           />
         </div>
@@ -241,7 +239,9 @@ const IMAGE_RESOLUTION_OPTIONS = ["1k", "2k", "4k"].map((value) => ({
   value,
 }));
 
-const VIDEO_RESOLUTION_OPTIONS = ["720p", "1080p", "2k", "4k"].map(
+const VIDEO_RATIO_OPTIONS = runtimeSettingsSchema.shape.videoGenerationRatio.options.map(value => ({ label: value, value }));
+const VIDEO_DURATION_OPTIONS = runtimeSettingsSchema.shape.videoGenerationDuration.options.map(value => ({ label: value, value }));
+const VIDEO_RESOLUTION_OPTIONS = runtimeSettingsSchema.shape.videoGenerationResolution.options.map(
   (value) => ({
     label: value.endsWith("k") ? value.toUpperCase() : value,
     value,

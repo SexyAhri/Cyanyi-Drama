@@ -549,6 +549,7 @@ export function ShotsWorkspace({
               </Button>
             ) : null}
             <BatchGenerationDialog key={kind + models[0]?.id + (fillOnly ? "-missing" : "-selected")}
+              videoDefaults={snapshot.project.config}
               draftOwner={draftOwner}
               allPanels={panels}
               episodeId={episode.id}
@@ -671,6 +672,7 @@ export function ShotsWorkspace({
           )}
           <ShotGenerator
             key={kind + selectedPanel.id}
+            videoDefaults={snapshot.project.config}
             draftOwner={draftOwner}
             kind={kind}
             locale={locale}

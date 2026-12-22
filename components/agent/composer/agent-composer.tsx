@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   ArrowUp,
   LayoutTemplate,
@@ -18,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAudioRecording } from "@/hooks/use-audio-recording";
 import { useAutosizeTextArea } from "@/hooks/use-autosize-textarea";
 import { cn } from "@/lib/utils";
+import { videoOptions, videoSubmitIssue } from "@/components/video-options";
 
 import {
   composerModes,
@@ -27,6 +29,7 @@ import {
   imageQualityOptions,
   imageResolutionOptions,
   isAgentComposerMode,
+  normalizeComposerSettings,
   ratioOptions,
   setComposerMode,
   styleOptions,
@@ -110,15 +113,23 @@ export function AgentComposer({
     return placeholder;
   }, [placeholder, settings.mode]);
 
-  const referenceImages =
-    settings.mode === "video" ? [] : settings.referenceImages;
+  const videoModelOption = settings.mode === "video"
+    ? videoModelOptions.find(option => option.id === settings.videoModel) : undefined;
+  const definition = videoModelOption?.videoDefinition;
+  const video = definition && videoOptions(definition, {
+    ratio: settings.videoRatio, resolution: settings.videoResolution, duration: settings.videoDuration,
+  });
+  const referenceImages = settings.mode === "video" && !definition ? [] : settings.referenceImages;
+  const referenceIssue = definition && videoSubmitIssue(videoModelOption.protocol!, definition, {
+    ratio: settings.videoRatio, resolution: settings.videoResolution, duration: settings.videoDuration, referenceImages,
+  });
   const showReferenceImages = referenceImages.length > 0;
 
   function patchSettings(patch: Partial<AgentComposerSettings>) {
-    onSettingsChange({
-      ...settings,
-      ...patch,
-    });
+    const next = { ...settings, ...patch };
+    onSettingsChange(settings.mode === "video"
+      ? normalizeComposerSettings(next, { imageModelOptions, videoModelOptions })
+      : next);
   }
 
   function selectMode(mode: string) {
@@ -145,12 +156,21 @@ export function AgentComposer({
     }
 
     const imageFiles =
-      settings.mode === "video"
+      settings.mode === "video" && !definition
         ? undefined
         : nextFiles.filter((file) => file.type.startsWith("image/"));
     const remainingFiles = imageFiles?.length
       ? nextFiles.filter((file) => !imageFiles.includes(file))
       : nextFiles;
+
+    if (definition && remainingFiles.length) {
+      toast.error("视频生成仅支持图片附件");
+      return;
+    }
+    if (definition && referenceImages.length + nextFiles.length > definition.maxImages) {
+      toast.error(definition.maxImages ? "此模型最多支持 " + definition.maxImages + " 张图片" : "此模型仅支持文生视频");
+      return;
+    }
 
     if (imageFiles?.length) {
       const nextReferenceImages = await Promise.all(
@@ -175,7 +195,7 @@ export function AgentComposer({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!value.trim() || disabled || isGenerating) {
+    if (!value.trim() || disabled || isGenerating || referenceIssue) {
       return;
     }
 
@@ -323,12 +343,14 @@ export function AgentComposer({
             />
           </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {referenceIssue && <p role="status" className="px-2 py-1 text-xs text-destructive">{referenceIssue}</p>}
+          <div className={cn("flex gap-2 pt-1", video ? "items-end" : "items-center")}>
+            <div className={cn("flex min-w-0 flex-1 items-center gap-1", video ? "flex-wrap" : "overflow-x-auto")}>
               <Button
                 aria-label="Add attachment"
+                disabled={Boolean(definition && referenceImages.length >= definition.maxImages)}
                 onClick={async () => {
-                  await addFiles(await showFileUploadDialog(settings.mode));
+                  await addFiles(await showFileUploadDialog(definition ? "image" : settings.mode));
                 }}
                 size="icon-sm"
                 type="button"
@@ -418,31 +440,33 @@ export function AgentComposer({
                     onValueChange={(duration) =>
                       patchSettings({ duration, videoDuration: duration })
                     }
-                    options={durationOptions}
+                    options={video ? video.durations.map(id => ({ ...durationOptions[0], id, label: id })) : durationOptions}
                     value={settings.videoDuration}
                   />
-                  <ComposerSelect
+                  {(!video || video.ratios.length > 0) && <ComposerSelect
                     label="比例"
                     onValueChange={(ratio) =>
                       patchSettings({ ratio, videoRatio: ratio })
                     }
-                    options={ratioOptions}
+                    options={video ? video.ratios.map(id => ({ id, label: id })) : ratioOptions}
                     value={settings.videoRatio}
-                  />
+                  />}
                   <ComposerSelect
                     label="分辨率"
                     onValueChange={(resolution) =>
                       patchSettings({ resolution, videoResolution: resolution })
                     }
-                    options={videoResolutionOptions}
+                    options={video ? video.resolutions.map(id => ({
+                      ...videoResolutionOptions[0], id, label: id.endsWith("k") ? id.toUpperCase() : id,
+                    })) : videoResolutionOptions}
                     value={settings.videoResolution}
                   />
-                  <ComposerSelect
+                  {!video && <ComposerSelect
                     label="格式"
                     onValueChange={(videoFormat) => patchSettings({ videoFormat })}
                     options={videoFormatOptions}
                     value={settings.videoFormat}
-                  />
+                  />}
                 </>
               ) : null}
             </div>
@@ -467,7 +491,7 @@ export function AgentComposer({
               ) : (
                 <Button
                   aria-label="Send message"
-                  disabled={!value.trim() || disabled || isGenerating}
+                  disabled={!value.trim() || disabled || isGenerating || Boolean(referenceIssue)}
                   size="icon"
                   type="submit"
                 >

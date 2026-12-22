@@ -29,8 +29,11 @@ import {
   inferModelCapabilities,
   type ModelCapabilities,
 } from "@/lib/agent/provider-types";
+import { officialVideoModel } from "@/lib/providers/media/official/catalog";
+import { videoOptions } from "@/components/video-options";
 
 type RuntimeModelOption = {
+  protocol?: string;
   catalogModelId?: string | null;
   catalogModel?: { name: string; enabled?: boolean } | null;
   id: string;
@@ -336,9 +339,13 @@ export function normalizeComposerSettings(
 
   const imageRatio = settings.imageRatio || "1:1";
   const imageResolution = settings.imageResolution || "1k";
-  const videoRatio = settings.videoRatio || "16:9";
-  const videoResolution = settings.videoResolution || "1080p";
-  const videoDuration = settings.videoDuration || settings.duration || "10s";
+  const videoModel = resolveSelectedModelId(settings.videoModel, videoModelOptions);
+  const definition = videoModelOptions.find(option => option.id === videoModel)?.videoDefinition;
+  const video = definition && videoOptions(definition, {
+    ratio: settings.videoRatio, resolution: settings.videoResolution, duration: settings.videoDuration || settings.duration,
+  });
+  const legacyValue = (value: string, options: AgentComposerOption[], fallback: string) =>
+    !definition && videoModelOptions.length && !options.some(option => option.id === value) ? fallback : value || fallback;
 
   return setComposerMode({
     ...settings,
@@ -356,10 +363,11 @@ export function normalizeComposerSettings(
       ? settings.imageQuality
       : "high",
     imageFormat: imageFormatOptions[0].id,
-    videoModel: resolveSelectedModelId(settings.videoModel, videoModelOptions),
-    videoRatio,
-    videoResolution,
-    videoDuration,
+    videoModel,
+    videoRatio: video?.ratio ?? legacyValue(settings.videoRatio, ratioOptions, "16:9"),
+    videoResolution: video?.resolution ?? legacyValue(settings.videoResolution, videoResolutionOptions, "1080p"),
+    videoDuration: video?.duration ?? legacyValue(settings.videoDuration || settings.duration, durationOptions, "10s"),
+    videoFormat: definition ? "mp4" : settings.videoFormat,
   }, settings.mode);
 }
 
@@ -479,6 +487,8 @@ function getComposerModelOptionsByKeywords(
       .filter((model) => matchesModelKeywords(model, keywords))
       .map((model) => ({
         id: model.id,
+        videoDefinition: officialVideoModel(model.protocol, model.modelId || model.id),
+        protocol: model.protocol,
         label: model.catalogModel?.name ?? model.name,
         ...(model.catalogModelId ? { catalogModelId: model.catalogModelId, catalogModel: model.catalogModel, description: model.name } : {}),
         icon: Sparkles,
@@ -487,6 +497,7 @@ function getComposerModelOptionsByKeywords(
 }
 
 function matchesModelKeywords(model: RuntimeModelOption, keywords: string[]) {
+  if (officialVideoModel(model.protocol, model.modelId || model.id)) return keywords === VIDEO_MODEL_KEYWORDS;
   const searchableText = `${model.id} ${model.modelId ?? ""} ${model.name}`
     .trim()
     .toLowerCase();

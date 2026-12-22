@@ -1,8 +1,11 @@
 import type { LucideIcon } from "lucide-react";
+import type { VideoModel } from "@/lib/providers/media/official/contract";
 
 export type AgentComposerMode = "chat" | "image" | "video";
 
 export type AgentComposerOption = {
+  videoDefinition?: VideoModel;
+  protocol?: string;
   catalogModelId?: string | null;
   catalogModel?: { name: string; enabled?: boolean } | null;
   description?: string;

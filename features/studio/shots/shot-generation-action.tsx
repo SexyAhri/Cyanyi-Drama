@@ -45,13 +45,14 @@ export function ShotGenerationAction({
     settings?.ratio,
     settings?.resolution,
     Array.isArray(durations) && durations.join(" + "),
-    options?.length
+    options?.length && options.length <= 6
       ? copy.shotModelDurations.replace("{seconds}", options.join(" / "))
       : limit && copy.shotModelLimit.replace("{seconds}", String(limit)),
   ].filter(Boolean).join(" · ");
   const budget = plan?.quota.estimatedCredits;
   const issue = plan?.blockers[0];
-  const needsPair = issue?.code === "first_last_required";
+  const needsPair = issue?.code === "first_last_required" ||
+    (issue?.code === "invalid_video_frames" && model?.minReferenceImages === 2);
   function frameMessage() {
     if (issue?.code === "missing_reference_frame") return copy.shotRequiresFrame;
     if (!needsPair) return;

@@ -42,6 +42,7 @@ import type {
 import type { StudioMediaBudgetSummary } from "../api";
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type shotBatchState, type ShotMediaKind } from "./shot-view-model";
 import { promptDraftKey, readPromptDraft } from "./shot-prompt-drafts";
+import { ShotVideoOptions, useShotVideoOptions, type ShotDefaults } from "./shot-video-options";
 
 type VideoMode = "reference" | "first-last";
 
@@ -109,6 +110,7 @@ const promptCopy = {
 } as const;
 
 export function BatchGenerationDialog({
+  videoDefaults,
   draftOwner,
   allPanels,
   episodeId,
@@ -123,6 +125,7 @@ export function BatchGenerationDialog({
   onOpenPanel,
   trigger,
 }: {
+  videoDefaults?: ShotDefaults;
   draftOwner?: string;
   allPanels: StudioStoryboardPanel[];
   episodeId: string;
@@ -167,10 +170,13 @@ export function BatchGenerationDialog({
     useState<StudioMediaBudgetSummary | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const selectedModel = models.find((model) => model.id === modelId);
+  const videoOptions = useShotVideoOptions(kind === "video" ? selectedModel : undefined, videoDefaults);
+  const { ratio, resolution, duration } = videoOptions ?? {};
   const firstLastPanels = useMemo(
     () =>
-      panels.filter(panel => canPairFrames(panel, nextStoryboardPanel(panel, allPanels), selectedModel)),
-    [allPanels, panels, selectedModel],
+      panels.filter(panel => canPairFrames(duration ? { ...panel, durationSeconds: parseInt(duration, 10) } : panel,
+        nextStoryboardPanel(panel, allPanels), selectedModel)),
+    [allPanels, panels, selectedModel, duration],
   );
   const modeTargets = useMemo(
     () =>
@@ -236,8 +242,10 @@ export function BatchGenerationDialog({
   useEffect(() => {
     if (!firstLastPanels.length && mode === "first-last") {
       setMode("reference");
+    } else if (firstLastPanels.length && selectedModel?.minReferenceImages === 2 && mode !== "first-last") {
+      setMode("first-last");
     }
-  }, [firstLastPanels.length, mode]);
+  }, [firstLastPanels.length, mode, selectedModel?.minReferenceImages]);
 
   useEffect(() => {
     if (!open) return;
@@ -272,6 +280,7 @@ export function BatchGenerationDialog({
       {
         channelId: selectedModel.channelId,
         model: selectedModel.modelId,
+        ratio, resolution, duration,
         kind,
         mode,
         batchBudgetLimit: batchBudgetLimit.trim()
@@ -330,6 +339,7 @@ export function BatchGenerationDialog({
     open,
     projectId,
     selectedModel,
+    ratio, resolution, duration,
     batchBudgetLimit,
     promptText.preflightFailed,
     skipCompleted,
@@ -346,6 +356,7 @@ export function BatchGenerationDialog({
           : null,
         channelId: model.channelId,
         model: model.modelId,
+        ratio, resolution, duration,
         kind,
         mode,
         items: readyTargets.map((panel) => ({
@@ -438,8 +449,10 @@ export function BatchGenerationDialog({
           ) : null}
           {kind === "video" ? (
             <>
+              {videoOptions && <ShotVideoOptions options={videoOptions} locale={locale} disabled={isSubmitting} />}
               <ModeControl
                 canUseFirstLast={firstLastPanels.length > 0}
+                requiresPair={selectedModel?.minReferenceImages === 2}
                 referenceLabel={inputMode === "mixed" ? locale === "en" ? "Text / frame" : "文字 / 首帧"
                   : inputMode === "reference" ? copy.referenceMode
                   : locale === "en" ? "Text to video" : "文生视频"}
@@ -770,12 +783,14 @@ function BatchCount({ label, value }: { label: string; value: number }) {
 
 export function ModeControl({
   canUseFirstLast,
+  requiresPair,
   referenceLabel,
   locale,
   mode,
   onChange,
 }: {
   canUseFirstLast: boolean;
+  requiresPair?: boolean;
   referenceLabel?: string;
   locale: StudioLocale;
   mode: VideoMode;
@@ -788,6 +803,7 @@ export function ModeControl({
       <div className="inline-flex w-fit rounded-md border p-0.5">
         <Button
           aria-pressed={mode === "reference"}
+          disabled={requiresPair}
           onClick={() => onChange("reference")}
           size="sm"
           type="button"

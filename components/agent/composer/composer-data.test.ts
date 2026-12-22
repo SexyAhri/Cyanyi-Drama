@@ -12,6 +12,21 @@ import {
 import { DEFAULT_RUNTIME_SETTINGS } from "@/lib/settings/runtime-contract";
 
 describe("composer model resolution", () => {
+  it("limits media defaults to selected official routes and updates submitted settings", () => {
+    const modelId = "MiniMax-Hailuo-2.3";
+    const options = resolveComposerModelOptions([
+      { id: "official", modelId, name: "海螺", protocol: "minimax-video" },
+      { id: "gateway", modelId, name: "海螺", protocol: "openai-compatible", type: "video" },
+    ]);
+    expect(options.videoModelOptions.map(item => item.videoDefinition?.id)).toEqual([modelId, undefined]);
+    const start = setComposerMode(createDefaultComposerSettings(options), "video");
+    expect(start).toMatchObject({ resolution: "1080p", duration: "6s", videoDuration: "6s", videoFormat: "mp4" });
+    const short = normalizeComposerSettings({ ...start, videoResolution: "768p", videoDuration: "10s" }, options);
+    expect(short).toMatchObject({ resolution: "768p", duration: "10s", videoDuration: "10s" });
+    const gateway = normalizeComposerSettings({ ...short, videoModel: "gateway" }, options);
+    expect(gateway).toMatchObject({ resolution: "1080p", duration: "10s" });
+  });
+
   it("does not expose text models as video models", () => {
     const options = resolveComposerModelOptions([
       { id: "gpt-5-mini", name: "gpt-5-mini" },

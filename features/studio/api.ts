@@ -3,6 +3,7 @@ import type { CreateProjectInput } from "@/lib/projects/creation";
 import type { StoryProgress } from "@/lib/workflow/story-progress";
 import type { StorySetup } from "@/lib/studio/production-input";
 import { getAutoDlWorkflow } from "@/lib/providers/media/autodl-comfyui-workflows";
+import { officialVideoCapabilities, officialVideoModel } from "@/lib/providers/media/official/catalog";
 import { cachedStudioRequest, invalidateStudioCache, writeStudioCache } from "./request-cache";
 import { restoreWorkspaceEpisodeText } from "./workspace-episode-text";
 import {
@@ -255,30 +256,33 @@ export async function loadStudioModels(signal?: AbortSignal, force = false) {
   }>("/api/channels", { signal, cache: force ? "no-store" : undefined });
 
   const models = result.channels.flatMap((channel) =>
-    channel.models.flatMap((model): StudioModelOption[] =>
-      model.selected
-        ? [
-            {
-              id: `${channel.id}::${model.modelId || model.id}`,
-              channelId: channel.id,
-              providerKey: channel.providerKey,
-              channelName: channel.name,
-              modelId: model.modelId || model.id,
-              catalogModelId: model.catalogModelId,
-              catalogModel: model.catalogModel,
-              name: model.name,
-              type: model.type,
-              modalities: model.capabilities?.modalities ?? [],
-              maxDurationSeconds: model.capabilities?.maxDurationSeconds,
-              minDurationSeconds: model.capabilities?.minDurationSeconds,
-              durationOptions: model.capabilities?.durationOptions,
-              requiresReference: channel.protocol === "autodl-comfyui" &&
-                ["reference-video", "first-last-video", "audio-reference-video"].includes(getAutoDlWorkflow(model.modelId)?.kind ?? ""),
-              maxReferenceImages: model.capabilities?.maxReferenceImages,
-            },
-          ]
-        : [],
-    ),
+    channel.models.flatMap((model): StudioModelOption[] => {
+      if (!model.selected) return [];
+      const id = model.modelId || model.id;
+      const definition = officialVideoModel(channel.protocol, id);
+      const caps = officialVideoCapabilities(channel.protocol, id) ?? model.capabilities;
+      return [{
+        protocol: channel.protocol,
+        id: `${channel.id}::${id}`,
+        channelId: channel.id,
+        providerKey: channel.providerKey,
+        channelName: channel.name,
+        modelId: id,
+        catalogModelId: model.catalogModelId,
+        catalogModel: model.catalogModel,
+        name: model.name,
+        type: model.type,
+        modalities: caps?.modalities ?? [],
+        maxDurationSeconds: caps?.maxDurationSeconds,
+        minDurationSeconds: caps?.minDurationSeconds,
+        durationOptions: caps?.durationOptions,
+        requiresReference: definition ? Boolean(definition.minImages) : channel.protocol === "autodl-comfyui" &&
+          ["reference-video", "first-last-video", "audio-reference-video"].includes(getAutoDlWorkflow(id)?.kind ?? ""),
+        minReferenceImages: definition?.minImages,
+        supportsLastFrame: definition ? Boolean(definition.lastFrame) : undefined,
+        maxReferenceImages: caps?.maxReferenceImages,
+      }];
+    }),
   );
   writeStudioCache("/studio/model-options", models, 60_000);
   return models;
@@ -1039,6 +1043,9 @@ export async function preflightStudioPanelBatch(
   projectId: string,
   episodeId: string,
   input: {
+    ratio?: string;
+    resolution?: string;
+    duration?: string;
     channelId: string;
     model: string;
     kind: "image" | "video";
@@ -1121,6 +1128,9 @@ export async function generateStudioPanelVideo(
   episodeId: string,
   panelId: string,
   input: {
+    ratio?: string;
+    resolution?: string;
+    duration?: string;
     previewConfigurationHash?: string;
     previewRequestHash?: string;
     channelId: string;
@@ -1144,6 +1154,9 @@ export async function generateStudioPanelBatch(
   projectId: string,
   episodeId: string,
   input: {
+    ratio?: string;
+    resolution?: string;
+    duration?: string;
     batchBudgetLimit?: string | number | null;
     channelId: string;
     model: string;

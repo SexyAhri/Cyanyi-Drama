@@ -23,6 +23,7 @@ import { ExpandableDescription } from "../components/expandable-description";
 import { ModelSelect } from "../components/model-select";
 import { PromptTextarea } from "../writing/script-editor";
 import { ShotGenerationAction } from "./shot-generation-action";
+import { ShotVideoOptions, useShotVideoOptions, type ShotDefaults } from "./shot-video-options";
 import { ShotLayout, type ShotPanes } from "./shot-layout";
 import { getStudioCopy } from "../i18n";
 import {
@@ -44,6 +45,7 @@ import {
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
 
 type GenerationProps = ShotPanes & {
+  videoDefaults?: ShotDefaults;
   draftOwner?: string;
   projectId: string;
   episodeId: string;
@@ -77,15 +79,17 @@ export function ShotGenerator(props: GenerationProps) {
       : "reference",
   );
   const model = models.find((item) => item.id === modelId) ?? models[0];
+  const videoOptions = useShotVideoOptions(kind === "video" ? model : undefined, props.videoDefaults);
   const next = nextStoryboardPanel(panel, panels);
-  const canUseFirstLast = canPairFrames(panel, next, model);
+  const canUseFirstLast = canPairFrames(videoOptions?.duration ? { ...panel, durationSeconds: parseInt(videoOptions.duration, 10) } : panel, next, model);
   const effectiveMode =
-    mode === "first-last" && canUseFirstLast ? mode : "reference";
+    canUseFirstLast && (mode === "first-last" || model?.minReferenceImages === 2) ? "first-last" : "reference";
   return (
     <PromptEditor
       {...props}
       key={effectiveMode}
       model={model}
+      videoOptions={videoOptions}
       mode={effectiveMode}
       linkedPanel={next}
       canUseFirstLast={canUseFirstLast}
@@ -104,6 +108,7 @@ function PromptEditor({
   active,
   mode,
   model,
+  videoOptions,
   linkedPanel,
   canUseFirstLast,
   onModeChange,
@@ -120,6 +125,7 @@ function PromptEditor({
   onConfigure,
 }: GenerationProps & {
   model?: StudioModelOption;
+  videoOptions?: ReturnType<typeof useShotVideoOptions>;
   mode: PromptDesignVideoMode;
   linkedPanel?: StudioStoryboardPanel;
   canUseFirstLast: boolean;
@@ -157,6 +163,7 @@ function PromptEditor({
   }>();
   const channelId = model?.channelId;
   const modelId = model?.modelId;
+  const { ratio, resolution, duration } = videoOptions ?? {};
   const panelId = panel.id;
   const lastFramePanelId = lastPanel?.id;
   const key = JSON.stringify([
@@ -171,6 +178,7 @@ function PromptEditor({
     mode,
     channelId,
     modelId,
+    ratio, resolution, duration,
     prompt,
     active,
     revision,
@@ -208,6 +216,7 @@ function PromptEditor({
           {
             channelId,
             model: modelId,
+            ratio, resolution, duration,
             kind,
             mode,
             items: [{ panelId, prompt, mode, lastFramePanelId }],
@@ -235,6 +244,7 @@ function PromptEditor({
     mode,
     channelId,
     modelId,
+    ratio, resolution, duration,
     projectId,
     episodeId,
     panelId,
@@ -298,6 +308,7 @@ function PromptEditor({
       if (isVideo)
         await generateStudioPanelVideo(projectId, episodeId, panelId, {
           ...input,
+          ratio, resolution, duration,
           mode,
           lastFramePanelId,
         });
@@ -318,8 +329,9 @@ function PromptEditor({
     ? copy.referenceMode
     : en ? "Text to video" : "文生视频";
   const issue = plan?.blockers[0]?.code;
-  const needsPair = issue === "first_last_required";
-  const needsFrame = isVideo && (issue === "missing_reference_frame" || (needsPair && !panel.imageAssetId));
+  const needsPair = issue === "first_last_required" || (issue === "invalid_video_frames" && model?.minReferenceImages === 2);
+  const needsFrame = isVideo && (issue === "missing_reference_frame" ||
+    ((needsPair || (issue === "invalid_video_frames" && model?.requiresReference)) && !panel.imageAssetId));
   const showFramePicker = isVideo && model && model.maxReferenceImages !== 0 &&
     !needsFrame && (panel.imageAssetId || !model.requiresReference);
   const motion = [panel.shotType, panel.cameraMove].filter(Boolean).join(" · ");
@@ -338,6 +350,7 @@ function PromptEditor({
                 <fieldset disabled={Boolean(busy)} className="min-w-0">
                   <ModeControl
                     canUseFirstLast={canUseFirstLast}
+                    requiresPair={model?.minReferenceImages === 2}
                     locale={locale}
                     mode={mode}
                     referenceLabel={inputMode}
@@ -355,6 +368,7 @@ function PromptEditor({
               className="h-9 @min-[46rem]:h-10"
               placeholder={isVideo ? copy.videoModel : copy.imageModel}
             />
+            {videoOptions && <ShotVideoOptions options={videoOptions} locale={locale} disabled={Boolean(busy)} />}
           </div>
           {showFramePicker && (
             <div className={cn("flex min-w-0 flex-wrap items-center gap-2", panel.imageAssetId && "min-h-12")}>

@@ -37,6 +37,7 @@ export function canPairFrames(
 ) {
   return Boolean(
     panel.imageAssetId && next?.imageAssetId &&
+    model?.supportsLastFrame !== false &&
     (model?.maxReferenceImages ?? 2) >= 2 &&
     (!panel.durationSeconds || !model?.maxDurationSeconds || panel.durationSeconds <= model.maxDurationSeconds),
   );

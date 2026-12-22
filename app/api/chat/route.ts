@@ -1,3 +1,5 @@
+import { isOfficialVideoProtocol, officialVideoService } from "@/lib/providers/media/official/catalog";
+import type { OfficialVideoProtocol } from "@/lib/providers/media/official/contract";
 import { createToolExecutionGuard } from "@/lib/agent/tool-execution";
 import { imageToolInputSchema, videoToolInputSchema, imageToolOutputSchema, videoToolOutputSchema } from "@/lib/agent/media-tool-contract";
 import { createResponsesLanguageModel } from "@/lib/llm/responses-model";
@@ -103,6 +105,7 @@ type ProviderRuntime = {
 };
 
 type ChannelProtocol =
+  | OfficialVideoProtocol
   | "openai-compatible"
   | "openai-responses"
   | "anthropic"
@@ -189,7 +192,7 @@ type VideoGenerationToolInput = {
 
 type ResolvedVideoGenerationToolInput = VideoGenerationToolInput & {
   model?: string;
-  providerHint: "openai-compatible-video";
+  providerHint: string;
   referenceImages: NonNullable<AgentComposerMetadata["referenceImages"]>;
   requestParams?: MediaRequestParams;
 };
@@ -459,7 +462,8 @@ function hasUsableMediaToolRoute(
   return Boolean(
     route.model.trim() &&
     (route.runtime.protocol === "openai-compatible" ||
-      route.runtime.protocol === "volcengine-ark") &&
+      route.runtime.protocol === "volcengine-ark" ||
+      (toolName === "video_generation" && isOfficialVideoProtocol(route.runtime.protocol))) &&
     hasMediaGenerationRuntime(route.runtime),
   );
 }
@@ -665,6 +669,7 @@ function createAiSdkTools({
           "video_generation",
           { duration, format, prompt, ratio, resolution },
           resolveComposerRoutes(composer, modelRoutes),
+          videoRoute.runtime.protocol,
         ) as ResolvedVideoGenerationToolInput;
 
         return executionGuard.run("video_generation", { channelId: videoRoute.runtime.channelId, model: videoRoute.model, args: finalArgs }, options.toolCallId, async () => {
@@ -697,6 +702,7 @@ function resolveMediaToolArgs(
   toolName: string,
   args: unknown,
   composer?: AgentComposerMetadata,
+  protocol?: ChannelProtocol,
 ): unknown {
   if (toolName === "image_generation") {
     const input = (args ?? {}) as Partial<ImageGenerationToolInput>;
@@ -747,12 +753,14 @@ function resolveMediaToolArgs(
       format: mediaComposer?.videoFormat ?? input.format,
       model: mediaComposer?.videoModel,
       prompt: input.prompt ?? "",
-      providerHint: "openai-compatible-video" as const,
+      providerHint: officialVideoService(protocol)?.name ?? "openai-compatible-video",
       referenceImages,
       requestParams: composer
         ? createVideoRequestParamsForComposer(
             mediaComposer!,
             input.prompt ?? "",
+            undefined,
+            protocol,
           )
         : undefined,
       ratio: mediaComposer?.ratio ?? input.ratio,
@@ -848,7 +856,7 @@ async function* createMediaGenerationEvents({
         getComposerReferenceImages(composer).length,
       );
   const videoRequestParams = isVideo
-    ? createVideoRequestParamsForComposer(composer, prompt)
+    ? createVideoRequestParamsForComposer(composer, prompt, undefined, channel.protocol)
     : undefined;
   const toolMessage: AgentMessage = {
     id: createId("msg"),
@@ -881,7 +889,7 @@ async function* createMediaGenerationEvents({
             style: composer.style,
           }),
       providerHint: isVideo
-        ? "openai-compatible-video"
+        ? officialVideoService(channel.protocol)?.name ?? "openai-compatible-video"
         : "openai-compatible-image",
       mediaTaskId,
     },
@@ -905,7 +913,8 @@ async function* createMediaGenerationEvents({
 
   if (
     runtime.protocol !== "openai-compatible" &&
-    runtime.protocol !== "volcengine-ark"
+    runtime.protocol !== "volcengine-ark" &&
+    !(isVideo && isOfficialVideoProtocol(channel.protocol))
   ) {
     const protocolLabel =
       runtime.protocol === "anthropic"
@@ -1484,7 +1493,12 @@ function createVideoRequestParamsForComposer(
   composer: AgentComposerMetadata,
   prompt: string,
   baseUrl?: string,
+  protocol?: string,
 ): MediaRequestParams {
+  if (isOfficialVideoProtocol(protocol)) {
+    return { protocol, model: composer.videoModel, resolution: composer.resolution, duration: composer.duration,
+      ratio: composer.ratio, referenceCount: getComposerReferenceImages(composer).length };
+  }
   return isSeedanceVideoModel(composer.videoModel)
     ? createSeedanceVideoRequestParams({ baseUrl, composer, prompt })
     : createOpenAICompatibleVideoRequestParams({ baseUrl, composer, prompt });
@@ -3798,6 +3812,7 @@ async function* createAiSdkEvents({
           toolName,
           getInputFromPart(part),
           resolveComposerRoutes(composer, modelRoutes),
+          resolveModelRoute(composer?.videoModel, modelRoutes, providerRuntime).runtime.protocol,
         );
 
         toolArgs.set(toolCallId, resolvedArgs);
@@ -4196,6 +4211,7 @@ export async function POST(request: Request) {
 }
 
 function normalizeChannelProtocol(value: string): ChannelProtocol {
+  if (isOfficialVideoProtocol(value)) return value;
   if (
     value === "openai-responses" ||
     value === "anthropic" ||

@@ -84,6 +84,9 @@ export type WorkspaceSnapshot = {
 };
 
 export type StudioModelOption = {
+  protocol?: string;
+  supportsLastFrame?: boolean;
+  minReferenceImages?: number;
   catalogModelId?: string | null;
   catalogModel?: { name: string; key: string; enabled: boolean } | null;
   id: string;
