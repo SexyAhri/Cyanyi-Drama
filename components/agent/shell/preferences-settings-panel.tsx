@@ -10,12 +10,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProjectArtStylePicker } from "@/components/projects/project-art-style-picker";
+import { ModelChoiceLabel } from "@/components/model-choice-label";
+import { modelOptionHint } from "@/lib/model-catalog/quote-hints";
 import { groupCatalogChoices, projectModelKey, resolveProjectModel } from "@/lib/model-catalog/choices";
 import { getProjectArtStyleLabel } from "@/lib/projects/art-style";
 import type { ProjectConfig } from "@/lib/projects/types";
 import { loadCreativeDefaults, saveCreativeDefaults } from "@/lib/settings/creative-client";
 import {
-  modelFields, preferenceChanges, preferenceFields, supportsPreference,
+  modelCapabilities, modelFields, preferenceChanges, preferenceFields, supportsPreference,
   systemPreferences, type Preferences, type ModelField,
 } from "@/lib/settings/creative-preferences";
 import { runtimeSettingsSchema } from "@/lib/settings/runtime-contract";
@@ -158,7 +160,7 @@ export function PreferencesSettingsPanel({
         <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
           {modelFields.map(key => field(key, copy[modelLabels[key]], <ModelPicker
             label={copy[modelLabels[key]]} models={models.filter(model => supportsPreference(model, key))}
-            en={en} value={draft[key]} onChange={value => update({ [key]: value })} />))}
+            capability={modelCapabilities[key]} en={en} value={draft[key]} onChange={value => update({ [key]: value })} />))}
         </div>
         <p className="text-xs text-muted-foreground">{en ? "The edit model applies to canvas image nodes with a reference image." : "修图模型用于画布中接入参考图的图片节点。"}</p>
       </section>
@@ -204,12 +206,14 @@ function Choice<T extends string>({ label, options, value, onChange, labels }: {
 
 function ModelPicker({
   en,
+  capability,
   label,
   models,
   onChange,
   value,
 }: {
   en: boolean;
+  capability: string;
   label: string;
   models: ModelOption[];
   onChange: (value: string | null) => void;
@@ -229,9 +233,10 @@ function ModelPicker({
         if (next === "__auto__") onChange(null);
         else if (selected) onChange(projectModelKey(selected));
       }} value={selectedValue}>
-        <SelectTrigger aria-label={label} className="h-9 w-full text-sm">
+        <SelectTrigger aria-label={label} className="h-9 w-full text-sm" title={selectedModel && modelOptionHint(selectedModel, en, capability)}>
           <SelectValue>
             {selectedModel ? [getModelDisplayName(selectedModel), selectedModel.channelName,
+              selectedModel.channelGroup?.id && selectedModel.channelGroup.name + " " + selectedModel.channelGroup.multiplier + "×",
             ].filter(Boolean).join(" · ") : value ? en ? "Unavailable · choose again" : "原模型不可用，请重选" : en ? "Automatic" : "自动选择"}
           </SelectValue>
         </SelectTrigger>
@@ -240,7 +245,7 @@ function ModelPicker({
           {options.length > 0 ? (
             options.map((model) => (
               <SelectItem key={model.id || "empty-model"} value={model.id}>
-                {[getModelDisplayName(model), model.channelName].filter(Boolean).join(" · ")}
+                <ModelChoiceLabel model={model} en={en} name={getModelDisplayName(model)} capability={capability} />
               </SelectItem>
             ))
           ) : (

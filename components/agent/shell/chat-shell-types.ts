@@ -10,6 +10,8 @@ export type { ChannelProtocol, ModelCapabilities } from "@/lib/agent/provider-ty
 export type AgentLocale = "en" | "zh-CN";
 
 export type ModelOption = {
+  channelGroup?: import("@/lib/channel-groups/contract").ChannelGroupInfo;
+  priceHints?: import("@/lib/model-catalog/quote-hints").ModelQuoteHints;
   id: string;
   name: string;
   modelId?: string;

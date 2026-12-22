@@ -29,6 +29,7 @@ import { BrandAvatar } from "./brand-avatar";
 import type { ShellCopy } from "./chat-shell-i18n";
 import type { AgentLocale, ModelOption, ShellUser } from "./chat-shell-types";
 import { useState } from "react";
+import { ModelChoiceLabel } from "@/components/model-choice-label";
 import { groupCatalogChoices } from "@/lib/model-catalog/choices";
 
 type ShellAccountMenuProps = {
@@ -100,16 +101,15 @@ export function ShellAccountMenu({
             <Sparkles />
             <span>{copy.switchModel}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-56">
+          <DropdownMenuSubContent className="max-h-[min(24rem,70dvh)] w-[min(19rem,calc(100vw-2rem))] overflow-y-auto">
             <DropdownMenuRadioGroup
               onValueChange={onModelChange}
               value={selectedModel}
             >
               {(showChannels ? models : grouped).map((model) => (
                 <DropdownMenuRadioItem key={model.id} value={model.id}>
-                  <span className="min-w-0 truncate" title={model.name}>
-                    {showChannels ? model.name : model.catalogModel?.name ?? model.name}
-                  </span>
+                  <ModelChoiceLabel model={model} en={locale === "en"} capability="text"
+                    name={model.catalogModel?.name ?? model.modelId ?? model.name} />
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

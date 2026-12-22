@@ -15,6 +15,7 @@ const LEGACY_DEMO_MODEL_IDS = new Set([
 ]);
 
 type RuntimeApiChannel = {
+  group?: ModelOption["channelGroup"];
   id: string;
   name: string;
   protocol: RuntimeChannel["protocol"];
@@ -30,6 +31,7 @@ export async function loadRuntimeChannels(signal?: AbortSignal) {
       .filter((model) => model.selected)
       .map((model) => ({
         ...model,
+        channelGroup: channel.group,
         channelId: channel.id,
         channelName: channel.name,
         protocol: channel.protocol,
