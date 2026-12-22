@@ -1,4 +1,5 @@
 import type { RenderedPrompt } from "@/lib/prompts";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { currentProductionConfiguration } from "./context";
 import { applyConfiguredAgentPrompt, getConfiguredAgentForPrompt } from "./agents";
@@ -17,12 +18,14 @@ export type ProductionFallbackProvider = {
   structuredOutputMode?: "text" | "json_object" | "json_schema";
   supportsReferenceImages?: boolean;
   priceCompatibility?: "same" | "different" | "unknown";
+  priceBlock?: "higher" | "uncomparable";
 };
 
 /** Resolve authorized credentials server-side; configuration never stores secrets. */
 export async function configureProductionRequest<
   T extends {
     prompt: RenderedPrompt;
+    billing?: ModelBillingIdentity;
     model: string;
     channelId?: string;
     provider?: string;
@@ -92,12 +95,14 @@ export async function configureProductionRequest<
       primaryModel: configured.model,
       fallbackProvider: fallbackProvider.provider,
       fallbackModel: fallbackProvider.model,
+      primarySnapshot: configured.billing?.billingSnapshots,
+      fallbackSnapshot: fallbackProvider.billing?.billingSnapshots,
     });
     Object.assign(configured, {
       fallbackProvider: {
         ...fallbackProvider,
         channelId: agent.fallbackChannelId,
-        priceCompatibility: prices,
+        ...prices,
       },
     });
   }
@@ -135,17 +140,32 @@ async function compareConfiguredModelPrices(input: {
   primaryModel: string;
   fallbackProvider?: string;
   fallbackModel: string;
-}): Promise<"same" | "different" | "unknown"> {
-  if (!input.primaryProvider || !input.fallbackProvider) return "unknown";
+  primarySnapshot?: ModelBillingIdentity["billingSnapshots"];
+  fallbackSnapshot?: ModelBillingIdentity["billingSnapshots"];
+}): Promise<Pick<ProductionFallbackProvider, "priceCompatibility" | "priceBlock">> {
+  const unknown = { priceCompatibility: "unknown", priceBlock: "uncomparable" } as const;
+  if (!input.primaryProvider || !input.fallbackProvider) return unknown;
   const [primary, fallback] = await Promise.all([
-    billingRates({ userId: input.userId, channelId: input.primaryChannelId, provider: input.primaryProvider, model: input.primaryModel, capability: "text" }),
-    billingRates({ userId: input.userId, channelId: input.fallbackChannelId, provider: input.fallbackProvider, model: input.fallbackModel, capability: "text" }),
+    billingRates({ userId: input.userId, channelId: input.primaryChannelId, provider: input.primaryProvider, model: input.primaryModel, capability: "text", snapshots: input.primarySnapshot }),
+    billingRates({ userId: input.userId, channelId: input.fallbackChannelId, provider: input.fallbackProvider, model: input.fallbackModel, capability: "text", snapshots: input.fallbackSnapshot }),
   ]);
-  if (!primary.length || !fallback.length) return "unknown";
-  const primaryRates = new Map(primary.map((price) => [price.unit, price.unitPrice.toString()]));
-  const fallbackRates = new Map(fallback.map((price) => [price.unit, price.unitPrice.toString()]));
-  if (primaryRates.size !== fallbackRates.size) return "different";
-  for (const [unit, price] of primaryRates)
-    if (fallbackRates.get(unit) !== price) return "different";
-  return "same";
+  if (!primary.length || !fallback.length) return unknown;
+  const comparable = (prices: typeof primary) => {
+    const rates = new Map(prices.map(price => [price.unit, new Prisma.Decimal(price.unitPrice.toString())]));
+    // Settlement bills cache writes as ordinary input when no separate rate was configured.
+    const ordinary = rates.get("1m_input_tokens");
+    if (ordinary && !rates.has("1m_cache_write_tokens")) rates.set("1m_cache_write_tokens", ordinary);
+    return rates;
+  };
+  const primaryRates = comparable(primary);
+  const fallbackRates = comparable(fallback);
+  if (primaryRates.size !== fallbackRates.size) return unknown;
+  let different = false;
+  for (const [unit, price] of primaryRates) {
+    const alternate = fallbackRates.get(unit);
+    if (!alternate) return unknown;
+    if (alternate.gt(price)) return { priceCompatibility: "different", priceBlock: "higher" };
+    if (!alternate.eq(price)) different = true;
+  }
+  return { priceCompatibility: different ? "different" : "same" };
 }

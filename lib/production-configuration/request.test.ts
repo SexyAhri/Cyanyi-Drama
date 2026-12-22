@@ -75,7 +75,7 @@ describe("Agent configuration at the actual LLM request boundary", () => {
     mocks.provider
       .mockResolvedValueOnce({ baseUrl: "https://primary.test/v1", apiKeys: ["primary-key"], model: "primary-model", provider: "primary-provider", structuredOutputMode: "json_schema" })
       .mockResolvedValueOnce({ baseUrl: "https://fallback.test/v1", apiKeys: ["fallback-key"], model: "fallback-model", provider: "fallback-provider", structuredOutputMode: "json_object" });
-    mocks.prices.mockResolvedValue([]);
+    mocks.prices.mockResolvedValue([{ unit: "request", unitPrice: "0.25" }]);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: '{"value":9}' } }], usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 } }), { status: 200 }));
@@ -103,18 +103,18 @@ describe("Agent configuration at the actual LLM request boundary", () => {
       channelId: "fallback-channel",
       fallbackUsed: true,
       fallbackReason: "http_503",
-      fallbackPriceCompatibility: "unknown",
+      fallbackPriceCompatibility: "same",
       tokenUsage: { totalTokens: 6 },
     });
   });
 
-  it("records when the configured fallback has a different known price", async () => {
+  it("allows a cheaper fallback and records its different price", async () => {
     mocks.provider
       .mockResolvedValueOnce({ baseUrl: "https://primary.test/v1", apiKeys: ["primary-key"], model: "primary-model", provider: "primary-provider", structuredOutputMode: "json_schema" })
       .mockResolvedValueOnce({ baseUrl: "https://fallback.test/v1", apiKeys: ["fallback-key"], model: "fallback-model", provider: "fallback-provider", structuredOutputMode: "json_object" });
     mocks.prices.mockImplementation(async ({ where }: { where: { provider: string } }) => where.provider === "primary-provider"
-      ? [{ unit: "input_tokens", unitPrice: { toString: () => "1" } }]
-      : [{ unit: "input_tokens", unitPrice: { toString: () => "2" } }]);
+      ? [{ unit: "request", unitPrice: "2" }]
+      : [{ unit: "request", unitPrice: "1" }]);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: '{"value":5}' } }] }), { status: 200 }));
@@ -131,6 +131,27 @@ describe("Agent configuration at the actual LLM request boundary", () => {
     const result = await withProductionConfiguration("owner", snapshot, () => requestOpenAiStructured(input));
     expect(result.trace).toMatchObject({ fallbackUsed: true, fallbackReason: "http_503", fallbackPriceCompatibility: "different" });
     expect(mocks.prices).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [[{ unit: "request", unitPrice: "0.20001" }], "生效单价更高"],
+    [[{ unit: "1m_input_tokens", unitPrice: "0.1" }], "无法比较"],
+    [[], "无法比较"],
+  ] as const)("stops before sending a more expensive or incomparable fallback %o", async (alternate, reason) => {
+    mocks.provider
+      .mockResolvedValueOnce({ baseUrl: "https://primary.test/v1", apiKeys: ["primary-key"], model: "m", provider: "provider" })
+      .mockResolvedValueOnce({ baseUrl: "https://secondary.test/v1", apiKeys: ["fallback-key"], model: "m", provider: "provider" });
+    mocks.prices.mockResolvedValueOnce([{ unit: "request", unitPrice: "0.2" }]).mockResolvedValueOnce(alternate);
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "busy" } }), { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const snapshot = {
+      ...mergeProductionConfigurations([{ agents: { [input.prompt.id]: {
+        channelId: "primary", model: "m", fallbackChannelId: "alternate", fallbackModel: "m",
+      } } }]),
+      format: "production-configuration-v1" as const, sources: [],
+    };
+    await expect(withProductionConfiguration("owner", snapshot, () => requestOpenAiStructured(input))).rejects.toThrow(reason);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("does not silently switch models for authentication or parameter failures", async () => {

@@ -546,6 +546,10 @@ function assertFallbackCanPreserveInputs(
 ) {
   if (imageUrls?.length && fallback.supportsReferenceImages !== true)
     throw new Error("PRODUCTION_FALLBACK_INCOMPATIBLE:REFERENCE_IMAGES");
+  if (fallback.priceBlock === "higher")
+    throw new Error("备用渠道的生效单价更高，已停止自动切换。请核对价格后重新选择模型。");
+  if (fallback.priceBlock === "uncomparable")
+    throw new Error("无法比较主备渠道的生效单价，已停止自动切换。请核对计费单位和价格。");
 }
 
 function fallbackFailureReason(error: unknown) {
