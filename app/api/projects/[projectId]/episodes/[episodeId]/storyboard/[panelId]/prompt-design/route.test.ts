@@ -41,8 +41,23 @@ describe("prompt design and visual diagnosis API", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });
-  it("forbids applying edit options to keyframes and diagnosis", async () => {
+  it("preserves keyframe edits and rejects a conflicting pending draft", async () => {
+    const edit = { ...videoOptions, target: undefined, instruction: "保留雨景" };
+    const request = { ...video, kind: "image", mode: "reference", locale: "zh", videoOptions: edit };
+    expect((await call(request)).status).toBe(202);
+    const submitted = mocks.create.mock.calls[0][0];
+    expect(submitted.steps[0].input).toMatchObject(JSON.parse(JSON.stringify(request)));
+    mocks.create.mockResolvedValue({ workflow: { id: "pending", input: submitted.input }, reused: true });
+    expect((await call(request)).status).toBe(202);
+    expect((await call({ ...request, currentPrompt: "  雪🌨中停步  " })).status).toBe(409);
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+  });
+  it("forbids video settings on keyframe edits and all edit options on diagnosis", async () => {
     expect((await call({ ...video, kind: "image", videoOptions })).status).toBe(400);
+    const still = { ...video, kind: "image", videoOptions: { ...videoOptions, target: undefined } };
+    expect((await call({ ...still, mode: "first-last" })).status).toBe(400);
+    expect((await call({ ...still, videoOptions: { ...still.videoOptions, style: "timeline" } })).status).toBe(400);
+    expect((await call({ ...still, videoOptions: { ...still.videoOptions, selection: { start: 4, end: 6 } } })).status).toBe(400);
     expect((await call({ ...video, action: "review-video", videoOptions })).status).toBe(400);
     expect(mocks.create).not.toHaveBeenCalled();
   });

@@ -35,7 +35,7 @@ import type { ShotMediaKind } from "./shot-view-model";
 import { PromptList, ShotSpatialAudit, ShotVideoDiagnosis } from "./shot-analysis-results";
 
 export type PromptDesignVideoMode = "reference" | "first-last";
-export type VideoDesignSession = {
+export type PromptDesignSession = {
   source: string;
   revision: string;
   options: VideoPromptOptions;
@@ -113,7 +113,7 @@ export function ShotPromptDesignDialog({
   panel,
   projectId,
   trigger,
-  videoSession,
+  session,
   onClose,
 }: {
   analysisModels: StudioModelOption[];
@@ -130,19 +130,19 @@ export function ShotPromptDesignDialog({
   panel: StudioStoryboardPanel;
   projectId: string;
   trigger?: React.ReactElement;
-  videoSession?: VideoDesignSession;
+  session?: PromptDesignSession;
   onClose?: () => void;
 }) {
   const copy = text[locale];
   const tools = promptToolText[locale];
-  const options = videoSession?.options;
-  const stale = Boolean(videoSession && videoSession.revision !== panel.updatedAt);
+  const options = session?.options;
+  const stale = Boolean(session && session.revision !== panel.updatedAt);
   const action = options && tools[options.operation];
   const { confirm, confirmationDialog } = useStudioConfirmation(locale);
-  const [open, setOpen] = useState(Boolean(videoSession));
+  const [open, setOpen] = useState(Boolean(session));
   const [modelChoice, setModelId] = useState("");
   const modelId = resolveProjectModel(analysisModels, modelChoice || analysisPreference)?.id ?? "";
-  const [prompt, setPrompt] = useState(videoSession?.source ?? "");
+  const [prompt, setPrompt] = useState(session?.source ?? "");
   const [instruction, setInstruction] = useState("");
   const [hasCandidate, setHasCandidate] = useState(false);
   const [isDesigning, setIsDesigning] = useState(false);
@@ -166,7 +166,7 @@ export function ShotPromptDesignDialog({
         ? panel.firstLastFramePromptDesign
         : panel.videoPromptDesign;
   const [details, setDetails] = useState<StoryboardPromptDesignDetails | null>(
-    videoSession?.source === storedPrompt ? storedDetails ?? null : null,
+    session?.source === storedPrompt ? storedDetails ?? null : null,
   );
   const initialDraft = useRef(JSON.stringify({ prompt, details }));
 
@@ -205,16 +205,17 @@ export function ShotPromptDesignDialog({
 
   async function design() {
     if (stale || busy) return;
-    if ((videoSession || prompt.trim()) && !await confirm({
-      title: action ?? (locale === "en" ? "Redesign the existing prompt?" : "重新设计已有提示词？"),
+    const model = analysisModels.find((item) => item.id === modelId);
+    if (!model || !await confirm({
+      title: action ?? (kind === "image" ? copy.designImage : copy.designVideo),
       description: [
         hasCandidate && copy.replace,
-        locale === "en" ? "This uses the text model’s tokens or credits. Review and save the result to apply it." : "将消耗文本模型的 Token 或额度，核对并保存后才会生效。",
+        locale === "en"
+          ? "This uses model tokens or credits based on actual usage. Only a text draft is created. Review and save it to apply changes."
+          : "仅生成提示词候选稿，按实际用量消耗模型 Token 或额度。核对并保存后才会生效。",
       ].filter(Boolean).join("\n"),
-      confirmLabel: action ? (locale === "en" ? "Generate candidate" : "生成候选稿") : locale === "en" ? "Redesign prompt" : "确认并重新设计",
+      confirmLabel: locale === "en" ? "Generate candidate" : "生成候选稿",
     })) return;
-    const model = analysisModels.find((item) => item.id === modelId);
-    if (!model) return;
     setIsDesigning(true);
     setFailure(null);
     const controller = new AbortController(); pendingRequest.current = controller;
@@ -228,7 +229,7 @@ export function ShotPromptDesignDialog({
           model: model.modelId,
           kind,
           mode,
-          currentPrompt: videoSession ? videoSession.source : prompt.trim() || undefined,
+          currentPrompt: session ? session.source : prompt.trim() || undefined,
           videoOptions: options ? { ...options, instruction: instruction.trim() || undefined } : undefined,
           locale: locale === "en" ? "en" : "zh",
         },
@@ -243,7 +244,7 @@ export function ShotPromptDesignDialog({
         continuitySafeguards: result.design.continuitySafeguards,
         ...(result.design.spatialAudit ? { spatialAudit: result.design.spatialAudit } : {}),
       });
-      if (!videoSession) toast.success(copy.loaded);
+      if (!session) toast.success(copy.loaded);
     } catch (error) {
       if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : copy.actionFailed;
@@ -295,12 +296,13 @@ export function ShotPromptDesignDialog({
       <DialogContent className="h-[calc(100dvh-1rem)] max-h-216 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden rounded-lg p-0 sm:h-[min(92dvh,54rem)] sm:max-w-5xl">
         <DialogHeader className="border-b px-4 py-3 pr-10 sm:px-5 sm:pr-12">
           <DialogTitle>
-            {options ? tools[options.style] + " · " + action : kind === "image" ? copy.imageTitle : copy.videoTitle}
+            {kind === "image" ? copy.imageTitle : options ? tools[options.style] : copy.videoTitle}
+            {action && " · " + action}
           </DialogTitle>
           <DialogDescription className="line-clamp-2 wrap-anywhere">
             {String(panel.panelIndex + 1).padStart(2, "0")} ·{" "}
             {panel.shotType ?? "-"}
-            {options && (options.target?.durationSeconds ?? panel.durationSeconds) ? " · " + (options.target?.durationSeconds ?? panel.durationSeconds) + "s" : ""}
+            {kind === "video" && options && (options.target?.durationSeconds ?? panel.durationSeconds) ? " · " + (options.target?.durationSeconds ?? panel.durationSeconds) + "s" : ""}
             {options?.target && " · " + options.target.model}
             {panel.description ? ` · ${panel.description}` : ""}
           </DialogDescription>
@@ -328,7 +330,7 @@ export function ShotPromptDesignDialog({
               disabled={busy || !modelId || stale}
               onClick={() => void design()}
               type="button"
-              variant={videoSession && !hasCandidate ? "default" : "outline"}
+              variant={session && !hasCandidate ? "default" : "outline"}
             >
               {isDesigning ? (
                 <LoaderCircle className="size-4 animate-spin" />
@@ -343,7 +345,7 @@ export function ShotPromptDesignDialog({
                   ? copy.designImage
                   : copy.designVideo)}
             </Button>
-            {videoSession && (
+            {session && (
               <label className="grid min-w-0 gap-1.5 text-xs text-muted-foreground sm:col-span-2">
                 {copy.request}
                 <Textarea className="max-h-28 min-h-14 resize-y text-foreground" placeholder={copy.requestHint}
@@ -385,20 +387,20 @@ export function ShotPromptDesignDialog({
             </TabsList>
 
             <TabsContent className="py-4" value="prompt">
-              <div className={videoSession && hasCandidate ? "grid min-w-0 gap-4 md:grid-cols-2" : "min-w-0"}>
-                {videoSession && (
+              <div className={session && hasCandidate ? "grid min-w-0 gap-4 md:grid-cols-2" : "min-w-0"}>
+                {session && (
                   <section className="grid min-w-0 content-start gap-1.5">
                     <h4 className="text-sm font-medium">{copy.current}</h4>
                     <div className="max-h-[32dvh] min-h-24 overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 text-sm leading-6 whitespace-pre-wrap wrap-anywhere md:max-h-[44dvh]">
-                      {videoSession.options.selection ? (
-                        <SelectedPrompt value={videoSession.source} selection={videoSession.options.selection} />
-                      ) : <PromptText value={videoSession.source} />}
+                      {session.options.selection ? (
+                        <SelectedPrompt value={session.source} selection={session.options.selection} />
+                      ) : <PromptText value={session.source} />}
                     </div>
                   </section>
                 )}
-                {(!videoSession || hasCandidate) && (
+                {(!session || hasCandidate) && (
                   <label className="grid min-w-0 content-start gap-1.5 text-sm font-medium">
-                    {videoSession ? copy.candidate : kind === "image" ? copy.imagePrompt : copy.videoPrompt}
+                    {session ? copy.candidate : kind === "image" ? copy.imagePrompt : copy.videoPrompt}
                     <PromptTextarea
                       className="h-[38dvh] min-h-44 resize-none overflow-y-auto field-sizing-fixed md:h-[44dvh]"
                       disabled={busy}
@@ -409,8 +411,8 @@ export function ShotPromptDesignDialog({
                   </label>
                 )}
               </div>
-              {videoSession && hasCandidate && mode === "reference" &&
-                (panel.videoAssetId || panel.lipSyncAssetId || panel.videoSegments.length > 0) &&
+              {session && hasCandidate && prompt.trim() !== storedPrompt?.trim() &&
+                ((kind === "image" && panel.imageAssetId) || panel.videoAssetId || panel.lipSyncAssetId || panel.videoSegments.length > 0) &&
                 <p className="mt-2 text-xs text-status-warning">{copy.mediaWarning}</p>}
             </TabsContent>
 
@@ -456,7 +458,7 @@ export function ShotPromptDesignDialog({
             {copy.cancel}
           </Button>
           <Button
-            disabled={busy || !prompt.trim() || stale || (!!videoSession && !hasCandidate)}
+            disabled={busy || !prompt.trim() || stale || (!!session && !hasCandidate)}
             onClick={() => void save()}
             type="button"
           >
@@ -465,7 +467,7 @@ export function ShotPromptDesignDialog({
             ) : (
               <Save className="size-4" />
             )}
-            {videoSession ? copy.adopt : copy.save}
+            {session ? copy.adopt : copy.save}
           </Button>
         </DialogFooter>
       </DialogContent>

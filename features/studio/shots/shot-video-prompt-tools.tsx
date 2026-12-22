@@ -21,7 +21,7 @@ export const promptToolText = {
     restore: "恢复为草稿", cancel: "取消", historyHint: "本机保留最近 12 个版本，恢复后需手动保存。",
     restoreTitle: "替换未保存的草稿？", restoreBody: "当前草稿将存入本机历史，已保存的提示词保持不变。",
     empty: "保存提示词后，可在此查看本机记录。",
-    select: "先在视频提示词中选中要修改的文字，再点击局部优化。",
+    select: "先在提示词中选中要修改的文字，再点击局部优化。",
     storageError: "浏览器无法保存本机记录。", styleError: "浏览器无法记住此模式，仅在当前镜头生效。",
   },
   en: {
@@ -31,7 +31,7 @@ export const promptToolText = {
     restore: "Restore as draft", cancel: "Cancel", historyHint: "This browser keeps 12 versions. Save the restored draft to apply it.",
     restoreTitle: "Replace your unsaved draft?", restoreBody: "Your draft will be kept in local history. The saved prompt will stay unchanged.",
     empty: "Save a prompt to start keeping versions on this device.",
-    select: "Select the words you want to change in the video prompt first.",
+    select: "Select the words you want to change in the prompt first.",
     storageError: "This browser could not save the local history.", styleError: "This browser could not remember your choice. It applies to this shot only.",
   },
 };
@@ -54,7 +54,7 @@ export function VideoPromptStyle({ locale, style, onChange, disabled }: {
   </Select>;
 }
 
-export function VideoPromptTools({
+export function PromptEditTools({
   locale, disabled, historyKey, prompt, dirty, hasSelection, onOpen, onRestore,
 }: {
   locale: StudioLocale;

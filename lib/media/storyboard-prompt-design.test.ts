@@ -238,6 +238,39 @@ describe("storyboard media prompt design", () => {
     requestOpenAiText.mockResolvedValueOnce({ text, outputText: text, trace: {} });
   }
 
+  it("edits only the selected keyframe fragment and keeps repeated words, whitespace and emoji intact", async () => {
+    const currentPrompt = "  手部特写，🌧冷光\r\n铁盒映出冷光。  ";
+    const start = currentPrompt.lastIndexOf("冷光");
+    const videoOptions = {
+      ...automatic, operation: "refine" as const, selection: { start, end: start + 2 }, instruction: "强调金属纹样",
+    };
+    reply("一道银色暗纹");
+    const { design } = await designStoryboardMediaPrompt({ ...videoInput, kind: "image", currentPrompt, videoOptions });
+    expect(design.prompt).toBe("  手部特写，🌧冷光\r\n铁盒映出一道银色暗纹。  ");
+    const contract = requestOpenAiText.mock.calls[0][0].prompt.platformContract;
+    expect(contract).toContain("单幅首帧");
+    expect(contract).toContain("选区原文 \"冷光\"");
+    expect(contract).toContain("强调金属纹样");
+    expect(contract).not.toContain("精确时间轴");
+    expect(requestOpenAiStructured).not.toHaveBeenCalled();
+  });
+
+  it("rejects timed keyframes, unchanged selections and failed shortening", async () => {
+    const currentPrompt = "韩宇指尖紧贴铁盒边缘。";
+    const input = { ...videoInput, kind: "image" as const, currentPrompt };
+    reply("0–3秒　手部特写，指尖抵在盒盖上。");
+    await expect(designStoryboardMediaPrompt({ ...input, videoOptions: automatic })).rejects.toThrow("时间码");
+    reply("韩宇");
+    await expect(designStoryboardMediaPrompt({
+      ...input, videoOptions: { ...automatic, operation: "refine", selection: { start: 0, end: 2 } },
+    })).rejects.toThrow("选区内容没有变化");
+    const shorten = { ...input, videoOptions: { ...automatic, operation: "shorten" as const } };
+    reply(currentPrompt);
+    await expect(designStoryboardMediaPrompt(shorten)).rejects.toThrow("缩短");
+    reply("韩宇指尖抵盒边。");
+    expect((await designStoryboardMediaPrompt(shorten)).design.prompt).toBe("韩宇指尖抵盒边。");
+  });
+
   it("uses timed beats for an unframed multi-action shot, with the project, cast and camera contract", async () => {
     noFrame();
     const prompt = "国漫，院落。\n0–3秒　中景，韩子枫递出铁盒。\n3–6秒　缓慢推近，韩宇接住并抬眼。";

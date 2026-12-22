@@ -7,7 +7,6 @@ import {
   LoaderCircle,
   RotateCcw,
   Save,
-  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -44,10 +43,10 @@ import { ModeControl, PromptPreview } from "./generation-dialogs";
 import {
   ShotPromptDesignDialog,
   type PromptDesignVideoMode,
-  type VideoDesignSession,
+  type PromptDesignSession,
 } from "./shot-prompt-design-dialog";
 import { readPromptStyle, rememberPrompts, savePromptStyle } from "./shot-prompt-history";
-import { VideoPromptStyle, VideoPromptTools, promptToolText } from "./shot-video-prompt-tools";
+import { PromptEditTools, VideoPromptStyle, promptToolText } from "./shot-video-prompt-tools";
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
 
 type GenerationProps = ShotPanes & {
@@ -88,13 +87,13 @@ export function ShotGenerator(props: GenerationProps) {
   const model = models.find((item) => item.id === modelId) ?? models[0];
   const videoOptions = useShotVideoOptions(kind === "video" ? model : undefined, props.videoDefaults);
   const next = nextStoryboardPanel(panel, panels);
-  const canUseFirstLast = canPairFrames(videoOptions?.duration ? { ...panel, durationSeconds: parseInt(videoOptions.duration, 10) } : panel, next, model);
+  const canUseFirstLast = kind === "video" && canPairFrames(videoOptions?.duration ? { ...panel, durationSeconds: parseInt(videoOptions.duration, 10) } : panel, next, model);
   const effectiveMode =
     canUseFirstLast && (mode === "first-last" || model?.minReferenceImages === 2) ? "first-last" : "reference";
   return (
     <PromptEditor
       {...props}
-      key={effectiveMode}
+      key={promptDraftKey(props, panel.id, effectiveMode)}
       model={model}
       videoOptions={videoOptions}
       mode={effectiveMode}
@@ -158,7 +157,7 @@ function PromptEditor({
   const [draft, setDraft] = useState(() => readPromptDraft(cacheKey));
   const [style, setStyle] = useState(() => readPromptStyle(draftOwner));
   const [selection, setSelection] = useState<VideoPromptOptions["selection"]>();
-  const [session, setSession] = useState<VideoDesignSession>();
+  const [session, setSession] = useState<PromptDesignSession>();
   const tools = promptToolText[locale];
   const value = draft?.value ?? saved;
   const dirty = value !== saved;
@@ -217,9 +216,9 @@ function PromptEditor({
       source: value,
       revision: panel.updatedAt,
       options: {
-        operation, style,
+        operation, style: isVideo ? style : "auto",
         selection: operation === "refine" ? selection : undefined,
-        target: model ? {
+        target: isVideo && model ? {
           channelId: model.channelId, model: model.modelId, resolution,
           durationSeconds: duration ? parseInt(duration, 10) : undefined,
         } : undefined,
@@ -229,7 +228,7 @@ function PromptEditor({
 
   async function saveVersion(input: Parameters<GenerationProps["onSave"]>[0], source: "manual" | "ai") {
     await onSave(input);
-    if (isVideo && draftOwner && !rememberPrompts(cacheKey, [
+    if (draftOwner && !rememberPrompts(cacheKey, [
       { source: "original", value: saved },
       ...(dirty && source === "ai" ? [{ source: "draft" as const, value }] : []),
       { source, value: input.prompt },
@@ -331,7 +330,7 @@ function PromptEditor({
       if (action === "save") {
         // A manual edit or a restored text version has no matching AI analysis.
         await saveVersion({
-          prompt: isVideo ? value : prompt, mode, details: isVideo ? null : panel.imagePromptDesign ?? null,
+          prompt: value, mode, details: null,
         }, "manual");
         toast.success(copy.saved);
         return;
@@ -520,37 +519,13 @@ function PromptEditor({
               {copy.save}
             </Button>
           ) : null}
-          {isVideo ? <>
+          {isVideo && (
             <VideoPromptStyle locale={locale} style={style} disabled={Boolean(busy)}
               onChange={next => {
                 setStyle(next);
                 if (!savePromptStyle(draftOwner, next)) toast.warning(tools.styleError);
               }} />
-            <Button size="sm" type="button" variant="ghost" disabled={Boolean(busy) || conflict}
-              onClick={() => openDesign(selection ? "refine" : "redesign")}>
-              <Sparkles />{tools.ai}
-            </Button>
-          </> : !dirty ? (
-            <ShotPromptDesignDialog
-              analysisModels={analysisModels}
-              analysisPreference={analysisPreference}
-              episodeId={episodeId}
-              kind={kind}
-              locale={locale}
-              mode={mode}
-              onSave={onSave}
-              panel={panel}
-              projectId={projectId}
-              trigger={
-                <Button size="sm" variant="ghost" disabled={Boolean(busy)}>
-                  <Sparkles />
-                  {panel.imagePrompt
-                    ? en ? "AI design" : "AI 设计"
-                    : en ? "Write prompt" : "AI 补词"}
-                </Button>
-              }
-            />
-          ) : null}
+          )}
         </div>
         {saveError && <p role="alert" className="text-xs text-destructive wrap-anywhere">{saveError}</p>}
         <PromptTextarea
@@ -558,11 +533,11 @@ function PromptEditor({
           value={value}
           disabled={Boolean(busy)}
           placeholder={label}
-          maxLength={isVideo ? 12_000 : undefined}
-          onSelect={isVideo ? event => {
+          maxLength={12_000}
+          onSelect={event => {
             const { selectionStart, selectionEnd } = event.currentTarget;
             setSelection(selectedPromptRange(value, selectionStart, selectionEnd));
-          } : undefined}
+          }}
           typography="px-3 py-2 text-sm leading-6 @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8"
           className={cn(
             "field-sizing-content max-h-[14.625rem] min-h-40 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)]",
@@ -579,7 +554,7 @@ function PromptEditor({
             )
           }
         />
-        {isVideo && <VideoPromptTools locale={locale} disabled={Boolean(busy) || conflict}
+        <PromptEditTools locale={locale} disabled={Boolean(busy) || conflict}
           historyKey={cacheKey} prompt={value} dirty={dirty} hasSelection={!!selection}
           onOpen={openDesign} onRestore={next => {
             if (dirty && !rememberPrompts(cacheKey, [{ source: "draft", value }])) {
@@ -588,11 +563,11 @@ function PromptEditor({
             }
             changeDraft(next === saved ? undefined : { original: saved, value: next });
             return true;
-          }} />}
+          }} />
         {session && <ShotPromptDesignDialog
           analysisModels={analysisModels} analysisPreference={analysisPreference}
           episodeId={episodeId} kind={kind} locale={locale} mode={mode}
-          videoSession={session} onClose={() => setSession(undefined)}
+          session={session} onClose={() => setSession(undefined)}
           onSave={input => saveVersion(input, "ai")}
           panel={panel} projectId={projectId}
         />}
@@ -608,7 +583,6 @@ function PromptEditor({
           </p>
         )}
         {dirty &&
-          mode === "reference" &&
           ((!isVideo && panel.imageAssetId) ||
             panel.videoAssetId ||
             panel.lipSyncAssetId ||

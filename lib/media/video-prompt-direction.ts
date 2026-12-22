@@ -126,9 +126,47 @@ function applySelection(source: string, selection: NonNullable<VideoPromptOption
   const next = before + replacement + after;
   // Check complete rows too, since the selection may start halfway through a timestamp.
   const labels = (value: string) => ranges(value).map(t => t[0]).join("|");
-  if (!result || replacement === original || labels(source) !== labels(next))
+  if (!result.trim() || replacement === original)
+    throw new VideoPromptConstraintError(en ? "The selected text was unchanged. Try a more specific direction." : "选区内容没有变化，请补充调整要求后再试。", 422);
+  if (labels(source) !== labels(next))
     throw new VideoPromptConstraintError(en ? "Select an action and preserve its timing." : "请选中动作描述进行优化，并保留原有时间标记。", 422);
   return next;
+}
+
+function validateEditedPrompt(next: string, prompt: string, shorten: boolean, en: boolean) {
+  if (next.length > 12000)
+    throw new VideoPromptConstraintError(en ? "The result exceeds 12,000 characters." : "优化结果超过 12000 字符。", 422);
+  if (shorten && next.trim().length >= prompt.trim().length)
+    throw new VideoPromptConstraintError(en ? "The model did not shorten the text. Try refining a selection." : "模型未能缩短正文，请尝试选中局部优化。", 422);
+  return next;
+}
+
+export function prepareImageDirection({ options, prompt, locale }: Pick<DirectionInput, "options" | "prompt" | "locale">) {
+  const en = locale === "en";
+  const t = (zh: string, english: string) => en ? english : zh;
+  const selection = options.operation === "refine" ? options.selection : undefined;
+  const shorten = options.operation === "shorten";
+  const selectedText = selection && prompt.slice(selection.start, selection.end);
+  if (options.operation === "refine" && (!selection || selection.start < 0 || selection.end > prompt.length || !selectedText?.trim()))
+    throw new VideoPromptConstraintError(t("请先选中要优化的文字。", "Select the text to refine."));
+  const instructions = [
+    t("只写单幅首帧中可见的开场瞬间，遵守已确认的身份、景别、机位和空间关系。手部特写只写手和物件，避免补入脸和嘴型。不要添加时间码、连续动作、运镜、对白或尚未发生的结果。",
+      "Describe one still at the opening instant. Respect the approved identities, framing, viewpoint and spatial relationships. Show only hands and objects in a hand close-up. Omit timecodes, motion sequences, camera moves, dialogue and later outcomes."),
+    selection && t(`局部优化。prompt 只输出选区的替换文字，不重复上下文。选区原文 ${JSON.stringify(selectedText)}`,
+      `Return only the replacement fragment in prompt. Do not repeat surrounding text. Selected text ${JSON.stringify(selectedText)}`),
+    shorten && t(`合并重复修饰，保留主体、构图和可见姿态，正文必须少于 ${prompt.trim().length} 个字符。`,
+      `Remove repetition while preserving the subject, composition and visible pose. Use fewer than ${prompt.trim().length} characters.`),
+    options.instruction && t(`在上述约束内参考用户的修改意图 ${JSON.stringify(options.instruction)}`, `User direction within these constraints ${JSON.stringify(options.instruction)}`),
+  ].filter(Boolean).join("\n");
+  return {
+    instructions,
+    apply(result: string) {
+      if (ranges(result).length)
+        throw new VideoPromptConstraintError(t("首帧不应包含时间码，请重新设计。", "A still cannot include timecodes. Redesign this shot."), 422);
+      const next = selection ? applySelection(prompt, selection, result, en) : result;
+      return validateEditedPrompt(next, prompt, shorten, en);
+    },
+  };
 }
 
 export function prepareVideoDirection(input: DirectionInput) {
@@ -200,13 +238,9 @@ export function prepareVideoDirection(input: DirectionInput) {
           onFallback: () => { fallback = true; },
         }) : result;
       if (fallback) notes.unshift(t("部分动作描述过长，已沿用对应时段的原分镜动作。", "Kept original storyboard actions where the proposed beats were too long."));
-      if (next.length > 12000)
-        throw new VideoPromptConstraintError(t("优化结果超过 12000 字符。", "The result exceeds 12,000 characters."), 422);
       if (!selection && !timeline && ranges(next).length)
         throw new VideoPromptConstraintError(t("连续叙事不应包含时间码，请重新设计。", "Narrative returned timecodes. Redesign this shot."), 422);
-      if (shorten && next.trim().length >= prompt.trim().length)
-        throw new VideoPromptConstraintError(t("模型未能缩短正文，请尝试选中局部优化。", "The model did not shorten the text. Try refining a selection."), 422);
-      return next;
+      return validateEditedPrompt(next, prompt, shorten, en);
     },
   };
 }

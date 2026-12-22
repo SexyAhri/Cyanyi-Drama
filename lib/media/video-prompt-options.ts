@@ -28,10 +28,13 @@ export const videoPromptOptionsSchema = z.object({
 export type VideoPromptOptions = z.infer<typeof videoPromptOptionsSchema>;
 
 const editSchema = z.object({
-  kind: z.literal("video"),
+  kind: z.enum(["image", "video"]),
+  mode: z.enum(["reference", "first-last"]).optional(),
   currentPrompt: z.string().max(12000).optional(),
   videoOptions: videoPromptOptionsSchema,
-}).refine(({ currentPrompt = "", videoOptions: { operation, selection } }) => {
+}).refine(({ kind, mode, currentPrompt = "", videoOptions: { operation, selection, target, style } }) => {
+  // The existing workflow field also carries selection edits for a single still.
+  if (kind === "image" && (mode === "first-last" || target || style !== "auto")) return false;
   if (operation !== "refine")
     return !selection && (operation === "redesign" || !!currentPrompt.trim());
   // The browser reports UTF-16 offsets into the untrimmed draft.
@@ -47,7 +50,7 @@ export function parseVideoPromptOptions(input: Record<string, unknown>): VideoPr
   const parsed = editSchema.safeParse(input);
   if (!parsed.success || input.action === "review-video")
     throw Object.assign(new Error(input.locale === "en"
-      ? "Check the design mode, selected text and video settings."
-      : "请检查设计模式、所选文字和视频规格。"), { status: 400 });
+      ? "Check the design mode, selected text and media settings."
+      : "请检查设计模式、所选文字和媒体规格。"), { status: 400 });
   return parsed.data.videoOptions;
 }

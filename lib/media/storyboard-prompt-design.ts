@@ -1,3 +1,4 @@
+import { shotBindingsCurrent } from "./shot-binding-check";
 import { isProductionTextProtocol } from "@/lib/llm/text-protocol";
 import { resolveFrozenTextProvider } from "@/lib/model-catalog/frozen-text";
 import { jsonrepair } from "jsonrepair";
@@ -24,7 +25,7 @@ import { withProductionRules } from "@/lib/prompts/production-rules";
 import { resolveVideoAudio, visualVideoPrompt } from "./director-prompt-locks";
 import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-contract";
 import { videoPromptHeading } from "@/lib/production/initial-video-prompt";
-import { captureVideoTarget, prepareVideoDirection } from "./video-prompt-direction";
+import { captureVideoTarget, prepareImageDirection, prepareVideoDirection } from "./video-prompt-direction";
 import { StoryboardPromptDesignError, type VideoPromptOptions } from "./video-prompt-options";
 
 export { StoryboardPromptDesignError };
@@ -104,6 +105,8 @@ export async function captureStoryboardPromptContext(input: {
   });
   if (!panel) throw new StoryboardPromptDesignError("分镜格不存在", 404);
 
+  if (!await shotBindingsCurrent(input, panel.worldContextJson))
+    throw new StoryboardPromptDesignError("关联资产已更名或替换，请先核对分镜资产。", 409);
   const [project, adjacent] = await Promise.all([
     prisma.project.findFirst({
       where: { id: input.projectId, userId: input.userId },
@@ -193,6 +196,9 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
         : panel.videoPrompt) ||
     panel.description ||
     "";
+  const imageDirection = input.kind === "image" && input.videoOptions
+    ? prepareImageDirection({ options: input.videoOptions, prompt: input.currentPrompt ?? currentPrompt, locale })
+    : undefined;
   const direction = input.kind === "video" ? prepareVideoDirection({
     options: input.videoOptions ?? { style: "auto", operation: "redesign" },
     prompt: input.currentPrompt ?? currentPrompt, target: videoTarget,
@@ -222,11 +228,10 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
   const prompt = input.kind === "video"
     ? withProductionRules(basePrompt, "video-prompt-generation")
     : basePrompt;
-  if (direction) {
-    const constraints = [
-      soundPolicyInstructions(configuration.sound, locale),
-      direction.instructions,
-    ].join("\n\n");
+  const constraints = direction
+    ? [soundPolicyInstructions(configuration.sound, locale), direction.instructions].join("\n\n")
+    : imageDirection?.instructions;
+  if (constraints) {
     prompt.platformContract = [prompt.platformContract, constraints].filter(Boolean).join("\n\n");
     prompt.text += `\n\n${constraints}`;
   }
@@ -241,6 +246,7 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
   const design: StoryboardMediaPromptDesign = "data" in result
     ? { ...result.data, spatialAudit: { ...result.data.spatialAudit, referenceAssetIds } }
     : parseStoryboardMediaPromptDesignText(result.text);
+  if (imageDirection) design.prompt = imageDirection.apply(design.prompt);
   if (direction) {
     // Store only editable directions. The preview and production request compile
     // the same approved speech and sound policy from the shot at submission time.
@@ -374,6 +380,8 @@ function profileRecord(input: { name: string; visualProfileJson: string | null }
 }
 
 export function serializePanel(panel: Record<string, unknown>) {
+  const world = parseJson(valueString(panel.worldContextJson));
+  if (world && typeof world === "object" && "assetBindings" in world) Reflect.deleteProperty(world, "assetBindings");
   return {
     id: panel.id,
     panelIndex: panel.panelIndex,
@@ -393,7 +401,7 @@ export function serializePanel(panel: Record<string, unknown>) {
     startState: parseJson(valueString(panel.startStateJson)),
     endState: parseJson(valueString(panel.endStateJson)),
     motionBeats: parseJson(valueString(panel.motionBeatsJson)),
-    worldContext: parseJson(valueString(panel.worldContextJson)),
+    worldContext: world,
     vfxCues: parseJson(valueString(panel.vfxCuesJson)),
     sfxCues: parseJson(valueString(panel.sfxCuesJson)),
     actingNotes: parseJson(valueString(panel.actingNotesJson)),
