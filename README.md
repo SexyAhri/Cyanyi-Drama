@@ -139,6 +139,7 @@ pnpm worker
 <summary>运行设置、长篇处理和第三方登录</summary>
 
 - 全局 Agent 管理可调整提示词、模型、工具和上下文权限。保存草稿后需要发布才能应用到后续任务。已创建的任务继续使用当时的配置快照。
+- 在「设置 → 运行设置 → 模型请求」选择「策划包资产并发数」并保存。每个新策划包可同时生成 1–8 批角色、道具和场景档案，默认 2 批。渠道余量充足时可试 4 批，遇到限流可调回 2 批或 1 批。并发越高，同时预留的费用可能越多。已提交的任务和断点续跑沿用原设置。
 - 原著分析、长篇改编和 AI 分集会分段处理。用 `SOURCE_ANALYSIS_CONCURRENCY` 调节并发，`MANUSCRIPT_ANALYSIS_CONCURRENCY` 可单独覆盖原著分析。修改后重启 Worker。分集预览和候选改编稿需要人工确认。
 - 邮箱验证码需配置 SMTP。可选的 GitHub、LinuxDO OAuth 回调分别为 `{APP_BASE_URL}/api/auth/oauth/github/callback` 和 `{APP_BASE_URL}/api/auth/oauth/linuxdo/callback`。
 - 上线前配置独立的数据库和 Redis、随机强密钥及 HTTPS 站点地址。限制模型服务来源可设置 `PROVIDER_ALLOWED_ORIGINS`。完整变量见 [.env.example](.env.example)，生产运行方式见[部署指南](DEPLOYMENT.md)。
