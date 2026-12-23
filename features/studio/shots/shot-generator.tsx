@@ -50,6 +50,7 @@ import { PromptEditTools, VideoPromptStyle, promptToolText } from "./shot-video-
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
 
 type GenerationProps = ShotPanes & {
+  assetRevision?: string;
   videoDefaults?: ShotDefaults;
   draftOwner?: string;
   projectId: string;
@@ -105,6 +106,7 @@ export function ShotGenerator(props: GenerationProps) {
 }
 
 function PromptEditor({
+  assetRevision,
   draftOwner,
   projectId,
   episodeId,
@@ -183,6 +185,7 @@ function PromptEditor({
     panelId,
     panel.updatedAt,
     panel.imageAssetId,
+    assetRevision,
     lastFramePanelId,
     lastPanel?.imageAssetId,
     kind,
@@ -542,7 +545,7 @@ function PromptEditor({
           }}
           typography="px-3 py-2 text-sm leading-6 @min-[46rem]:px-4 @min-[46rem]:py-3 @min-[75rem]:py-4 @min-[75rem]:text-[15px] @min-[75rem]:leading-7 @min-[110rem]:px-5 @min-[110rem]:text-base @min-[110rem]:leading-8"
           className={cn(
-            "field-sizing-content max-h-[14.625rem] min-h-40 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(12rem,26dvh,20rem)] @min-[110rem]:min-h-[clamp(16rem,26dvh,22rem)]",
+            "field-sizing-content max-h-[14.625rem] min-h-36 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(10rem,19dvh,16rem)]",
             showFramePicker && panel.imageAssetId && "@max-[46rem]:max-h-[clamp(10rem,100dvh_-_42rem,14.625rem)]",
           )}
           onChange={(event) =>

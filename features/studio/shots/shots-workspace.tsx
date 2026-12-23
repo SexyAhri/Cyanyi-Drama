@@ -20,6 +20,8 @@ import { ShotGenerator } from "./shot-generator";
 import { ShotMonitor } from "./shot-monitor";
 import { ShotLinkage } from "../shot-linkage";
 import { ShotContext } from "./shot-context";
+import { ShotAssets } from "./shot-assets";
+import { useShotAssets } from "./use-shot-assets";
 import { ShotFramePicker } from "./shot-frame-picker";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -72,6 +74,7 @@ export function ShotsWorkspace({
   initialKind = "video",
   initialPreview = false,
   onKindChange,
+  onPreviewChange,
   onOpenAsset,
   onOpenAudio,
   focusedPanelId,
@@ -91,6 +94,7 @@ export function ShotsWorkspace({
   initialKind?: ShotMediaKind;
   initialPreview?: boolean;
   onKindChange?: (kind: ShotMediaKind) => void;
+  onPreviewChange?: (open: boolean) => void;
   onOpenAsset: (assetId: string, panelId: string, kind: ShotMediaKind) => void;
   onOpenAudio: (panelId: string, kind: ShotMediaKind) => void;
   focusedPanelId?: string;
@@ -122,7 +126,7 @@ export function ShotsWorkspace({
   const [selectedPanelId, setSelectedPanelId] = useState("");
   useEffect(() => {
     setKind(initialKind);
-    setTab(initialKind);
+    setTab(current => !initialPreview && (current === "vfx" || current === "continuity") ? current : initialKind);
     setPreviewOpen(initialPreview);
   }, [initialKind, initialPreview]);
 
@@ -202,6 +206,7 @@ export function ShotsWorkspace({
   const selectedPanel =
     panels.find((panel) => panel.id === (focusedPanelId || selectedPanelId)) ?? panels[0];
   const framePanel = framePanelId ? panels.find(panel => panel.id === framePanelId) : undefined;
+  const shotAssets = useShotAssets(snapshot, selectedPanel, locale, imageModels, onRefresh);
 
   useEffect(() => {
     if (tab === "vfx") return;
@@ -484,7 +489,7 @@ export function ShotsWorkspace({
     if (value === "image" || value === "video") {
       setKind(value);
       onKindChange?.(value);
-    }
+    } else if (previewOpen) onPreviewChange?.(false);
   }
 
   return (
@@ -507,7 +512,10 @@ export function ShotsWorkspace({
         {!tools && (
           <>
             <Button variant={previewOpen ? "secondary" : "ghost"} size="sm" className="h-8 @min-[46rem]:hidden"
-              aria-pressed={previewOpen} onClick={() => setPreviewOpen(open => !open)}>
+              aria-pressed={previewOpen} onClick={() => {
+                setPreviewOpen(!previewOpen);
+                onPreviewChange?.(!previewOpen);
+              }}>
               <Eye />{previewOpen ? copy.shotEditPrompt : copy.shotPreviewAndAssets}
             </Button>
             <span className="ml-auto text-xs tabular-nums text-muted-foreground @min-[46rem]:px-1">
@@ -679,6 +687,7 @@ export function ShotsWorkspace({
           )}
           <ShotGenerator
             key={kind + selectedPanel.id}
+            assetRevision={shotAssets.selection}
             videoDefaults={snapshot.project.config}
             analysisPreference={snapshot.project.config.analysisModel}
             draftOwner={draftOwner}
@@ -701,9 +710,9 @@ export function ShotsWorkspace({
             previewOpen={previewOpen}
             context={
               <><ShotLinkage key={selectedPanel.id} projectId={projectId} panel={selectedPanel} locale={locale} onRefresh={refreshAll} />
-              <ShotContext projectId={projectId} panel={selectedPanel} locale={locale} revision={revision}
-                onOpenAudio={() => onOpenAudio(selectedPanel.id, kind)}
-                onOpen={id => onOpenAsset(id, selectedPanel.id, kind)} /></>
+              <ShotContext panel={selectedPanel} locale={locale} onOpenAudio={() => onOpenAudio(selectedPanel.id, kind)}>
+                <ShotAssets data={shotAssets} onOpen={id => onOpenAsset(id, selectedPanel.id, kind)} />
+              </ShotContext></>
             }
             monitor={
               <ShotMonitor panel={selectedPanel} kind={kind} locale={locale}

@@ -22,6 +22,8 @@ function position(query: string) {
   if (input.get("view") === "canvas") params.set("view", "canvas");
   if (params.has("panel") && (stage === "assets" || stage === "audio") && input.get("fromShot") === "1")
     params.set("fromShot", "1");
+  if (input.get("preview") === "1" && (stage === "shots" || params.has("fromShot")))
+    params.set("preview", "1");
   return params;
 }
 
@@ -53,6 +55,7 @@ function matchPosition<T extends EpisodeSummary>(params: URLSearchParams, episod
     params = new URLSearchParams(params);
     params.delete("panel");
     params.delete("fromShot");
+    params.delete("preview");
   }
   return { episode, params };
 }

@@ -29,10 +29,7 @@ export function ShotLayout({
             )}>
               {children}
             </div>
-            <div className={cn(
-              "studio-enter order-last shrink-0 p-4 @min-[46rem]:block @min-[75rem]:p-6 @min-[110rem]:px-9 @min-[110rem]:py-7",
-              !previewOpen && "hidden",
-            )}>
+            <div className="studio-enter order-last min-w-0 shrink-0 px-4 py-4 @min-[75rem]:px-6 @min-[110rem]:px-9">
               {context}
             </div>
           </div>

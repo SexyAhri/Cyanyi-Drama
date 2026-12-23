@@ -31,6 +31,16 @@ describe("project resume", () => {
     expect(projectDestination("owner", project)).toEqual({ href });
   });
 
+  it.each(["shots", "assets", "audio"])("keeps the mobile shot preview through %s and clears stale targets", stage => {
+    rememberPosition("owner", project.id, `episode=first&stage=${stage}&panel=third&media=image&fromShot=1&preview=1`);
+    const params = readPosition("owner", project.id);
+    expect(params.get("preview")).toBe("1");
+    expect(params.has("fromShot")).toBe(stage !== "shots");
+    const empty = validatedPosition(params, [{ id: "first", shots: 0 }]);
+    expect(empty.has("panel")).toBe(false);
+    expect(empty.has("preview")).toBe(false);
+  });
+
   it("removes broken return links and accepts only valid workspace stages", () => {
     rememberPosition("owner", project.id, "episode=first&stage=assets&asset=actor&panel=third&fromShot=1");
     const empty = { ...project, episodeSummaries: [{ id: "first", episodeNumber: 1, shots: 0 }] };

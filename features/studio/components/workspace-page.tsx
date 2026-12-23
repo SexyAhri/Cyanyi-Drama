@@ -405,10 +405,11 @@ function WorkspaceProject({
     params.delete("run");
     params.delete("asset");
     params.delete("fromShot");
-    if (input.preview) params.set("preview", "1");
+    const returning = input.stageId === "shots" && searchParams.has("fromShot") && !input.panelId && !input.episodeId;
+    if (input.preview ?? ((input.returnToShot || returning) && params.get("preview") === "1")) params.set("preview", "1");
     else params.delete("preview");
     if (input.assetId) params.set("asset", input.assetId);
-    if (input.returnToShot) params.set("fromShot", "1");
+    if (input.returnToShot || (input.stageId === "audio" && input.panelId)) params.set("fromShot", "1");
     if (input.episodeId && input.episodeId !== selectedEpisode?.id) {
       params.set("episode", input.episodeId);
       params.delete("panel");
@@ -840,7 +841,7 @@ function WorkspaceProject({
                   imageModels={imageModels}
                   locale={locale}
                   onContextChange={setSelection}
-                  onRefresh={() => refresh()}
+                  onRefresh={refresh}
                   snapshot={snapshot}
                 />
                 </LinkageNavigation.Provider>
@@ -866,6 +867,12 @@ function WorkspaceProject({
                   draftOwner={user.id}
                   initialKind={searchParams.get("media") === "image" ? "image" : "video"}
                   initialPreview={searchParams.get("preview") === "1"}
+                  onPreviewChange={open => {
+                    const params = new URLSearchParams(read() ?? "");
+                    if (open) params.set("preview", "1");
+                    else params.delete("preview");
+                    replace(params);
+                  }}
                   onOpenAudio={(panelId, media) =>
                     void updateSelection({ stageId: "audio", panelId, media, returnToShot: true })}
                   onOpenAsset={(assetId, panelId, media) =>
@@ -888,7 +895,7 @@ function WorkspaceProject({
                   imageModels={imageModels}
                   locale={locale}
                   onContextChange={setSelection}
-                  onRefresh={() => refresh()}
+                  onRefresh={refresh}
                   snapshot={snapshot}
                   videoModels={videoModels}
                 />

@@ -58,7 +58,7 @@ describe("shot generation", () => {
 
   it("shows dialogue order, advisory review, playable output and explicit adoption together", () => {
     const html = renderToStaticMarkup(<>
-      <ShotContext projectId="p" panel={shot} locale="zh-CN" revision="" onOpenAudio={vi.fn()} onOpen={vi.fn()} />
+      <ShotContext panel={shot} locale="zh-CN" onOpenAudio={vi.fn()} />
       <ShotMonitor
         kind="video" panel={shot} reviewSuggested locale="zh-CN" uploading={false} onUpload={vi.fn()}
         busyTaskId="" deletingAssetId="" isSelecting={false} onDelete={vi.fn()} onSelect={vi.fn()} onTaskAction={vi.fn()}
