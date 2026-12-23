@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import type { WorkflowRequestUpdate } from "@/lib/workflow/request-events";
@@ -246,5 +247,89 @@ describe("story package generation phases", () => {
     expect(firstDossier.success).toBe(false);
     const validation = mocks.request.mock.calls[7][0].validate({ characters: story.characters.slice(0, 2) });
     expect(validation[0].code).toBe("asset_registry_mismatch");
+  });
+
+  it.each([1, 2])("limits dossier concurrency to %i and preserves registry and trace order", async concurrency => {
+    const story = makePackage();
+    function expand<T extends { name: string }>(first: T, count: number) {
+      return Array.from({ length: count }, (_, i) => i ? { ...first, name: first.name + i } : first);
+    }
+    story.characters = expand(story.characters[0], 17);
+    story.props = expand(story.props[0], 32);
+    story.locations = expand(story.locations[0], 10);
+    mockPhases(phaseResponses(story));
+    const respond = mocks.request.getMockImplementation()!;
+    const firstDossier = 6; // Series plan, four outline batches and the registry.
+    const dossierCount = 30;
+    const script = firstDossier + dossierCount;
+    const finished: number[] = [];
+    let active = 0;
+    let peak = 0;
+    mocks.request.mockImplementation(async (...args) => {
+      const index = mocks.request.mock.calls.length - 1;
+      const dossier = index >= firstDossier && index < script;
+      if (index === script) expect(finished).toHaveLength(dossierCount);
+      if (dossier) peak = Math.max(peak, ++active);
+      const response = await respond(...args);
+      // Let the other worker finish later batches while the first response is pending.
+      if (index === firstDossier) await setImmediate();
+      if (dossier) {
+        finished.push(index);
+        active--;
+      }
+      return { ...response, trace: { ...response.trace, outputHash: String(index) } };
+    });
+
+    const { storyPackage } = await generateAndSaveStoryPackage({ ...input, concurrency });
+    expect(peak).toBe(concurrency);
+    expect(finished[0]).toBe(concurrency === 1 ? firstDossier : firstDossier + 1);
+    expect(mocks.request).toHaveBeenCalledTimes(script + 1);
+    for (const kind of ["characters", "props", "locations"] as const) {
+      expect(storyPackage[kind].map(asset => asset.name)).toEqual(story[kind].map(asset => asset.name));
+    }
+    const { phases } = mocks.save.mock.calls[0][2].promptTrace;
+    expect(phases.map((phase: { outputHash: string }) => phase.outputHash))
+      .toEqual(Array.from({ length: script + 1 }, (_, index) => String(index)));
+  });
+
+  it("drains active dossiers on failure and shares the provider when resuming only missing batches", async () => {
+    const phases = phaseResponses(makePackage());
+    const artifacts = new Map<string, unknown>();
+    const events: WorkflowRequestUpdate[] = [];
+    const hooks = {
+      assertActive: async () => {},
+      loadArtifact: async (type: string, key: string) => artifacts.get(`${type}:${key}`) ?? null,
+      persistArtifact: async (type: string, key: string, value: unknown) => { artifacts.set(`${type}:${key}`, value); },
+      recordRequest: async (event: WorkflowRequestUpdate) => { events.push(event); },
+    };
+    const run = { ...input, concurrency: 2, workflowId: "run", hooks };
+    mockPhases([...phases]);
+    const respond = mocks.request.getMockImplementation()!;
+    mocks.request.mockImplementation(async (...args) => {
+      const response = await respond(...args);
+      if (response.data.characters && !response.data.props) throw new Error("MODEL_RATE_LIMITED");
+      if (response.data.props && !response.data.characters) await setImmediate();
+      return response;
+    });
+
+    await expect(generateAndSaveStoryPackage(run)).rejects.toThrow("MODEL_RATE_LIMITED");
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenCalledTimes(8);
+    expect(events.at(-1)).toMatchObject({ status: "succeeded", targetId: "资产档案 · 旧零件" });
+    expect(events.some(event => event.targetId === "资产档案 · 修理铺")).toBe(false);
+
+    events.length = 0;
+    mocks.provider.mockClear();
+    mocks.provider.mockImplementationOnce(async () => {
+      await setImmediate();
+      return { baseUrl: "https://example.invalid", apiKeys: ["mock-key"], model: "mock-model" };
+    });
+    mockPhases([phases[6], phases[8], phases[9]]);
+    await generateAndSaveStoryPackage(run);
+    expect(mocks.provider).toHaveBeenCalledOnce();
+    expect(events.filter(event => event.reused)).toHaveLength(7);
+    expect(events.filter(event => event.status === "running").map(event => event.targetId))
+      .toEqual(["资产档案 · 阿青", "资产档案 · 修理铺", "第一集故事正文"]);
+    expect(mocks.save).toHaveBeenCalledOnce();
   });
 });

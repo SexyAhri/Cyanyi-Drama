@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { mapSourceTasks } from "@/lib/episodes/long-source";
 import type { StructuredValidationIssue } from "@/lib/llm/structured-output";
+import { DEFAULT_WORKFLOW_POLICY } from "@/lib/production-configuration/contract";
 import {
   completeGeneratedScene,
   StoryPackageAssetsGenerationSchema,
@@ -43,6 +45,7 @@ type Assets = Pick<StoryPackage, "characters" | "props" | "locations" | "inlineP
 /** Separate the small cast registry from expensive reference-image dossiers. */
 export async function generateStoryPackageAssets(input: {
   request: StoryPhaseRunner;
+  concurrency?: number;
   locale: "zh" | "en";
   context: unknown;
   task: string;
@@ -93,14 +96,24 @@ export async function generateStoryPackageAssets(input: {
   });
   const inlineProps = manifest.props.filter(entity => "management" in entity && entity.management === "inline");
   const independent = { ...manifest, props: manifest.props.filter(entity => !("management" in entity) || entity.management !== "inline") };
-  const assets: Assets = { characters: [], props: [], locations: [], ...(inlineProps.length ? { inlineProps: inlineProps.map(({ name, storyFunction }) => ({ name, storyFunction })) } : {}) };
+  const batches: { kind: keyof typeof independent; entities: z.infer<typeof namedEntity>[] }[] = [];
   for (const kind of ["characters", "props", "locations"] as const) {
     for (let start = 0; start < independent[kind].length; start += 2) {
-      const entities = independent[kind].slice(start, start + 2);
+      batches.push({ kind, entities: independent[kind].slice(start, start + 2) });
+    }
+  }
+
+  // All dossiers depend only on the registry. Keep their order stable for the episode prompt.
+  const dossiers = await mapSourceTasks(
+    batches,
+    input.concurrency ?? DEFAULT_WORKFLOW_POLICY.concurrency,
+    async ({ kind, entities }, index): Promise<Partial<Assets>> => {
       const names = entities.map((entity) => entity.name);
       const phase = {
         title: `${en ? "Asset dossiers" : "资产档案"} · ${names.join("、")}`,
-        status: `${en ? "Designing" : "正在设计"} ${names.join("、")}…`,
+        status: en
+          ? `Designing assets (batch ${index + 1}/${batches.length}): ${names.join(", ")}…`
+          : `正在设计第 ${index + 1}/${batches.length} 批资产 · ${names.join("、")}…`,
         context: {
           story: input.context,
           registry: manifest,
@@ -115,44 +128,32 @@ export async function generateStoryPackageAssets(input: {
       };
       // Preserve the concrete discriminated array schemas at the provider boundary.
       if (kind === "characters") {
-        const value = await input.request({
+        return input.request({
           ...phase,
-          schema: z.object({
-            characters:
-              StoryPackageAssetsGenerationSchema.shape.characters.length(
-                entities.length,
-              ),
-          }),
+          schema: z.object({ characters: StoryPackageAssetsGenerationSchema.shape.characters.length(entities.length) }),
           validate: (value) => validateNames(value.characters, names),
         });
-        assets.characters.push(...value.characters);
-      } else if (kind === "props") {
-        const value = await input.request({
+      }
+      if (kind === "props") {
+        return input.request({
           ...phase,
-          schema: z.object({
-            props: StoryPackageAssetsGenerationSchema.shape.props.length(
-              entities.length,
-            ),
-          }),
+          schema: z.object({ props: StoryPackageAssetsGenerationSchema.shape.props.length(entities.length) }),
           validate: (value) => validateNames(value.props, names),
         });
-        assets.props.push(...value.props);
-      } else {
-        const value = await input.request({
-          ...phase,
-          schema: z.object({
-            locations:
-              StoryPackageAssetsGenerationSchema.shape.locations.length(
-                entities.length,
-              ),
-          }),
-          validate: (value) => validateNames(value.locations, names),
-        });
-        assets.locations.push(...value.locations);
       }
-    }
-  }
-  return assets;
+      return input.request({
+        ...phase,
+        schema: z.object({ locations: StoryPackageAssetsGenerationSchema.shape.locations.length(entities.length) }),
+        validate: (value) => validateNames(value.locations, names),
+      });
+    },
+  );
+  return {
+    characters: dossiers.flatMap(batch => batch.characters ?? []),
+    props: dossiers.flatMap(batch => batch.props ?? []),
+    locations: dossiers.flatMap(batch => batch.locations ?? []),
+    ...(inlineProps.length ? { inlineProps: inlineProps.map(({ name, storyFunction }) => ({ name, storyFunction })) } : {}),
+  };
 }
 
 function validateNames(

@@ -780,6 +780,7 @@ async function runStep(
     if (!channelId || !model || !isRecord(input.projectSnapshot)) throw new Error("WORKFLOW_STORY_PACKAGE_INPUT_REQUIRED");
     const result = await generateAndSaveStoryPackage({
       userId, projectId: run.projectId, channelId, model,
+      concurrency: getNumber(isRecord(run.input) ? run.input.concurrency : undefined),
       locale: getString(input.locale) === "en" ? "en" : "zh", setup,
       workflowId: run.id, hooks: runtime,
       projectSnapshot: input.projectSnapshot as unknown as StoryPackageProjectSnapshot,

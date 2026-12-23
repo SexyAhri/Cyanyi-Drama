@@ -59,6 +59,7 @@ export async function generateAndSaveStoryPackage(input: {
   setup: StoryPackageSetup;
   onProgress?: (progress: StoryPackageGenerationProgress) => void;
   workflowId?: string;
+  concurrency?: number;
   hooks?: SourceTaskHooks;
   projectSnapshot?: StoryPackageProjectSnapshot;
 }) {
@@ -68,7 +69,7 @@ export async function generateAndSaveStoryPackage(input: {
   if (project.id !== input.projectId) throw new StoryPackageGenerationError("项目快照不匹配", 400);
 
   // Finishing saved phases needs project access, but no further model access.
-  let provider: Awaited<ReturnType<typeof resolveEpisodeTextProvider>> | undefined;
+  let provider: ReturnType<typeof resolveEpisodeTextProvider> | undefined;
   const config = project.config;
   const setup: StoryPackageSetup = {
     ...input.setup,
@@ -101,13 +102,16 @@ export async function generateAndSaveStoryPackage(input: {
   });
   const output = createOutputProgressReporter(input.onProgress, input.locale);
   const designTask = legacyFirstEpisodeTask(input.locale);
-  const traces: PromptExecutionTrace[] = [];
+  const traces: (PromptExecutionTrace | undefined)[] = [];
   let storyPackage: StoryPackage;
   let promptTrace: Record<string, unknown>;
   try {
     async function requestPhase<T>(phase: StoryPhase<T>): Promise<T>;
     async function requestPhase<T>(phase: StoryPhase<T>, cacheOnly: true): Promise<T | undefined>;
     async function requestPhase<T>(phase: StoryPhase<T>, cacheOnly = false): Promise<T | undefined> {
+      // Reserve the trace position before any I/O. Cache hits can overtake live requests.
+      const phaseIndex = traces.length;
+      traces.push(undefined);
       await input.hooks?.assertActive();
       if (!cacheOnly) input.onProgress?.({
         status:
@@ -166,7 +170,7 @@ export async function generateAndSaveStoryPackage(input: {
           if (!parsed.success || phase.validate?.(parsed.data.data)?.length) continue;
           await recordWorkflowArtifactReuse({ recordRequest: input.hooks.recordRequest, request: requestFor(key),
             artifactRefs: [`story-package.phase:${key}`], reuseReason: "cache_fingerprint_match" });
-          if (parsed.data.trace) traces.push(parsed.data.trace as PromptExecutionTrace);
+          if (parsed.data.trace) traces[phaseIndex] = parsed.data.trace as PromptExecutionTrace;
           await input.hooks.reportProgress?.(`${phase.title} · ${input.locale === "en" ? "reused saved result" : "复用已保存结果"}`);
           output.section(phase.title);
           output.push(phase.preview(parsed.data.data));
@@ -190,12 +194,13 @@ export async function generateAndSaveStoryPackage(input: {
       await input.hooks?.reportProgress?.(repair
         ? (input.locale === "en" ? "Completing scenes " : "正在补写场次 ") + repair.missing.join(", ")
         : phase.status);
-      const currentProvider = provider ??= await resolveEpisodeTextProvider({
+      provider ??= resolveEpisodeTextProvider({
         userId: input.userId,
         projectId: input.projectId,
         channelId: input.channelId,
         model: input.model,
       });
+      const currentProvider = await provider;
       let lastProgressAt = Date.now();
       let result: Awaited<ReturnType<typeof requestOpenAiStructured<T>>>;
       try {
@@ -236,7 +241,7 @@ export async function generateAndSaveStoryPackage(input: {
           },
           });
           await input.hooks?.assertActive();
-          // A paid, validated response is checkpointed before any later request starts.
+          // Persist each validated response independently of other batches still running.
           await input.hooks?.persistArtifact("story-package.phase", fingerprint, {
             data: phase.checkpoint?.(response.data) ?? response.data, trace: response.trace,
           });
@@ -264,7 +269,7 @@ export async function generateAndSaveStoryPackage(input: {
         }
         throw error;
       }
-      traces.push(result.trace);
+      traces[phaseIndex] = result.trace;
       output.section(phase.title);
       output.push(phase.preview(result.data));
       return result.data;
@@ -343,6 +348,7 @@ export async function generateAndSaveStoryPackage(input: {
 
     const assets = await generateStoryPackageAssets({
       request: requestPhase, locale: input.locale,
+      concurrency: input.concurrency ?? currentProductionConfiguration()?.snapshot.workflow.concurrency,
       constraints: setup.productionConstraints,
       task: buildAssetsTask(input.locale),
       context: { project: projectContext, seriesPlan: plan, episodeOutlines },
@@ -414,7 +420,7 @@ export async function generateAndSaveStoryPackage(input: {
         episodeDurationSeconds: projectContext.project.episodeDurationSeconds,
       },
     };
-    promptTrace = combinePromptTraces(traces);
+    promptTrace = combinePromptTraces(traces.filter(trace => trace !== undefined));
     output.flush();
   } catch (error) {
     output.flush();
