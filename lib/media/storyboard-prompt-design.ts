@@ -6,7 +6,7 @@ import { z } from "zod";
 import { listOwnedProjectMediaAssets } from "@/lib/assets/project-store";
 import { currentProductionConfiguration, withProductionConfiguration } from "@/lib/production-configuration/context";
 import { resolveProductionConfiguration } from "@/lib/production-configuration/store";
-import { soundPolicyInstructions } from "@/lib/production-configuration/contract";
+import { DEFAULT_SOUND_POLICY, soundPolicyInstructions } from "@/lib/production-configuration/contract";
 
 import {
   compileAssetVisualProfile,
@@ -27,6 +27,8 @@ import { validateSceneDialoguePrompt } from "@/lib/production/story-quality-cont
 import { videoPromptHeading } from "@/lib/production/initial-video-prompt";
 import { captureVideoTarget, prepareImageDirection, prepareVideoDirection } from "./video-prompt-direction";
 import { StoryboardPromptDesignError, type VideoPromptOptions } from "./video-prompt-options";
+import { mentionToken, shotPromptMentions } from "./video-prompt-mentions";
+import { shotVideoVoices, videoVoiceLinesSelect } from "./video-voice-references";
 
 export { StoryboardPromptDesignError };
 
@@ -100,7 +102,7 @@ export async function captureStoryboardPromptContext(input: {
       videoAssetId: true,
       linkedToNextPanel: true,
       voiceLines: { where: { episodeId: input.episodeId }, orderBy: { lineIndex: "asc" },
-        select: { id: true, lineIndex: true, speaker: true, content: true, delivery: true } },
+        select: { id: true, lineIndex: true, ...videoVoiceLinesSelect } },
     },
   });
   if (!panel) throw new StoryboardPromptDesignError("分镜格不存在", 404);
@@ -143,9 +145,12 @@ export async function captureStoryboardPromptContext(input: {
     locationName: panel.locationName,
   });
   const target = input.videoOptions?.target;
+  const voiceReferences = shotVideoVoices(input, DEFAULT_SOUND_POLICY, panel.voiceLines).map(({ speaker }) => speaker);
+  const voiceLines = panel.voiceLines?.map(({ id, lineIndex, speaker, content, delivery }) =>
+    ({ id, lineIndex, speaker, content, delivery })) ?? [];
   return {
     userId: input.userId, projectId: input.projectId, episodeId: input.episodeId,
-    panel, adjacent, project, assetProfiles,
+    panel: { ...panel, voiceLines }, adjacent, project, assetProfiles, voiceReferences,
     ...(target && { videoTarget: await captureVideoTarget(input.userId, target, panel.durationSeconds) }),
   };
 }
@@ -172,7 +177,7 @@ export async function resolveStoryboardPromptContext(input: {
 }
 
 export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) {
-  const { panel, adjacent, project, assetProfiles, videoTarget } = await resolveStoryboardPromptContext(input);
+  const { panel, adjacent, project, assetProfiles, videoTarget, voiceReferences } = await resolveStoryboardPromptContext(input);
   const provider = await resolvePromptDesignProvider(input);
   const configuration = currentProductionConfiguration()?.snapshot ?? await resolveProductionConfiguration(input.userId, input);
   const referenceAssetIds = input.kind === "video" && (input.mode === "first-last" || videoTarget?.maxReferenceImages !== 0)
@@ -228,8 +233,14 @@ export async function designStoryboardMediaPrompt(input: StoryboardPromptInput) 
   const prompt = input.kind === "video"
     ? withProductionRules(basePrompt, "video-prompt-generation")
     : basePrompt;
+  const mentions = direction && shotPromptMentions({
+    characters: assetProfiles.characters.map(({ name }) => name), locationName: assetProfiles.location?.name ?? null,
+    props: assetProfiles.props.map(({ name }) => name),
+  }, (voiceReferences ?? []).filter(speaker => enabledSpeech.some(line => line.speaker === speaker)));
   const constraints = direction
-    ? [soundPolicyInstructions(configuration.sound, locale), direction.instructions].join("\n\n")
+    ? [soundPolicyInstructions(configuration.sound, locale), direction.instructions, mentions?.length ? (locale === "en"
+      ? `Use these exact @ asset names when they appear and # voice names only when the corresponding person speaks. Keep the markers and names unchanged. Available references: ${JSON.stringify(mentions.map(mentionToken))}.`
+      : `提到本镜绑定的角色、场景、道具时使用对应 @素材名，发声段可用对应 #说话人 指定音色。沿用原名和标记，不造新引用。可选引用 ${JSON.stringify(mentions.map(mentionToken))}。`) : ""].filter(Boolean).join("\n\n")
     : imageDirection?.instructions;
   if (constraints) {
     prompt.platformContract = [prompt.platformContract, constraints].filter(Boolean).join("\n\n");

@@ -67,7 +67,7 @@ const joinedLens = /^([\p{Script=Han}]{0,10}(?:近景|中景|远景|全景|特�
 const framing = /^(?:[^，,。；;：:·\n]{0,10}(?:近景|中景|远景|全景|特写|过肩|微距|空镜)(?:镜头)?(?=[，,。；;：:·\s]|$)|(?:extreme |medium |wide |tight |long |full )*(?:close[ -]?up|shot|insert|wide|medium)\b)/iu;
 
 function formatTimeline(text: string, duration: number, boundaries: number[], maxRows: number, en: boolean,
-  redesign?: { heading: string; shotType: string | null; single: boolean; beats: ActionBeat[]; reuseAction: boolean; onFallback: () => void }) {
+  redesign?: { heading: string; shotType: string | null; single: boolean; beats: ActionBeat[]; onRepetitive: () => void }) {
   // A single untimed gesture has exactly one unambiguous interval. Never
   // invent timings for a sequence or silently repair explicit timecodes.
   if (redesign?.single && !ranges(text).length) {
@@ -96,11 +96,12 @@ function formatTimeline(text: string, duration: number, boundaries: number[], ma
     if (redesign) {
       if (setting && action.startsWith(setting)) action = action.slice(setting.length).replace(/^[，,。.:：\s]+/u, "") || action;
       const beat = redesign.beats.find(beat => beat.startSecond === Number(row[1]) && beat.endSecond === Number(row[2]));
-      // Never truncate an action or assign it to a different point in time.
-      const limit = en ? 240 : 72;
-      if (redesign.reuseAction && action.length > limit && beat && beat.action.length <= limit) {
-        action = beat.action.trim();
-        redesign.onFallback();
+      if (redesign.single && beat && action.length > (en ? 240 : 72)) {
+        const clauses = action.split(/[。.!?！？]/u).map(clause => clause.trim()).filter(Boolean);
+        if (new Set(clauses).size * 2 < clauses.length) {
+          action = beat.action.trim();
+          redesign.onRepetitive();
+        }
       }
       action = action.replace(joinedLens, "$1 · $2");
       if (!en) action = action.replace(/^([^，。]{1,16} · [^，。]{1,10})。(?=.)/u, "$1，");
@@ -214,8 +215,8 @@ export function prepareVideoDirection(input: DirectionInput) {
         `Timeline. Each action row starts with start–end followed immediately by s, then framing, camera movement if needed, named actor and visible action. Cover 0 to ${duration}s without gaps or overlaps in at most ${maxRows} rows. Start a new row at each clip boundary in seconds ${JSON.stringify(boundaries)}.`)
         : t("连续叙事。只写一个连续镜头，不按秒分段。用自然语言描述动作、反应和落点，不写时间码。", "Narrative. Describe one continuous shot in natural prose with actions, reactions and an end pose. No timecodes."),
     timeline && options.operation === "redesign" && t(
-      "只输出动作行，画风和地点由平台加一次。每行围绕一个变化，尽量在 40 字内写清谁对什么做了什么，停在哪里。短特写只写取景内的主体和动作。不复述衣着、布景、灯光、镜头参数或约束，解释放入 designNotes。",
-      "Return action rows only. The platform adds style and location once. Aim for one change per row in 20 words or fewer. Name the actor, object, action and landing pose. In a short close-up, include only details visible in frame. Omit repeated wardrobe, set, lighting, technical and constraint lists. Explain choices in designNotes."),
+      "只输出拍摄行，画风和地点由平台补充一次。每行用一两句写清起势、看得见的变化和落点。用确切动词交代手、视线、重心或物件怎样移动。短特写只写取景内的主体和动作。注明有动机的运镜或焦点转移。光影和现场声要落在具体来源，例如门缝的光扫过手背、门轴转动时发出轻响。沿用已给出的环境、时段和声音设置，重复信息写一次。",
+      "Return only shot rows. The platform adds style and location once. In one or two sentences per row show the starting pose, visible change and landing pose. Use precise verbs for hands, gaze, shifts in weight and moving objects when visible. Tie camera movements or focus changes to the action. Give light and sound a source, such as a strip of light brushing a knuckle or a hinge creaking as a door opens. Keep the established time, environment and audio policy, and avoid repeated setup."),
     automatic && useBeats && t(
       `优先沿用已有节拍 ${actions.map(beat => `${beat.startSecond}–${beat.endSecond}秒`).join("、")}。`,
       `Prefer the established beats ${actions.map(beat => `${beat.startSecond}–${beat.endSecond}s`).join(", ")}.`),
@@ -229,15 +230,14 @@ export function prepareVideoDirection(input: DirectionInput) {
   return {
     instructions,
     apply(result: string, notes: string[]) {
-      let fallback = false;
+      let repetitive = false;
       const next = selection ? applySelection(prompt, selection, result, en)
         : timeline ? formatTimeline(result, duration, boundaries, maxRows, en, shorten ? undefined : {
           heading: input.heading, shotType: input.shotType, single,
           beats: useBeats ? actions : [],
-          reuseAction: automatic && !options.instruction && !input.speakers.length && !frameCount,
-          onFallback: () => { fallback = true; },
+          onRepetitive: () => { repetitive = true; },
         }) : result;
-      if (fallback) notes.unshift(t("部分动作描述过长，已沿用对应时段的原分镜动作。", "Kept original storyboard actions where the proposed beats were too long."));
+      if (repetitive) notes.unshift(t("过短的时段中描述重复，已沿用原分镜动作。", "Kept the storyboard action for a short beat with repetitive directions."));
       if (!selection && !timeline && ranges(next).length)
         throw new VideoPromptConstraintError(t("连续叙事不应包含时间码，请重新设计。", "Narrative returned timecodes. Redesign this shot."), 422);
       return validateEditedPrompt(next, prompt, shorten, en);

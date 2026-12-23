@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   taskCreate: vi.fn(),
   transaction: vi.fn(),
   configurationFindMany: vi.fn(),
+  characterFindMany: vi.fn(),
+  voicePresetFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/server/prisma", () => ({
@@ -22,6 +24,8 @@ vi.mock("@/lib/server/prisma", () => ({
     episode: { count: vi.fn().mockResolvedValue(1) },
     channel: { findFirst: mocks.channelFindFirst },
     productionConfiguration: { findMany: mocks.configurationFindMany },
+    novelCharacter: { findMany: mocks.characterFindMany },
+    voicePreset: { findMany: mocks.voicePresetFindMany },
     projectConfig: { findUnique: mocks.projectConfigFindUnique },
     providerModel: {
       count: mocks.providerModelCount,
@@ -172,6 +176,43 @@ describe("storyboard prompt preview", () => {
         expect.objectContaining({ key: "visual_profiles" }),
       ]),
     );
+  });
+
+  it("uses the published voice order and selected image for the same named references in preview and submission", async () => {
+    const input = {
+      userId: "user-1", projectId: "project-1", episodeId: "episode-1", panelId: "panel-1",
+      channelId: "channel-1", model: "agnes-video-2.5-flash", mode: "reference" as const, resolution: "720p",
+    };
+    mocks.channelFindFirst.mockResolvedValue({ protocol: "openai-compatible", models: [{ capabilitiesJson: "{}" }] });
+    mocks.storyboardPanelFindFirst.mockResolvedValue({
+      ...panel(), videoPrompt: "0–4秒 @林玄后退一步，#林玄低声发问，#其他人答话。", charactersJson: '["林玄"]', locationName: null,
+      voiceLines: [
+        { speaker: "林玄", content: "有人标记了@林玄吗？", delivery: "dialogue", voiceProfilePrompt: "压低声音",
+          voicePreset: { id: "voice-a", userId: "user-1", projectId: "project-1", language: "中文", sampleAssetId: "sample-a" } },
+        { speaker: "其他人", content: "是我。", delivery: "dialogue",
+          voicePreset: { id: "voice-b", userId: "user-1", projectId: null, sampleAssetId: "sample-b" } },
+        { speaker: "画外音", content: "远处传来响声。", delivery: "voiceover",
+          voicePreset: { id: "foreign", userId: "another-user", projectId: null, sampleAssetId: "private", description: "私有音色" } },
+      ],
+    });
+    mocks.characterFindMany.mockResolvedValue([{ name: "林玄", appearances: [{ imageAsset: {
+      id: "subject", url: "data:image/png;base64,AQID", storageKey: null, mimeType: "image/png",
+    } }] }]);
+    const sampleAsset = (name: string) => ({ storageKey: `${name}.mp3`, task: { userId: "user-1" }, mimeType: "audio/mpeg" });
+    mocks.voicePresetFindMany.mockResolvedValue([{ id: "voice-b", sampleAsset: sampleAsset("b") }, { id: "voice-a", sampleAsset: sampleAsset("a") }]);
+
+    const preview = await previewStoryboardPanelPrompt({ ...input, kind: "video" });
+    expect(preview.issues.filter(issue => issue.blocking)).toEqual([]);
+    expect(preview.voiceReferences).toEqual(["林玄", "其他人"]);
+    expect(preview.references).toMatchObject([{ assetId: "subject", role: "reference_image" }]);
+    expect(preview.finalPrompt).toContain("林玄 (Reference image 1)后退一步，林玄 (Reference audio 1)低声发问，其他人 (Reference audio 2)答话");
+    expect(preview.finalPrompt).toContain("林玄：语言 中文，压低声音");
+    expect(preview.finalPrompt).toContain("有人标记了@林玄吗？");
+    await createStoryboardPanelVideoTask({ ...input, previewRequestHash: preview.requestHash, previewConfigurationHash: preview.configurationHash });
+    const { request } = mocks.taskCreate.mock.calls[0][0];
+    expect(request.prompt).toBe(preview.finalPrompt);
+    expect(request.referenceImages).toEqual(preview.references);
+    expect(request.referenceAudios.map((audio: { url: string }) => audio.url)).toEqual(["stored:a.mp3", "stored:b.mp3"]);
   });
 
   it("allows a reviewed text-only trial with multiple speakers, preserving their order", async () => {

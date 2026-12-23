@@ -1,20 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock3,
   ImagePlus,
   LoaderCircle,
   RotateCcw,
   Save,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { VideoPromptOptions } from "@/lib/media/video-prompt-options";
+import { mentionToken, shotPromptMentions, type VideoPromptMention } from "@/lib/media/video-prompt-mentions";
+import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import type { StoryboardBatchPreflightResult } from "@/lib/media/storyboard-batch-preflight";
 import {
+  designStudioPanelPrompt,
   generateStudioPanelImage,
   generateStudioPanelVideo,
   preflightStudioPanelBatch,
@@ -46,7 +50,7 @@ import {
   type PromptDesignSession,
 } from "./shot-prompt-design-dialog";
 import { readPromptStyle, rememberPrompts, savePromptStyle } from "./shot-prompt-history";
-import { PromptEditTools, VideoPromptStyle, promptToolText } from "./shot-video-prompt-tools";
+import { PromptEditTools, PromptReferences, VideoPromptStyle, promptToolText } from "./shot-video-prompt-tools";
 import { canPairFrames, videoInputMode, nextStoryboardPanel, type ShotMediaKind } from "./shot-view-model";
 
 type GenerationProps = ShotPanes & {
@@ -144,11 +148,11 @@ function PromptEditor({
   const en = locale === "en";
   const isVideo = kind === "video";
   const lastPanel = mode === "first-last" ? linkedPanel : undefined;
+  const storedPrompt = isVideo
+    ? (mode === "first-last" ? panel.firstLastFramePrompt : panel.videoPrompt)
+    : panel.imagePrompt;
   const saved =
-    (isVideo
-      ? (mode === "first-last" && panel.firstLastFramePrompt) ||
-        panel.videoPrompt
-      : panel.imagePrompt) ||
+    storedPrompt || (isVideo ? panel.videoPrompt : "") ||
     panel.description ||
     "";
   const cacheKey = promptDraftKey(
@@ -165,7 +169,7 @@ function PromptEditor({
   const dirty = value !== saved;
   const conflict = dirty && draft?.original !== saved;
   const prompt = value.trim();
-  const [busy, setBusy] = useState<"save" | "generate" | null>(null);
+  const [busy, setBusy] = useState<"save" | "generate" | "design" | null>(null);
   const [error, setError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -174,6 +178,9 @@ function PromptEditor({
     data?: StoryboardBatchPreflightResult;
     error?: string;
   }>();
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  const promptRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => promptRequest.current?.abort(), []);
   const channelId = model?.channelId;
   const modelId = model?.modelId;
   const { ratio, resolution, duration } = videoOptions ?? {};
@@ -201,6 +208,10 @@ function PromptEditor({
   const plan = current?.data;
   const preview = plan?.items[0]?.preview;
   const checking = Boolean(model && prompt && !active && !current);
+  const voiceReferences = preview?.voiceReferences;
+  const mentions = useMemo(() => isVideo ? shotPromptMentions(panel, voiceReferences) : [],
+    [isVideo, panel, voiceReferences]);
+  const designModel = resolveProjectModel(analysisModels, analysisPreference);
 
   function changeDraft(next?: PromptDraft) {
     setSelection(undefined);
@@ -208,6 +219,40 @@ function PromptEditor({
     writePromptDraft(cacheKey, next);
     setError("");
     setSaveError("");
+  }
+
+  function changePrompt(next: string) {
+    changeDraft(next === saved ? undefined : { original: draft?.original ?? saved, value: next });
+  }
+
+  function insertMention(mention: VideoPromptMention) {
+    const field = promptInput.current;
+    if (!field) return;
+    const { selectionStart, selectionEnd } = field;
+    const start = selectionStart === selectionEnd && value[selectionStart - 1] === (mention.kind === "voice" ? "#" : "@")
+      ? selectionStart - 1 : selectionStart;
+    const token = (/[A-Za-z0-9_.]/u.test(value.charAt(start - 1)) ? " " : "") + mentionToken(mention);
+    const next = value.slice(0, start) + token + value.slice(selectionEnd);
+    if (next.length > field.maxLength) {
+      toast.info(en ? "The prompt has reached its length limit." : "提示词已达长度上限。");
+      return;
+    }
+    changePrompt(next);
+    requestAnimationFrame(() => {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(start + token.length, start + token.length);
+    });
+  }
+
+  function designOptions(operation: VideoPromptOptions["operation"]): VideoPromptOptions {
+    return {
+      operation, style: isVideo ? style : "auto",
+      selection: operation === "refine" ? selection : undefined,
+      target: isVideo && model ? {
+        channelId: model.channelId, model: model.modelId, resolution,
+        durationSeconds: duration ? parseInt(duration, 10) : undefined,
+      } : undefined,
+    };
   }
 
   function openDesign(operation: VideoPromptOptions["operation"]) {
@@ -218,14 +263,7 @@ function PromptEditor({
     setSession({
       source: value,
       revision: panel.updatedAt,
-      options: {
-        operation, style: isVideo ? style : "auto",
-        selection: operation === "refine" ? selection : undefined,
-        target: isVideo && model ? {
-          channelId: model.channelId, model: model.modelId, resolution,
-          durationSeconds: duration ? parseInt(duration, 10) : undefined,
-        } : undefined,
-      },
+      options: designOptions(operation),
     });
   }
 
@@ -237,6 +275,35 @@ function PromptEditor({
       { source, value: input.prompt },
     ])) toast.warning(tools.storageError);
     if (isCurrentPromptDraft(cacheKey, draft)) changeDraft();
+  }
+
+  async function generatePrompt() {
+    if (busy || conflict) return;
+    if (!designModel) { openDesign("redesign"); return; }
+    const controller = new AbortController();
+    promptRequest.current = controller;
+    setBusy("design");
+    setSaveError("");
+    let generated: string | undefined;
+    try {
+      const { design } = await designStudioPanelPrompt(projectId, episodeId, panel.id, {
+        channelId: designModel.channelId, model: designModel.modelId, kind, mode,
+        currentPrompt: value, videoOptions: designOptions("redesign"), locale: en ? "en" : "zh",
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      const { prompt, ...details } = design;
+      generated = prompt;
+      await saveVersion({ prompt, mode, details }, "ai");
+      toast.success(copy.saved);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const recovered = generated && rememberPrompts(cacheKey, [{ source: "ai", value: generated }]);
+      setSaveError([cause instanceof Error ? cause.message : copy.actionFailed, recovered &&
+        (en ? "The generated text is available in History." : "可在历史版本中恢复生成的提示词。")].filter(Boolean).join(" "));
+    } finally {
+      promptRequest.current = null;
+      setBusy(null);
+    }
   }
 
   useEffect(() => {
@@ -419,7 +486,8 @@ function PromptEditor({
                 <figure key={reference.assetId ?? index} className="flex items-center gap-2 text-xs text-muted-foreground">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={reference.url} className="h-12 w-16 rounded-md border bg-muted object-contain" alt="" />
-                  <figcaption>{reference.role === "last_frame" ? copy.shotLastFrame : copy.shotFirstFrame}</figcaption>
+                  <figcaption>{reference.role === "reference_image" ? copy.shotReferenceImages
+                    : reference.role === "last_frame" ? copy.shotLastFrame : copy.shotFirstFrame}</figcaption>
                 </figure>
               ))}
               <Button type="button" size="sm" variant="outline" className="h-8" onClick={() => onChooseImage(panel.id)} disabled={Boolean(busy)}>
@@ -496,6 +564,15 @@ function PromptEditor({
           <label htmlFor="shot-prompt" className="mr-auto text-sm font-semibold">
             {label}
           </label>
+          {isVideo && <Button type="button" size="sm" variant="outline"
+            disabled={Boolean(busy) || conflict || !analysisModels.length}
+            onClick={() => void generatePrompt()}
+            title={designModel ? (en ? `${designModel.name} · charged by text usage` : `${designModel.name} · 按文本模型用量计费`)
+              : en ? "Choose a text model for prompt generation" : "选择生成提示词的文本模型"}>
+            {busy === "design" ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+            {busy === "design" ? en ? "Writing…" : "正在写提示词…" : storedPrompt?.trim()
+              ? en ? "Regenerate" : "重新生成" : en ? "Generate prompt" : "生成提示词"}
+          </Button>}
           {dirty && (
             <Button
               type="button"
@@ -535,6 +612,8 @@ function PromptEditor({
         {saveError && <p role="alert" className="text-xs text-destructive wrap-anywhere">{saveError}</p>}
         <PromptTextarea
           id="shot-prompt"
+          inputRef={promptInput}
+          mentions={mentions}
           value={value}
           disabled={Boolean(busy)}
           placeholder={label}
@@ -548,19 +627,11 @@ function PromptEditor({
             "field-sizing-content max-h-[14.625rem] min-h-36 resize-y @min-[46rem]:max-h-[52dvh] @min-[46rem]:min-h-[clamp(10rem,19dvh,16rem)]",
             showFramePicker && panel.imageAssetId && "@max-[46rem]:max-h-[clamp(10rem,100dvh_-_42rem,14.625rem)]",
           )}
-          onChange={(event) =>
-            changeDraft(
-              event.target.value === saved
-                ? undefined
-                : {
-                    original: dirty && draft ? draft.original : saved,
-                    value: event.target.value,
-                  },
-            )
-          }
+          onChange={event => changePrompt(event.target.value)}
         />
         <PromptEditTools locale={locale} disabled={Boolean(busy) || conflict}
           historyKey={cacheKey} prompt={value} dirty={dirty} hasSelection={!!selection}
+          referenceTools={isVideo && <PromptReferences locale={locale} mentions={mentions} disabled={Boolean(busy)} onInsert={insertMention} />}
           onOpen={openDesign} onRestore={next => {
             if (dirty && !rememberPrompts(cacheKey, [{ source: "draft", value }])) {
               toast.error(tools.storageError);

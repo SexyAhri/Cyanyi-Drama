@@ -1,13 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { History, RotateCcw, TextCursorInput, TextQuote } from "lucide-react";
+import { AtSign, Hash, History, RotateCcw, TextCursorInput, TextQuote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { VideoPromptOptions } from "@/lib/media/video-prompt-options";
+import type { VideoPromptMention } from "@/lib/media/video-prompt-mentions";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { PromptText } from "../writing/script-editor";
 import type { StudioLocale } from "../types";
@@ -15,8 +17,8 @@ import { readPromptHistory, type PromptStyle, type PromptVersion } from "./shot-
 
 export const promptToolText = {
   "zh-CN": {
-    style: "视频提示词模式", auto: "智能导演", narrative: "连续叙事", timeline: "精确时间轴",
-    redesign: "重新设计", refine: "局部优化", shorten: "精简", history: "历史版本",
+    style: "视频提示词格式", auto: "自动格式", narrative: "连续叙事", timeline: "精确时间轴",
+    redesign: "自定义生成", refine: "局部优化", shorten: "精简", history: "历史版本",
     original: "原提示词", manual: "手动保存", ai: "AI 设计", draft: "草稿",
     restore: "恢复为草稿", cancel: "取消", historyHint: "本机保留最近 12 个版本，恢复后需手动保存。",
     restoreTitle: "替换未保存的草稿？", restoreBody: "当前草稿将存入本机历史，已保存的提示词保持不变。",
@@ -25,8 +27,8 @@ export const promptToolText = {
     storageError: "浏览器无法保存本机记录。", styleError: "浏览器无法记住此模式，仅在当前镜头生效。",
   },
   en: {
-    style: "Video prompt style", auto: "Smart director", narrative: "Narrative", timeline: "Precise timeline",
-    redesign: "Redesign", refine: "Refine selection", shorten: "Shorten", history: "History",
+    style: "Video prompt format", auto: "Auto format", narrative: "Narrative", timeline: "Precise timeline",
+    redesign: "Custom generation", refine: "Refine selection", shorten: "Shorten", history: "History",
     original: "Original", manual: "Manual save", ai: "AI design", draft: "Draft",
     restore: "Restore as draft", cancel: "Cancel", historyHint: "This browser keeps 12 versions. Save the restored draft to apply it.",
     restoreTitle: "Replace your unsaved draft?", restoreBody: "Your draft will be kept in local history. The saved prompt will stay unchanged.",
@@ -54,8 +56,38 @@ export function VideoPromptStyle({ locale, style, onChange, disabled }: {
   </Select>;
 }
 
+export function PromptReferences({ locale, mentions, disabled, onInsert }: {
+  locale: StudioLocale;
+  mentions: VideoPromptMention[];
+  disabled: boolean;
+  onInsert: (mention: VideoPromptMention) => void;
+}) {
+  const en = locale === "en";
+  const kinds = en ? { character: "Character", location: "Location", prop: "Prop", voice: "Voice" }
+    : { character: "角色", location: "场景", prop: "道具", voice: "音色" };
+  return <>
+    {([false, true] as const).map(voice => {
+      const choices = mentions.filter(mention => (mention.kind === "voice") === voice);
+      const Icon = voice ? Hash : AtSign;
+      const label = voice ? en ? "Voice reference" : "引用音色" : en ? "Asset reference" : "引用素材";
+      if (!choices.length) return null;
+      return <DropdownMenu key={label}>
+        <DropdownMenuTrigger render={<Button type="button" size="sm" variant="ghost" className="h-8 px-1.5 text-xs" disabled={disabled} />}>
+          <Icon />{label}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-max max-w-[min(20rem,calc(100vw-2rem))]">
+          {choices.map(mention => <DropdownMenuItem key={mention.kind + mention.name} onClick={() => onInsert(mention)}>
+            <span className="wrap-anywhere">{mention.name}</span>
+            <span className="ml-auto shrink-0 text-xs text-muted-foreground">{kinds[mention.kind]}</span>
+          </DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>;
+    })}
+  </>;
+}
+
 export function PromptEditTools({
-  locale, disabled, historyKey, prompt, dirty, hasSelection, onOpen, onRestore,
+  locale, disabled, historyKey, prompt, dirty, hasSelection, referenceTools, onOpen, onRestore,
 }: {
   locale: StudioLocale;
   disabled: boolean;
@@ -63,6 +95,7 @@ export function PromptEditTools({
   prompt: string;
   dirty: boolean;
   hasSelection: boolean;
+  referenceTools?: React.ReactNode;
   onOpen: (operation: VideoPromptOptions["operation"]) => void;
   onRestore: (value: string) => boolean;
 }) {
@@ -80,6 +113,7 @@ export function PromptEditTools({
   }
 
   return <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
+    {referenceTools}
     {([
       ["redesign", RotateCcw], ["refine", TextCursorInput], ["shorten", TextQuote],
     ] as const).map(([operation, Icon]) => (

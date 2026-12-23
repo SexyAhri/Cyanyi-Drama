@@ -7,7 +7,8 @@ import { soundPolicyAudioMode, soundPolicyInstructions } from "@/lib/production-
 import { resolveProductionRequestConfiguration, productionConfigurationFingerprint, assertPreviewConfiguration, mediaRequestPreviewFingerprint, assertPreviewRequest } from "@/lib/production-configuration/execution";
 import type { ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
 import { resolveVideoProductionCapabilities, videoProductionIssues, normalizeVideoProductionParameters, type VideoProductionCapabilities } from "./video-production-capabilities";
-import { resolveVideoVoiceReferences } from "./video-voice-references";
+import { resolveVideoVoiceReferences, shotVideoVoices, soundWithVideoMentions, videoVoiceLinesSelect, videoVoicePresetIds } from "./video-voice-references";
+import { shotPromptMentions, videoPromptMentionMatches } from "./video-prompt-mentions";
 import { characterReference } from "@/lib/assets/character-reference";
 
 import { prisma } from "@/lib/server/prisma";
@@ -398,7 +399,7 @@ export async function createStoryboardPanelVideoTask(input: {
       voiceoverText: true,
       voiceLines: {
         orderBy: { lineIndex: "asc" },
-        select: { speaker: true, content: true, delivery: true },
+        select: videoVoiceLinesSelect,
       },
       imageAsset: {
         select: { id: true, url: true, storageKey: true, mimeType: true },
@@ -411,8 +412,7 @@ export async function createStoryboardPanelVideoTask(input: {
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
   if (!await shotBindingsCurrent(input, panel.worldContextJson))
     throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
-  const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
-  assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
+  const publishedConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
   const rawBasePrompt =
     input.prompt?.trim() ||
     (input.mode === "first-last"
@@ -441,9 +441,14 @@ export async function createStoryboardPanelVideoTask(input: {
   const productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol,
     resolution: input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p",
     capabilities: parseStoredJsonValue(selectedModel.capabilitiesJson, {}) });
+  const sound = soundWithVideoMentions(publishedConfiguration.sound,
+    shotVideoVoices(input, publishedConfiguration.sound, panel.voiceLines), rawBasePrompt,
+    productionCapabilities.referenceAudio && input.mode !== "first-last");
+  const productionConfiguration = { ...publishedConfiguration, sound };
+  assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
   const blockers = videoProductionIssues(productionCapabilities, productionConfiguration.sound).filter(issue => issue.blocking);
   if (blockers.length) throw new ProjectAssetTaskError(blockers.map(issue => issue.message).join("；"), 400);
-  const referenceAudios = await resolveVideoVoiceReferences(input.userId, productionConfiguration.sound, productionCapabilities);
+  const referenceAudios = await resolveVideoVoiceReferences(input.userId, sound, productionCapabilities, input.projectId);
   if (input.mode === "first-last" && limits.maxReferenceImages < 2)
     throw new ProjectAssetTaskError(
       "当前视频模型不支持同时提交首帧和尾帧",
@@ -550,6 +555,8 @@ export async function createStoryboardPanelVideoTask(input: {
     0,
     limits.maxReferenceImages,
   );
+  const mentionImages = await addVideoMentionImages({ ...input, protocol: channel.protocol, panel,
+    prompt: rawBasePrompt, references: selectedReferences, limit: limits.maxReferenceImages });
   const frameIssue = requiredVideoFrameIssue(channel.protocol, input.model, input.mode, selectedReferences.length);
   if (frameIssue) throw new ProjectAssetTaskError(frameIssue.message, 400);
   const generationId = input.idempotencyKey ?? randomUUID();
@@ -570,7 +577,7 @@ export async function createStoryboardPanelVideoTask(input: {
       protocol: channel.protocol as ChannelProtocol,
       model: input.model,
       request: {
-        prompt: segment.prompt,
+        prompt: resolveVideoMentions(segment.prompt, panel, mentionImages, productionConfiguration.sound, referenceAudios.length),
         deferredSelection: true,
         generationId,
         ...(input.executionVersion ? { executionVersion: input.executionVersion, regeneratedFromTaskId: input.regeneratedFromTaskId } : {}),
@@ -649,6 +656,7 @@ export type StoryboardPromptPreview = {
   references?: MediaReferenceImage[];
   capabilities?: VideoProductionCapabilities;
   productionConfiguration?: ProductionConfigurationSnapshot;
+  voiceReferences?: string[];
   configurationHash?: string;
   requestHash?: string;
   parameters?: Record<string, unknown>;
@@ -721,7 +729,7 @@ export async function previewStoryboardPanelPrompt(input: {
       voiceoverText: true,
       voiceLines: {
         orderBy: { lineIndex: "asc" },
-        select: { speaker: true, content: true, delivery: true },
+        select: videoVoiceLinesSelect,
       },
       actingNotesJson: true,
       photographyRules: true,
@@ -771,6 +779,7 @@ export async function previewStoryboardPanelPrompt(input: {
 
   if (input.kind === "video") {
     const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
+    const voices = shotVideoVoices(input, productionConfiguration.sound, panel.voiceLines);
     const audioMode = soundPolicyAudioMode(productionConfiguration.sound);
     let limits = { maxDurationSeconds: 10, maxReferenceImages: 1 };
     let outputResolution = input.resolution ?? input.mediaDefaults?.videoGenerationResolution ?? "1080p";
@@ -804,8 +813,10 @@ export async function previewStoryboardPanelPrompt(input: {
         videoProtocol = channel.protocol;
         productionCapabilities = resolveVideoProductionCapabilities({ model: input.model, protocol: channel.protocol,
           resolution: outputResolution, capabilities: parseStoredJsonValue(channel.models?.[0]?.capabilitiesJson, {}) });
+        productionConfiguration.sound = soundWithVideoMentions(productionConfiguration.sound, voices, basePrompt ?? "",
+          productionCapabilities.referenceAudio && input.mode !== "first-last");
         issues.push(...videoProductionIssues(productionCapabilities, productionConfiguration.sound));
-        try { previewAudios = await resolveVideoVoiceReferences(input.userId, productionConfiguration.sound, productionCapabilities); referenceAudioCount = previewAudios.length; }
+        try { previewAudios = await resolveVideoVoiceReferences(input.userId, productionConfiguration.sound, productionCapabilities, input.projectId); referenceAudioCount = previewAudios.length; }
         catch (error) { issues.push({ blocking: true, code: "voice_reference_unavailable", message: error instanceof Error ? error.message : "参考音频不可用" }); }
       }
       if (channel?.protocol === "autodl-comfyui") {
@@ -827,7 +838,6 @@ export async function previewStoryboardPanelPrompt(input: {
       prompt: basePrompt,
       audio: basePrompt ? { ...panel, soundPolicy: productionConfiguration.sound } : undefined,
     }), panel.worldContextJson);
-    const compiledPrompt = segments.map(segment => segment.prompt).join("\n\n");
     let actualDurations = segments.map(segment => `${segment.durationSeconds}s`);
     if (productionCapabilities && videoProtocol && input.model) {
       try {
@@ -867,7 +877,7 @@ export async function previewStoryboardPanelPrompt(input: {
       {
         key: "shot_prompt",
         label: "视频提示词",
-        value: compiledPrompt ? `${compiledPrompt.length} 个字符` : "未填写",
+        value: basePrompt ? `${basePrompt.length} 个字符` : "未填写",
       },
     ];
     const synced = readBindings(readContext(panel.worldContextJson)).links.filter(item => item.cue);
@@ -926,6 +936,14 @@ export async function previewStoryboardPanelPrompt(input: {
       if (referenceCount > limits.maxReferenceImages) issues.push({blocking:true,code:"canvas_reference_limit",message:`当前模型最多支持 ${limits.maxReferenceImages} 张图片，实际使用 ${referenceCount} 张`});
       sources.push({key:"canvas_references",label:"画布引用",value:`${referenceCount} 张图片（包含镜头默认首帧）`});
     }
+    const references = previewReferences.slice(0, limits.maxReferenceImages);
+    const mentionImages = await addVideoMentionImages({ ...input, protocol: videoProtocol, panel,
+      prompt: basePrompt ?? "", references, limit: limits.maxReferenceImages });
+    referenceCount = references.length;
+    const compiledSegments = segments.map(segment => ({ ...segment,
+      prompt: resolveVideoMentions(segment.prompt, panel, mentionImages, productionConfiguration.sound, referenceAudioCount),
+    }));
+    const compiledPrompt = compiledSegments.map(segment => segment.prompt).join("\n\n");
     const frameIssue = requiredVideoFrameIssue(videoProtocol, input.model, input.mode, referenceCount);
     if (frameIssue) issues.push(frameIssue);
     if (input.model && videoProtocol && officialVideoModel(videoProtocol, input.model) && !issues.some(issue => issue.blocking)) {
@@ -933,7 +951,7 @@ export async function previewStoryboardPanelPrompt(input: {
         for (const duration of actualDurations) videoParameters(videoProtocol, input.model, {
           duration, audioMode, resolution: outputResolution, videoMode: input.mode,
           ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9",
-          referenceImages: previewReferences.slice(0, limits.maxReferenceImages),
+          referenceImages: references,
         });
       } catch (error) {
         issues.push({ blocking: true, code: "invalid_video_parameters",
@@ -959,7 +977,7 @@ export async function previewStoryboardPanelPrompt(input: {
     );
     // The worker applies the provider rewrite after reading the frozen request.
     // Show that exact text while hashing the unmodified task payload below.
-    const outbound = segments.map(segment => sanitizeMediaPrompt(segment.prompt));
+    const outbound = compiledSegments.map(segment => sanitizeMediaPrompt(segment.prompt));
     const safetyRewrites = outbound.flatMap(item => item.changes);
     if (safetyRewrites.length) sources.push({
       key: "safety_rewrite", label: "安全改写", value: `${safetyRewrites.length} 处敏感描述已替换`,
@@ -971,10 +989,11 @@ export async function previewStoryboardPanelPrompt(input: {
       issues,
       kind: "video",
       productionConfiguration,
+      voiceReferences: voices.map(({ speaker }) => speaker),
       capabilities: productionCapabilities,
       configurationHash: productionConfigurationFingerprint(productionConfiguration),
-      requestHash: input.model ? mediaRequestPreviewFingerprint(segments.map((segment, index) => ({ model: input.model!, channelId: input.channelId, request: { prompt: segment.prompt, productionConfiguration, ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9", resolution: outputResolution, duration: actualDurations[index], videoMode: input.mode ?? "reference", audioMode, format: "mp4", referenceImages: previewReferences.slice(0, limits.maxReferenceImages), referenceAudios: previewAudios } }))) : undefined,
-      references: previewReferences.slice(0, limits.maxReferenceImages),
+      requestHash: input.model ? mediaRequestPreviewFingerprint(compiledSegments.map((segment, index) => ({ model: input.model!, channelId: input.channelId, request: { prompt: segment.prompt, productionConfiguration, ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9", resolution: outputResolution, duration: actualDurations[index], videoMode: input.mode ?? "reference", audioMode, format: "mp4", referenceImages: references, referenceAudios: previewAudios } }))) : undefined,
+      references,
       parameters: {
         channelId: input.channelId, model: input.model,
         ratio: input.ratio ?? input.mediaDefaults?.videoGenerationRatio ?? "16:9",
@@ -1656,7 +1675,22 @@ async function findStoryboardReferenceImages(input: {
   props?: string[];
   locationName: string | null;
 }) {
-  const references: MediaReferenceImage[] = [];
+  const references = await findNamedStoryboardImages(input);
+  const seen = new Set<string>();
+  return references.flatMap(({ image }) => {
+    if (seen.has(image.url)) return [];
+    seen.add(image.url);
+    return [image];
+  }).slice(0, 9);
+}
+
+async function findNamedStoryboardImages(input: {
+  projectId: string;
+  characters: string[];
+  props?: string[];
+  locationName: string | null;
+}) {
+  const references: { name: string; image: MediaReferenceImage }[] = [];
   const names = input.characters.map((name) => name.trim()).filter(Boolean);
   if (names.length) {
     const characters = await prisma.novelCharacter.findMany({
@@ -1685,12 +1719,12 @@ async function findStoryboardReferenceImages(input: {
     for (const name of names) {
       const asset = characterReference(characters, name)?.appearances[0]?.imageAsset;
       if (asset?.url)
-        references.push({
+        references.push({ name, image: {
           assetId: asset.id,
           url: asset.url,
           storageKey: asset.storageKey ?? undefined,
           mimeType: asset.mimeType ?? undefined,
-        });
+        } });
     }
   }
   if (input.locationName?.trim()) {
@@ -1711,19 +1745,19 @@ async function findStoryboardReferenceImages(input: {
     });
     const asset = location?.images[0]?.imageAsset;
     if (asset?.url)
-      references.push({
+      references.push({ name: input.locationName.trim(), image: {
         assetId: asset.id,
         url: asset.url,
         storageKey: asset.storageKey ?? undefined,
         mimeType: asset.mimeType ?? undefined,
-      });
+      } });
   }
   const propNames =
     input.props?.map((name) => name.trim()).filter(Boolean) ?? [];
   if (propNames.length) {
     const props = await prisma.novelProp.findMany({
       where: { projectId: input.projectId, name: { in: propNames } },
-      select: { id: true },
+      select: { id: true, name: true },
     });
     if (props.length) {
       const propAssets = await prisma.assetReference.findMany({
@@ -1735,6 +1769,7 @@ async function findStoryboardReferenceImages(input: {
           mediaAsset: { kind: "image", url: { not: null } },
         },
         select: {
+          entityId: true,
           mediaAsset: {
             select: { id: true, url: true, storageKey: true, mimeType: true },
           },
@@ -1742,24 +1777,72 @@ async function findStoryboardReferenceImages(input: {
       });
       for (const reference of propAssets) {
         const asset = reference.mediaAsset;
-        if (asset.url)
-          references.push({
+        const name = props.find(prop => prop.id === reference.entityId)?.name;
+        if (name && asset.url)
+          references.push({ name, image: {
             assetId: asset.id,
             url: asset.url,
             storageKey: asset.storageKey ?? undefined,
             mimeType: asset.mimeType ?? undefined,
-          });
+          } });
       }
     }
   }
-  const seen = new Set<string>();
-  return references
-    .filter((reference) => {
-      if (seen.has(reference.url)) return false;
-      seen.add(reference.url);
-      return true;
-    })
-    .slice(0, 9);
+  return references;
+}
+
+type VideoMentionPanel = { charactersJson: string | null; propsJson: string | null; locationName: string | null };
+
+function videoMentionShot(panel: VideoMentionPanel) {
+  return { characters: parseStringArray(panel.charactersJson), props: parseStringArray(panel.propsJson), locationName: panel.locationName };
+}
+
+// Add only named images to supported reference-image requests, leaving the
+// selected opening frame and any explicit canvas bindings authoritative.
+async function addVideoMentionImages(input: {
+  projectId: string; protocol?: string; model?: string; mode?: string;
+  panel: VideoMentionPanel; prompt: string; references: MediaReferenceImage[]; limit: number;
+}) {
+  const index = new Map<string, number>();
+  const agnes = input.protocol === "openai-compatible" && /^agnes-video-2\.5-flash$/iu.test(input.model ?? "");
+  const arkReferences = input.protocol === "volcengine-ark" && /seedance.*2[._-]0/iu.test(input.model ?? "") &&
+    input.references.every(ref => ref.role === "reference_image");
+  if (input.mode === "first-last" || input.limit <= input.references.length || (!agnes && !arkReferences) || !input.prompt.includes("@")) return index;
+  const shot = videoMentionShot(input.panel);
+  const names = new Set(videoPromptMentionMatches(input.prompt, shotPromptMentions(shot)).map(match => match.name));
+  if (!names.size) return index;
+  const images = await findNamedStoryboardImages({ projectId: input.projectId,
+    characters: shot.characters.filter(name => names.has(name)), props: shot.props.filter(name => names.has(name)),
+    locationName: shot.locationName && names.has(shot.locationName) ? shot.locationName : null,
+  });
+  for (const { name, image } of images) {
+    if (index.has(name)) continue;
+    const existing = input.references.findIndex(ref => (ref.assetId && ref.assetId === image.assetId) || ref.url === image.url);
+    if (existing >= 0) index.set(name, existing + 1);
+    else if (input.references.length < input.limit) {
+      input.references.push({ ...image, role: "reference_image" });
+      index.set(name, input.references.length);
+    }
+  }
+  return index;
+}
+
+function resolveVideoMentions(prompt: string, panel: VideoMentionPanel, images: Map<string, number>,
+  sound: ProductionConfigurationSnapshot["sound"], audioCount: number) {
+  if (!/[@#]/u.test(prompt)) return prompt;
+  const profiles = sound.voiceProfiles ?? [];
+  const ids = videoVoicePresetIds(sound);
+  const mentions = shotPromptMentions(videoMentionShot(panel), profiles.map(({ speaker }) => speaker));
+  return videoPromptMentionMatches(prompt, mentions).reverse().reduce((text, { start, end, name, kind }) => {
+    const imageNumber = kind === "voice" ? undefined : images.get(name);
+    const profile = kind === "voice" && sound.mode === "native" ? profiles.find(item => item.speaker === name) : undefined;
+    const audioNumber = profile?.voicePresetId ? ids.indexOf(profile.voicePresetId) + 1 : 0;
+    const context = [
+      imageNumber && `Reference image ${imageNumber}`,
+      audioNumber > 0 && audioNumber <= audioCount && `Reference audio ${audioNumber}`,
+    ].filter(Boolean).join(" · ");
+    return text.slice(0, start) + (context ? `${name} (${context})` : name) + text.slice(end);
+  }, prompt);
 }
 
 function storyboardEnvironmentDirective(

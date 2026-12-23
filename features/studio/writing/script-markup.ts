@@ -1,4 +1,6 @@
-type ScriptTone = "heading" | "cast" | "action" | "speaker" | "direction" | "motion" | "time";
+import { videoPromptMentionMatches, type VideoPromptMention } from "@/lib/media/video-prompt-mentions";
+
+type ScriptTone = "heading" | "cast" | "action" | "speaker" | "direction" | "motion" | "time" | "voice";
 type Run = { start: number; end: number; tone: ScriptTone };
 
 const sceneNumber = "[0-9０-９一二三四五六七八九十百零〇两]+";
@@ -52,7 +54,7 @@ function markCamera(line: string, offset: number, runs: Run[]) {
 const promptLabel = /^(?:场景|风格|画风|构图|景别|运镜|光线|光影|色调|主体|环境|背景|负面提示词|scene|style|composition|lighting|subject|background|negative prompt)$/iu;
 
 // Offsets follow the textarea's UTF-16 value, including unedited CRLF manuscripts.
-export function scriptMarkup(value: string, format: "script" | "prompt" = "script") {
+export function scriptMarkup(value: string, format: "script" | "prompt" = "script", mentions?: readonly VideoPromptMention[]) {
   const text = value.replace(/\r\n?/g, "\n");
   const runs: Run[] = [];
   const scenes: { start: number; title: string }[] = [];
@@ -109,6 +111,13 @@ export function scriptMarkup(value: string, format: "script" | "prompt" = "scrip
         runs.push({ start: end - match[1].length, end, tone: "speaker" });
       }
     }
+  }
+  if (mentions?.length) {
+    const references: Run[] = videoPromptMentionMatches(text, mentions).map(({ start, end, kind }) => ({
+      start, end, tone: kind === "voice" ? "voice" : "cast",
+    }));
+    const display = runs.filter(run => !references.some(ref => ref.start < run.end && run.start < ref.end));
+    return { text, scenes, runs: [...display, ...references].sort((a, b) => a.start - b.start) };
   }
   return { text, scenes, runs };
 }

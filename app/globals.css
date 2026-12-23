@@ -319,6 +319,7 @@
 .studio-script [data-tone="cast"] { color: var(--primary); }
 .studio-script [data-tone="action"] { color: var(--muted-foreground); }
 .studio-script [data-tone="speaker"],
+.studio-script [data-tone="voice"],
 .studio-script [data-tone="motion"] { color: var(--script-speaker); }
 .studio-script [data-tone="direction"] { color: var(--script-direction); }
 

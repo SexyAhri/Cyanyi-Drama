@@ -331,8 +331,12 @@ export function ShotsWorkspace({
     mode: "reference" | "first-last";
     prompt: string;
   }) {
-    if (!storyboardData?.storyboard || !selectedPanel) throw new Error(copy.loadFailed);
-    const nextPanels = panels.map((panel) =>
+    if (!selectedPanel) throw new Error(copy.loadFailed);
+    const { storyboard } = await loadStudioStoryboard(projectId, episode.id, undefined, true);
+    const current = storyboard?.panels.find(panel => panel.id === selectedPanel.id);
+    if (!storyboard || !current || current.updatedAt !== selectedPanel.updatedAt)
+      throw new Error(locale === "en" ? "This shot changed. Reopen it before saving." : "此镜头已更新，请重新打开后保存。");
+    const nextPanels = storyboard.panels.map((panel) =>
       panel.id === selectedPanel.id
         ? {
             ...panel,
@@ -354,9 +358,9 @@ export function ShotsWorkspace({
         : panel,
     );
     const result = await saveStudioStoryboard(projectId, episode.id, {
-      status: storyboardData.storyboard.status,
-      sourceHash: storyboardData.storyboard.sourceHash,
-      expectedVersion: storyboardData.storyboard.version,
+      status: storyboard.status,
+      sourceHash: storyboard.sourceHash,
+      expectedVersion: storyboard.version,
       panels: nextPanels,
     });
     setStoryboardData(result);
