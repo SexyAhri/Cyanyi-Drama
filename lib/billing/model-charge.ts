@@ -6,7 +6,7 @@ import { BillingError } from "./service";
 import { currentModelBilling, type ModelBillingIdentity } from "./context";
 import { priceUsage, type BillingUsage, type PricingComponent } from "./pricing";
 import { isTokenPriceUnit, validatePricePlan } from "./pricing-contract";
-import { billingTransaction } from "./transaction";
+import { modelChargeTransaction } from "./transaction";
 import { resolveBillingModel } from "@/lib/model-catalog/resolver";
 
 export type ModelChargeReceipt = { id: string; requestId: string; amount: string; quantity: number; unit: string; charged: true };
@@ -68,7 +68,7 @@ export async function reserveModelRequestCharge(input: {
     sourceType: identity.sourceType ?? "model_request", sourceId: identity.sourceId ?? requestId,
     usage: input.usage, components: pricing.components, ...(tokenMetered ? { tokenMetered: true, reservationUsage } : {}),
   });
-  const freeze = await billingTransaction(async tx => {
+  const freeze = await modelChargeTransaction(identity.userId, async tx => {
     const existing = await tx.balanceFreeze.findUnique({ where: { idempotencyKey: `model:${requestId}` } });
     if (existing) {
       if (existing.userId !== identity.userId || existing.metadata !== metadata) throw new BillingError("计费请求标识冲突", 409);
@@ -108,7 +108,7 @@ export async function settleModelRequestCharge(charge: ModelCharge | null, succe
       WHERE id = ${charge.id} AND user_id = ${charge.userId} AND source = 'model_request' AND status = 'pending'
         AND COALESCE((metadata::jsonb ->> 'requestSucceeded')::boolean, false) = false`);
   }
-  return billingTransaction(async tx => {
+  return modelChargeTransaction(charge.userId, async tx => {
     const freeze = await tx.balanceFreeze.findFirst({ where: { id: charge.id, userId: charge.userId, source: "model_request" } });
     if (!freeze) throw new BillingError("模型计费冻结记录不存在", 404);
     const metadata = JSON.parse(freeze.metadata ?? "{}") as {
