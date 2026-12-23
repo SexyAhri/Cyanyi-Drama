@@ -716,7 +716,6 @@ export function ShotsWorkspace({
             }
             monitor={
               <ShotMonitor panel={selectedPanel} kind={kind} locale={locale}
-                reviewSuggested={storyboardData.storyboard?.status === "director_review_required"}
                 frameUrl={frameUrl} candidates={candidates} busyTaskId={busyTaskId} deletingAssetId={deletingAssetId}
                 isSelecting={isSelecting} uploading={isUploading} onDelete={deleteCandidate}
                 onSelect={candidate => void selectCandidate(candidate)}

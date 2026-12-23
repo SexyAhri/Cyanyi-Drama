@@ -30,7 +30,7 @@ function shotContext(p: StoryboardPanelRecord) {
 }
 
 async function commit(scope: Scope, action: Extract<ShotAction, { action: "apply" | "undo" }>,
-  panel: StoryboardPanelRecord, boardId: string) {
+  panel: StoryboardPanelRecord, boardId: string, boardStatus: string) {
   const { projectId, userId, episodeId } = scope;
   const { panelId, version } = action;
   await prisma.$transaction(async tx => {
@@ -59,7 +59,7 @@ async function commit(scope: Scope, action: Extract<ShotAction, { action: "apply
     });
     if (!written.count) throw new ShotEditError("镜头已在其他页面更新，请重新载入。");
     await tx.storyboard.update({ where: { id: boardId },
-      data: { version: { increment: 1 }, status: saved?.status ?? "director_review_required" } });
+      data: { version: { increment: 1 }, status: saved?.status ?? boardStatus } });
   }, { timeout: 15000 });
   return { saved: true };
 }
@@ -85,7 +85,7 @@ export async function directShot(userId: string, projectId: string, input: ShotA
     return { undo: !!await prisma.productionDeliverable.findFirst({ where: undoWhere(scope, input), select: { id: true } }) };
   if (director?.disabledOperations?.includes("start_storyboard_generation"))
     throw new ShotEditError("当前导演助手已停用分镜制作。", 403);
-  if (input.action === "apply" || input.action === "undo") return commit(scope, input, panel, board.id);
+  if (input.action === "apply" || input.action === "undo") return commit(scope, input, panel, board.id, board.status);
   if (input.actor && !panel.characters.includes(input.actor)) throw new ShotEditError("请重新选择镜头角色。");
   const prompt = renderPrompt({ id: PROMPT_IDS.DIRECTOR_SHOT, locale: input.locale, variables: {
     shot_json: JSON.stringify({ ...shotContext(panel), actor: input.actor }),

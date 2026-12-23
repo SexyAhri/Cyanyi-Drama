@@ -59,6 +59,11 @@ export async function POST(request: Request, context: Context) {
     if (productionConfiguration)
       expectedConfigurationHash = productionConfigurationFingerprint(productionConfiguration);
     const baseSteps = template ? template.steps : explicitSteps;
+    if (baseSteps.some(step => step.type === "review_storyboard_video" ||
+      (step.type === "build_scene_storyboard" && step.input?.reviewStoryboard === true)))
+      throw new Error("当前工作流不支持制作复核步骤");
+    const input = isRecord(body.input) ? { ...body.input } : {};
+    delete input.reviewStoryboard;
     const steps = baseSteps.map((step) => ({
       ...step,
       maxAttempts: step.maxAttempts ?? runtimeSettings.workflowStepMaxAttempts,
@@ -72,7 +77,7 @@ export async function POST(request: Request, context: Context) {
       targetType,
       targetId,
       input: {
-        ...(isRecord(body.input) ? body.input : {}),
+        ...input,
         ...(productionConfiguration
           ? { concurrency: productionConfiguration.workflow.concurrency }
           : {}),

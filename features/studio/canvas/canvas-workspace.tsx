@@ -1036,7 +1036,7 @@ export function CanvasWorkspace({
         videoDuration: panel.durationSeconds ?? null,
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "口型审核失败");
+      toast.error(error instanceof Error ? error.message : "无法加载口型生成参数");
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -1061,7 +1061,7 @@ export function CanvasWorkspace({
             item.source.entityId === lipReview.voiceLineId,
         )
       )
-        throw new Error("连线已修改，请重新审核");
+        throw new Error("连线已修改，请重新选择生成");
       await generateStudioLipSync(projectId, episodeId, {
         channelId: model.channelId,
         model: model.modelId,
@@ -1093,7 +1093,7 @@ export function CanvasWorkspace({
     setReviewPreparing(true);
     setReviewOpen(true);
     try {
-      if (!(await state.save())) throw new Error("请先保存画布再审核");
+      if (!(await state.save())) throw new Error("请先保存画布再生成");
       const items = await Promise.all(nodes.map(async (node): Promise<Review> => {
         const kind =
           node.outputKind ?? (node.kind === "video" ? "video" : "image");
@@ -1127,7 +1127,7 @@ export function CanvasWorkspace({
             }),
           });
           const data = await response.json();
-          if (!response.ok) item.error = data.message ?? "审核失败";
+          if (!response.ok) item.error = data.message ?? "无法加载生成参数";
           else {
             item.finalPrompt = data.preview?.finalPrompt ?? data.prompt;
             item.configurationHash = data.preview?.configurationHash ?? data.configurationHash;
@@ -1156,13 +1156,13 @@ export function CanvasWorkspace({
               );
           }
         } catch (error) {
-          item.error = error instanceof Error ? error.message : "审核失败";
+          item.error = error instanceof Error ? error.message : "无法加载生成参数";
         }
         return item;
       }));
       setReview(items);
     } catch (error) {
-      setReviewError(error instanceof Error ? error.message : "审核失败");
+      setReviewError(error instanceof Error ? error.message : "无法加载生成参数");
     } finally {
       setReviewPreparing(false);
       busyRef.current = false;
@@ -1182,7 +1182,7 @@ export function CanvasWorkspace({
       for (const item of pending) {
         const live = captured.nodes.find((node) => node.id === item.node.id);
         if (!live || JSON.stringify(live) !== JSON.stringify(item.node))
-          throw new Error("节点已修改，请重新审核");
+          throw new Error("节点已修改，请重新选择生成");
         const compiled = compileCanvasInput(
           captured,
           live,
@@ -1192,7 +1192,7 @@ export function CanvasWorkspace({
           compiled.prompt !== item.prompt ||
           JSON.stringify(compiled.inputs) !== item.inputSignature
         )
-          throw new Error("引用内容已变化，请重新审核");
+          throw new Error("引用内容已变化，请重新选择生成");
       }
       replace({
         ...captured,
@@ -1940,7 +1940,7 @@ export function CanvasWorkspace({
         }}
       >
         <DialogContent className="sm:max-w-2xl">
-          <DialogTitle>{t("生成前审核", "Review generation")}</DialogTitle>
+          <DialogTitle>{t("生成", "Generate")}</DialogTitle>
           <DialogDescription>
             {review.some(({ node }) => (node.outputKind ?? node.kind) === "video")
               ? t("视频同步生成对白和场景声音，字幕在后期合成。", "Videos include dialogue and scene audio. Subtitles are added in post.")
@@ -1950,7 +1950,7 @@ export function CanvasWorkspace({
             {reviewPreparing ? (
               <div role="status" className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted-foreground">
                 <LoaderCircle className="size-4 animate-spin" />
-                {t("正在保存画布并加载审核内容…", "Saving canvas and loading review…")}
+                {t("正在保存画布并读取生成参数…", "Saving canvas and loading settings…")}
               </div>
             ) : null}
             {reviewError ? <p role="alert" className="text-sm text-destructive">{reviewError}</p> : null}
@@ -2021,7 +2021,7 @@ export function CanvasWorkspace({
               onClick={() => void submitReview()}
             >
               {reviewPreparing
-                ? t("审核准备中…", "Preparing review…")
+                ? t("正在读取参数…", "Loading settings…")
                 : busy
                 ? t("提交中…", "Submitting…")
                 : t("确认生成", "Confirm generation")}

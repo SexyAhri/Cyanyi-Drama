@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { Check, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Check, LoaderCircle } from "lucide-react";
 import type { StoryboardProgress } from "@/lib/novel/storyboard-progress";
 import type { StudioLocale } from "../types";
 import { PromptText } from "../writing/script-editor";
@@ -86,25 +86,12 @@ export function StoryboardProgressPanel({
           <span>
             {running
               ? progress.totalScenes !== null
-                ? progress.phase === "reviewing"
-                  ? t(
-                      "镜头已生成，正在汇总审核剧情覆盖、表演与镜头衔接。",
-                      "Shots generated. Reviewing story coverage, performance and continuity.",
+                ? progress.completedScenes === progress.totalScenes
+                  ? t("正在完成分镜与台词关联。", "Finalizing shots and dialogue links.")
+                  : t(
+                      "正在按场次并行拆镜，完成一场就展示一场。",
+                      "Planning scenes in parallel. Completed scenes appear as they are ready.",
                     )
-                  : progress.phase === "repairing"
-                    ? t(
-                        "正在修复审核发现的问题，其他场次结果保留。",
-                        "Repairing review findings. Other scene results are retained.",
-                      )
-                    : progress.phase === "saving"
-                      ? t(
-                          "正在保存正式分镜与台词关联。",
-                          "Saving production shots and dialogue links.",
-                        )
-                      : t(
-                          "正在按场次并行拆镜，完成一场就展示一场；镜头总数会随拆镜确定。",
-                          "Planning scenes in parallel. Each completed scene appears immediately; shot count is determined during planning.",
-                        )
                 : progress.totalBatches &&
                     progress.completedBatches >= progress.totalBatches
                   ? t(
@@ -150,13 +137,7 @@ export function StoryboardProgressPanel({
                 onClick={() => setSelectedId(item.previewId)}
                 className={`flex w-full items-start gap-2 rounded-md px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-ring ${item.panelIndex === panel.panelIndex ? "bg-accent text-primary" : "hover:bg-muted/50"}`}
               >
-                {item.needsReview ? (
-                  <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
-                ) : item.reviewState === "pending" ? (
-                  <LoaderCircle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <Check className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                )}
+                <Check className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-medium">
                     {t("镜头", "Shot")}{" "}
@@ -165,15 +146,6 @@ export function StoryboardProgressPanel({
                   </span>
                   <span className="mt-1 block line-clamp-2 text-xs leading-5 text-muted-foreground">
                     {item.description}
-                  </span>
-                  <span className="mt-1 block text-[10px] text-muted-foreground">
-                    {item.needsReview
-                      ? t("已生成 · 待复核", "Generated · needs review")
-                      : item.reviewState === "pending"
-                        ? t("已生成 · 待汇总审核", "Generated · review pending")
-                        : item.reviewState === "skipped"
-                          ? t("已生成", "Generated")
-                          : t("已生成 · 审核通过", "Generated · reviewed")}
                   </span>
                 </span>
               </button>

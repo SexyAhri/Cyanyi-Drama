@@ -9,7 +9,7 @@ import { DirectorWarnings } from "./director-warnings";
 
 const tools = {
   extension: { icon: BookPlus, zh: "追加策划", en: "Extend outline", view: lazy(() => import("./director-extension").then(m => ({ default: m.DirectorExtension }))) },
-  continuity: { icon: ScanText, zh: "剧本医生", en: "Script review", view: lazy(() => import("./director-continuity").then(m => ({ default: m.DirectorContinuity }))) },
+  continuity: { icon: ScanText, zh: "剧本医生", en: "Script doctor", view: lazy(() => import("./director-continuity").then(m => ({ default: m.DirectorContinuity }))) },
   shot: { icon: Clapperboard, zh: "调整镜头", en: "Direct shot", view: lazy(() => import("./director-shot").then(m => ({ default: m.DirectorShot }))) },
   linkage: { icon: ScanLine, zh: "制作检查", en: "Shot checks", view: lazy(() => import("../shot-linkage").then(m => ({ default: m.DirectorLinkage }))) },
   production: { icon: ListChecks, zh: "制作计划", en: "Production plan", view: lazy(() => import("./director-production").then(m => ({ default: m.DirectorProduction }))) },

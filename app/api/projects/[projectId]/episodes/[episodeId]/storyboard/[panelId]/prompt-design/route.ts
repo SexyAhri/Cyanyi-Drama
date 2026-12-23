@@ -16,7 +16,7 @@ type Context = {
 const requestSchema = z.object({
   channelId: z.string().trim().min(1).max(200), model: z.string().trim().min(1).max(200),
   kind: z.enum(["image", "video"]), mode: z.enum(["reference", "first-last"]).optional(),
-  action: z.enum(["design", "review-video"]).default("design"),
+  action: z.literal("design").default("design"),
   async: z.boolean().optional(),
   videoOptions: videoPromptOptionsSchema.optional(),
   currentPrompt: z.string().max(12000).optional(), locale: z.enum(["zh", "en"]).default("zh"),
@@ -36,8 +36,6 @@ export async function POST(request: Request, context: Context) {
     panelId,
     mode: parsed.data.mode ?? "reference",
   };
-  const reviewing = input.action === "review-video";
-  if (reviewing && input.kind !== "video") return attachSessionCookie(Response.json({ message: "仅视频支持抽帧诊断" }, { status: 400 }), sessionId);
   let workflowId: string | undefined;
   try {
     parseVideoPromptOptions(input);
@@ -47,22 +45,22 @@ export async function POST(request: Request, context: Context) {
       userId: user.id,
       projectId,
       episodeId,
-      workflowType: reviewing ? "storyboard-video-review" : "storyboard-prompt-design",
-      targetType: reviewing ? "storyboard_panel_video_review" : `storyboard_panel_prompt_${input.kind}_${input.mode}`,
+      workflowType: "storyboard-prompt-design",
+      targetType: `storyboard_panel_prompt_${input.kind}_${input.mode}`,
       targetId: panelId,
       input,
       steps: [
         {
-          key: reviewing ? "review_storyboard_video" : "design_storyboard_media_prompt",
-          type: reviewing ? "review_storyboard_video" : "design_storyboard_media_prompt",
-          artifactTypes: reviewing ? ["storyboard.video-review", "prompt.trace"] : [
+          key: "design_storyboard_media_prompt",
+          type: "design_storyboard_media_prompt",
+          artifactTypes: [
             "storyboard.prompt-design",
             "storyboard.prompt-design.raw",
             "prompt.trace",
           ],
           input,
-          retryable: !reviewing,
-          maxAttempts: reviewing ? 1 : runtimeSettings.workflowStepMaxAttempts,
+          retryable: true,
+          maxAttempts: runtimeSettings.workflowStepMaxAttempts,
         },
       ],
       maxAttempts: runtimeSettings.workflowStepMaxAttempts,
@@ -73,7 +71,7 @@ export async function POST(request: Request, context: Context) {
         sessionId,
       );
     workflowId = result.workflow.id;
-    if (result.reused && !reviewing) {
+    if (result.reused) {
       const pending = result.workflow.input ?? {};
       const sameRequest = (["kind", "mode", "channelId", "model", "currentPrompt", "locale", "videoOptions"] as const)
         .every(key => isDeepStrictEqual(pending[key], input[key]));
@@ -94,11 +92,11 @@ export async function POST(request: Request, context: Context) {
     const output = await waitForPromptDesignWorkflow(
       user.id,
       result.workflow.id,
-      reviewing,
     );
     return attachSessionCookie(
       Response.json({
-        ...publicOutput(output, reviewing),
+        design: output.design,
+        trace: output.trace,
         workflowId: result.workflow.id,
       }),
       sessionId,
@@ -117,14 +115,13 @@ export async function POST(request: Request, context: Context) {
   }
 }
 
-async function waitForPromptDesignWorkflow(userId: string, runId: string, reviewing: boolean) {
+async function waitForPromptDesignWorkflow(userId: string, runId: string) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     const workflow = await getWorkflowRun(userId, runId);
     if (!workflow) throw new Error("WORKFLOW_RUN_NOT_FOUND");
     if (workflow.status === "succeeded") {
-      if (reviewing && isObject(workflow.output) && isObject(workflow.output.review)) return workflow.output;
-      if (!reviewing && isPromptDesignOutput(workflow.output)) return workflow.output;
+      if (isPromptDesignOutput(workflow.output)) return workflow.output;
       throw new Error("WORKFLOW_STORYBOARD_PROMPT_DESIGN_OUTPUT_MISSING");
     }
     if (["failed", "blocked", "canceled", "paused"].includes(workflow.status))
@@ -132,11 +129,6 @@ async function waitForPromptDesignWorkflow(userId: string, runId: string, review
     await new Promise((resolve) => setTimeout(resolve, 750));
   }
   throw new Error(`等待超时，任务仍可能执行；请在任务中心查看，不要重复提交。${runId}`);
-}
-
-function publicOutput(output: Record<string, unknown>, reviewing: boolean) {
-  if (!reviewing) return { design: output.design, trace: output.trace };
-  return Object.fromEntries(["review", "videoAssetId", "referenceAssetIds", "frames", "durationSeconds", "coverage", "audio", "continuousMotion", "trace"].map((key) => [key, output[key]]));
 }
 
 function isPromptDesignOutput(value: unknown): value is {

@@ -172,7 +172,7 @@ async function inspect(tx: Prisma.TransactionClient, owner: Owner, filter?: Link
         panel.firstLastFramePromptDesignJson || !item.automatic && !prior.links.length;
       const protectedDraft = protectedStatus(board.status) || protectedStatus(panel.status);
       const blocked = protectedDraft ? "已核准或锁定" : busy ? "任务进行中" : item.invalid ? "资产身份已变化，请重新选择"
-        : manual ? "保留人工编辑稿" : panel.status === "stale" && !media && !prior.pending?.length ? "请先复核上游改动" : undefined;
+        : manual ? "保留人工编辑稿" : undefined;
       const current = { ...panel, episodeId: episode.id, time: sceneTime(panel), profiles };
       const issues: LinkageRow["issues"] = target ? [] : checkShot(current, previous);
       previous = current;
@@ -180,9 +180,9 @@ async function inspect(tx: Prisma.TransactionClient, owner: Owner, filter?: Link
       if (removed.length) issues.unshift({ area: "props", message: "疑似误关联 · " + removed.join("、"), review: true });
       if (item.invalid) issues.push({ area: "source", message: "关联资产已更名、删除或重新创建", review: false });
       if (cues.some(cue => cue.before) || (prior.pending?.length && cues.length))
-        issues.push({ area: "source", message: "设定变化待核对 · " + cues.map(cue => cue.name).join("、"), review: false });
+        issues.push({ area: "source", message: "设定已变更 · " + cues.map(cue => cue.name).join("、"), review: false });
       if (panel.status === "stale") issues.push({ area: "source", review: true,
-        message: media ? "已选素材可能沿用旧设定，请复核" : "上游内容已变动，请核对分镜" });
+        message: media ? "已选素材可能沿用旧设定" : "上游内容已变动" });
       rows.push({ id: panel.id, episodeId: episode.id, episode: episode.episodeNumber, scene: (panel.clip?.clipIndex ?? panel.sceneNumber ?? 0) + 1,
         sceneId: panel.clipId || String(panel.sceneNumber ?? panel.id), shot: panel.panelIndex + 1,
         description: panel.description?.slice(0, 100) ?? "", added, removed, cues, blocked, media, issues });

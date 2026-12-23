@@ -59,6 +59,7 @@ export async function createProductionDeliverable(
     cost?: number | string;
     dependencyIds?: string[];
     idempotencyKey?: string;
+    sourceAnalysisComplete?: boolean;
   },
 ) {
   const department = getProductionDepartment(input.department);
@@ -140,7 +141,7 @@ export async function createProductionDeliverable(
         department: input.department,
         deliverableType: input.deliverableType,
         title,
-        status: "draft",
+        status: input.sourceAnalysisComplete ? "approved" : "draft",
         version: (previous?.version ?? 0) + 1,
         payload: toJson(input.payload),
         sourceRefs: input.sourceRefs ? toJson(input.sourceRefs) : undefined,
@@ -151,7 +152,7 @@ export async function createProductionDeliverable(
         cost,
         dependencyHash,
         approvalGates: {
-          create: department.requiredGates.map((gateKey) => ({
+          create: (input.sourceAnalysisComplete ? [] : department.requiredGates).map((gateKey) => ({
             id: randomUUID(),
             gateKey,
             status: "pending",

@@ -56,11 +56,11 @@ describe("shot generation", () => {
     expect(html).toMatch(/<button[^>]+ disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*生成视频/);
   });
 
-  it("shows dialogue order, advisory review, playable output and explicit adoption together", () => {
+  it("shows dialogue order, playable output and explicit adoption immediately", () => {
     const html = renderToStaticMarkup(<>
       <ShotContext panel={shot} locale="zh-CN" onOpenAudio={vi.fn()} />
       <ShotMonitor
-        kind="video" panel={shot} reviewSuggested locale="zh-CN" uploading={false} onUpload={vi.fn()}
+        kind="video" panel={shot} locale="zh-CN" uploading={false} onUpload={vi.fn()}
         busyTaskId="" deletingAssetId="" isSelecting={false} onDelete={vi.fn()} onSelect={vi.fn()} onTaskAction={vi.fn()}
         candidates={[{ id: "video", assetId: "video", url: "/api/media/assets/video/content", createdAt: "2026-12-21",
           status: "succeeded", selected: false, kind: "video" }]} />
@@ -68,7 +68,7 @@ describe("shot generation", () => {
     expect(html).toContain("/api/media/assets/video/content");
     expect(html).toContain("选用视频");
     expect(html).toContain("台词与音色");
-    expect(html).toContain("可继续试拍");
+    expect(html).not.toContain("复核");
     expect(html).toMatch(/甲[\s\S]*到了吗？[\s\S]*乙[\s\S]*在楼下。/);
   });
 });

@@ -31,9 +31,6 @@ export function directorChecks({ context, locale, snapshot, videoModel }: Omit<P
     const n = ready.panels - ready.adoptedVideos;
     issues.push({ stage: "shots", text: en ? n + " shots without selected video" : n + " 个镜头尚未选用视频" });
   }
-  if (ready?.storyboard && !ready.storyboardApproved && ["shots","delivery"].includes(stageId)) {
-    issues.push({ stage: "storyboard", text: en ? "Review the board before generating" : "分镜有待复核内容，请确认后再生成" });
-  }
   const selected = context.selection?.kind === "panel" ? context.selection.id : undefined;
   for (const [i, p] of panels.entries()) {
     if (selected && p.id !== selected) continue;

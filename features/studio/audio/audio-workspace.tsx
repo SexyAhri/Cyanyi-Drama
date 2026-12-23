@@ -18,7 +18,6 @@ import { toast } from "sonner";
 
 import { resolveProjectModel } from "@/lib/model-catalog/choices";
 import { shotDialogue } from "../shots/shot-view-model";
-import { StoryboardReviewNotice } from "../components/storyboard-review-notice";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -608,14 +607,6 @@ export function AudioWorkspace({
           <VoicePresetDialog locale={locale} onCreate={createPreset} />
         </div>
       </header>
-      {data?.storyboard.storyboard?.status === "director_review_required" && (
-        <StoryboardReviewNotice
-          projectId={projectId}
-          episodeNumber={episode.episodeNumber}
-          locale={locale}
-        />
-      )}
-
       {error ? (
         <div className="flex items-center justify-between gap-3 border-b py-3">
           <p className="text-sm text-destructive">{error}</p>

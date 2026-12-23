@@ -402,7 +402,7 @@ async function* runStudioAgentEvents(
               model: decision.modelSelection?.model,
               note:
                 decision.operation === "start_manuscript_analysis"
-                  ? "分段提取原著资料并保存进度，草稿需要审核，不改写原文"
+                  ? "分段提取原著资料并保存进度，供改编时参考"
                   : decision.operation === "start_original_episode_generation"
                   ? "依据已采用策划与前集结尾续写；空白集同步制作草案，已有正文保存候选版本"
                   : decision.operation === "start_episode_adaptation"
@@ -1722,7 +1722,7 @@ async function executeOperation(
         revision: canvas.revision + 1,
         before: currentPrompt,
         after: draft.after,
-        nextStep: "在画布中审核后确认生成",
+        nextStep: "在画布中确认生成",
       };
     }
     throw new StudioAgentError(

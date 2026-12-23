@@ -297,7 +297,7 @@ export function EpisodeSidebar({
       {showDossier && dossier && dossierDeliverable && dossierTab && <ManuscriptDossierDialog
         key={`${dossierDeliverable.id}:${dossierTab}`} projectId={snapshot.project.id}
         deliverable={dossierDeliverable} dossier={dossier} initialTab={dossierTab}
-        open onOpenChange={open => { if (!open) setDossierTab(undefined); }} onRefresh={onRefresh} locale={locale}
+        open onOpenChange={open => { if (!open) setDossierTab(undefined); }} locale={locale}
       />}
     </div>
   );

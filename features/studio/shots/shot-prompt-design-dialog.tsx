@@ -22,8 +22,7 @@ import { PromptText, PromptTextarea } from "../writing/script-editor";
 import { promptToolText } from "./shot-video-prompt-tools";
 import type { StoryboardPromptDesignDetails } from "@/lib/novel/domain-types";
 
-import { designStudioPanelPrompt, reviewStudioPanelVideo } from "../api";
-import type { VideoVisualReviewResult } from "@/lib/media/visual-review-contract";
+import { designStudioPanelPrompt } from "../api";
 import { ModelSelect } from "../components/model-select";
 import { useStudioConfirmation } from "../components/use-studio-confirmation";
 import type {
@@ -32,7 +31,7 @@ import type {
   StudioStoryboardPanel,
 } from "../types";
 import type { ShotMediaKind } from "./shot-view-model";
-import { PromptList, ShotSpatialAudit, ShotVideoDiagnosis } from "./shot-analysis-results";
+import { PromptList, ShotSpatialAudit } from "./shot-analysis-results";
 
 export type PromptDesignVideoMode = "reference" | "first-last";
 export type PromptDesignSession = {
@@ -147,8 +146,6 @@ export function ShotPromptDesignDialog({
   const [hasCandidate, setHasCandidate] = useState(false);
   const [isDesigning, setIsDesigning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [isReviewing, setIsReviewing] = useState(false);
-  const [review, setReview] = useState<VideoVisualReviewResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [tab, setTab] = useState("prompt");
   const pendingRequest = useRef<AbortController | null>(null);
@@ -177,7 +174,7 @@ export function ShotPromptDesignDialog({
 
   async function handleOpenChange(nextOpen: boolean) {
     if (isSaving) return;
-    if (!nextOpen && (isDesigning || isReviewing)) {
+    if (!nextOpen && isDesigning) {
       if (!await confirm({
         title: locale === "en" ? "Leave the task running in background?" : "让任务继续在后台运行？",
         description: locale === "en" ? "Closing stops waiting here, not the submitted model task or its charges. Unsaved edits are discarded. Check the task center for results." : "关闭只停止此处等待，不取消已提交的模型任务或费用；未保存修改将丢弃。结果请在任务中心查看。",
@@ -187,7 +184,7 @@ export function ShotPromptDesignDialog({
     }
     if (!nextOpen && (hasCandidate || instruction.trim() || initialDraft.current !== JSON.stringify({ prompt, details })) && !await confirm({
       title: locale === "en" ? "Discard unsaved design?" : "放弃未保存的设计？",
-      description: locale === "en" ? "Your prompt edits have not been saved. Diagnostic results remain in workflow history." : "提示词修改尚未保存。诊断结果仍保存在执行历史中。",
+      description: locale === "en" ? "Discard the current prompt edits?" : "当前提示词修改尚未保存。",
       confirmLabel: locale === "en" ? "Discard changes" : "放弃修改",
     })) return;
     if (nextOpen) {
@@ -255,26 +252,6 @@ export function ShotPromptDesignDialog({
     }
   }
 
-  async function diagnoseVideo() {
-    const model = analysisModels.find((item) => item.id === modelId);
-    if (!model || !panel.videoAssetId || !await confirm({
-      title: locale === "en" ? "Diagnose the adopted video?" : "诊断当前采用的视频？",
-      description: locale === "en" ? "This sends sampled frames to the effective vision Agent and uses tokens/credits. It does not generate video or audio, or replace any media." : "将抽取静帧并发送给实际视觉 Agent，消耗 Token/额度。不会生成视频、配音或替换素材。",
-      confirmLabel: locale === "en" ? "Run frame diagnosis" : "确认抽帧诊断",
-    })) return;
-    setIsReviewing(true); setFailure(null); setTab("diagnosis");
-    const controller = new AbortController(); pendingRequest.current = controller;
-    try {
-      setReview(await reviewStudioPanelVideo(projectId, episodeId, panel.id, {
-        channelId: model.channelId, model: model.modelId, locale: locale === "en" ? "en" : "zh",
-      }, controller.signal));
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      const message = error instanceof Error ? error.message : copy.actionFailed;
-      setFailure(message); toast.error(message);
-    } finally { setIsReviewing(false); }
-  }
-
   async function save() {
     if (!prompt.trim() || stale || busy) return;
     setIsSaving(true);
@@ -289,7 +266,7 @@ export function ShotPromptDesignDialog({
     }
   }
 
-  const busy = isDesigning || isSaving || isReviewing;
+  const busy = isDesigning || isSaving;
   return (
     <Dialog onOpenChange={(value) => void handleOpenChange(value)} open={open}>
       {trigger && <DialogTrigger render={trigger} />}
@@ -374,10 +351,9 @@ export function ShotPromptDesignDialog({
               <TabsTrigger className="flex-none px-1 text-xs sm:px-3 sm:text-sm" value="prompt">
                 {copy.promptTab}
               </TabsTrigger>
-              {kind === "video" ? <>
-                <TabsTrigger className="flex-none px-1 text-xs sm:px-3 sm:text-sm" value="spatial">{locale === "en" ? "Space" : "空间审计"}</TabsTrigger>
-                <TabsTrigger className="flex-none px-1 text-xs sm:px-3 sm:text-sm" value="diagnosis">{locale === "en" ? "Diagnosis" : "成片诊断"}</TabsTrigger>
-              </> : null}
+              {kind === "video" ? (
+                <TabsTrigger className="flex-none px-1 text-xs sm:px-3 sm:text-sm" value="spatial">{locale === "en" ? "Space" : "空间信息"}</TabsTrigger>
+              ) : null}
               <TabsTrigger className="flex-none px-1 text-xs sm:px-3 sm:text-sm" value="notes">
                 {copy.notesTab}
               </TabsTrigger>
@@ -431,19 +407,6 @@ export function ShotPromptDesignDialog({
             </TabsContent>
             <TabsContent className="space-y-3 py-4" value="spatial">
               <ShotSpatialAudit audit={details?.spatialAudit} locale={locale} />
-            </TabsContent>
-            <TabsContent className="space-y-4 py-4" value="diagnosis">
-              <Button disabled={busy || !modelId || !panel.videoAssetId || stale} onClick={() => void diagnoseVideo()} type="button" variant="outline">
-                {isReviewing ? <LoaderCircle className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-                {locale === "en" ? "Diagnose adopted video" : "抽帧诊断已采用视频"}
-              </Button>
-              {!panel.videoAssetId && <p className="text-xs text-muted-foreground">{locale === "en" ? "Adopt a video to enable diagnosis." : "先采用视频后可诊断。"}</p>}
-              <ShotVideoDiagnosis review={review} pending={isReviewing} locale={locale} busy={busy} promptLength={prompt.length}
-                currentVideoAssetId={panel.videoAssetId} onAppend={(suggestion) => {
-                  setPrompt((value) => `${value}\n\n${locale === "en" ? "Local repair direction (preserve dialogue and outcomes): " : "局部修复方向（保留原台词和剧情结果）："}${suggestion}`);
-                  setHasCandidate(true);
-                  setTab("prompt");
-                }} />
             </TabsContent>
           </Tabs>
         </div>

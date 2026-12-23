@@ -183,7 +183,7 @@ export function CanvasHeader(props: CanvasToolbarProps) {
 export function CanvasDock(props: CanvasToolbarProps) {
   const t = (zh: string, en: string) => (props.locale === "en" ? en : zh);
   const reviewLabel = props.selectedCount > 1 && props.reviewCount > 0
-    ? `${t("审核生成", "Review")} ${props.reviewCount}` : t("审核生成", "Review");
+    ? `${t("生成", "Generate")} ${props.reviewCount}` : t("生成", "Generate");
   return (
     <div
       data-canvas-no-zoom

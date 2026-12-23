@@ -49,6 +49,7 @@ function cleanExecutionInput(input: Record<string, unknown> = {}) {
   const result = { ...input };
   for (const key of [
     "productionConfiguration",
+    "reviewStoryboard",
     "panelSoundConfigurations",
     "concurrency",
     "providerTaskId",
@@ -75,6 +76,8 @@ export async function regenerateWithPublishedConfiguration(
   if (input.kind === "workflow") {
     const prior = await getWorkflowRun(userId, input.id);
     if (!prior) throw new ConfigurationError("工作流不存在", 404);
+    if (prior.steps.some(step => step.type === "review_storyboard_video"))
+      throw new ConfigurationError("已停用成片复核，此任务仅可查看历史", 409);
     if (["queued", "running", "paused", "canceling"].includes(prior.status))
       throw new ConfigurationError(
         "请先停止当前工作流，再使用新配置重新生成",

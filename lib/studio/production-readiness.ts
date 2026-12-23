@@ -4,7 +4,7 @@ import { inspectStructuredScreenplay } from "@/lib/novel/screenplay-state";
 
 export type ProductionReadiness = {
   episodes: Record<string, {
-    structuredScript: boolean; storyboard: boolean; storyboardApproved: boolean;
+    structuredScript: boolean; storyboard: boolean;
     panels: number; adoptedImages: number; adoptedVideos: number;
     voiceLines: number; generatedVoices: number; speechExpected: boolean; timeline: boolean; rendered: boolean;
   }>;
@@ -17,7 +17,7 @@ export async function loadProductionReadiness(userId: string, projectId: string)
   const [episodes, characters, locations, props, propReferences] = await Promise.all([
     prisma.episode.findMany({ where, select: { id: true,
       clips: { select: { screenplay: true } },
-      storyboard: { select: { status: true, panels: { select: { id: true, imageAssetId: true, videoAssetId: true, lipSyncAssetId: true, lipSyncText: true, voiceoverText: true, videoSegments: { select: { id: true, videoAssetId: true } } } } } },
+      storyboard: { select: { panels: { select: { id: true, imageAssetId: true, videoAssetId: true, lipSyncAssetId: true, lipSyncText: true, voiceoverText: true, videoSegments: { select: { id: true, videoAssetId: true } } } } } },
       voiceLines: { select: { audioAssetId: true } },
       editorProject: { select: { outputAssetId: true, renderStatus: true, timelineJson: true } },
     } }),
@@ -46,7 +46,6 @@ export async function loadProductionReadiness(userId: string, projectId: string)
       return [episode.id, {
         structuredScript: scripts.length > 0 && scripts.every(script => script.structured),
         storyboard: panels.length > 0,
-        storyboardApproved: panels.length > 0 && episode.storyboard?.status !== "director_review_required",
         panels: panels.length, adoptedImages: panels.filter(panel => panel.imageAssetId).length,
         adoptedVideos: panels.filter(hasAdoptedPanelVideo).length,
         voiceLines: episode.voiceLines.length, generatedVoices: episode.voiceLines.filter(line => line.audioAssetId).length,

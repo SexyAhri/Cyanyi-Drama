@@ -249,8 +249,8 @@ function CandidateCard({
       {candidate.configurationStale ? (
         <p className="border-t bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           {locale === "en"
-            ? "Generated from older source, references, or settings. Review before selecting, or regenerate from the current version."
-            : "该产物基于旧剧本、引用素材或配置生成；选用前请复核，或基于当前版本重新生成。"}
+            ? "This version uses older sources, references, or settings."
+            : "此版本使用旧剧本、引用素材或配置。"}
         </p>
       ) : null}
       {active && candidate.task ? (

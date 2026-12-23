@@ -83,6 +83,8 @@ describe("parallel manuscript analysis", () => {
       recordRequest,
     });
     expect(result).toEqual({ deliverableId: "deliverable", chunkCount: 8 });
+    expect(mocks.save.mock.calls[0][2]).toMatchObject({ sourceAnalysisComplete: true });
+    expect(artifacts.get("manuscript.dossier:manuscript")).toEqual(result);
     expect(requests.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(peak).toBe(3);
     expect(merges).toEqual([["cached-first", "source-1", "source-2", "source-3", "source-4", "source-5"], ["source-6", "source-7"], ["merged", "merged"]]);

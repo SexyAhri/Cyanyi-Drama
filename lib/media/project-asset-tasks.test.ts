@@ -1,32 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  assertStoryboardApprovedForMedia,
   compileStoryboardEventBlueprint,
   parseGenerationIterationDiagnostics,
-  ProjectAssetTaskError,
 } from "./project-asset-tasks";
 
 describe("storyboard media task contract", () => {
-  it("allows advisory review states and blocks only unfinished storyboards", () => {
-    expect(() => assertStoryboardApprovedForMedia("ready")).not.toThrow();
-    expect(() => assertStoryboardApprovedForMedia("director_review_required")).not.toThrow();
-    expect(() =>
-      assertStoryboardApprovedForMedia("review_required"),
-    ).not.toThrow();
-    expect(() =>
-      assertStoryboardApprovedForMedia("continuity_warning"),
-    ).not.toThrow();
-    let error: unknown;
-    try {
-      assertStoryboardApprovedForMedia("draft");
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(ProjectAssetTaskError);
-    expect(error).toMatchObject({ status: 409 });
-  });
-
   it("compiles only the static first-frame state without future motion", () => {
     const prompt = compileStoryboardEventBlueprint(
       "保持克制",

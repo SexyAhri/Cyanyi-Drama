@@ -347,18 +347,27 @@ async function loadApprovedManuscriptNotes(input: {
       scopeType: "manuscript",
       scopeId: { in: input.manuscripts.map((manuscript) => manuscript.id) },
       deliverableType: "story_bible",
-      status: { in: ["approved", "locked"] },
+      status: { in: ["draft", "review", "approved", "locked"] },
       supersededAt: null,
     },
     orderBy: [{ version: "desc" }, { updatedAt: "desc" }],
-    select: { scopeId: true, payload: true },
+    select: { id: true, status: true, scopeId: true, payload: true },
   });
+  const pending = deliverables.filter(item => item.status === "draft" || item.status === "review");
+  const completed = pending.length ? await prisma.workflowArtifact.findMany({
+    where: { artifactType: "manuscript.dossier", refId: { in: [...new Set(pending.map(item => item.scopeId))] },
+      run: { userId: input.userId, projectId: input.projectId, workflowType: "manuscript-analysis", status: "succeeded" } },
+    select: { refId: true, payload: true },
+  }) : [];
+  const completedIds = new Map(completed.map(item => [asRecord(item.payload)?.deliverableId, item.refId]));
   const manuscriptsById = new Map(
     input.manuscripts.map((manuscript) => [manuscript.id, manuscript]),
   );
 
   for (const deliverable of deliverables) {
     if (notes.has(deliverable.scopeId)) continue;
+    if ((deliverable.status === "draft" || deliverable.status === "review")
+        && completedIds.get(deliverable.id) !== deliverable.scopeId) continue;
     const manuscript = manuscriptsById.get(deliverable.scopeId);
     const payload = asRecord(deliverable.payload);
     if (

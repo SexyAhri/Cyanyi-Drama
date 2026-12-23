@@ -483,7 +483,7 @@ export function CanvasInspector({
                       disabled={busy || !panel}
                       onClick={onLipSync}
                     >
-                      {t("审核配音与口型", "Review lip sync")}
+                      {t("生成口型", "Generate lip sync")}
                     </Button>
                   </>
                 )}
@@ -597,7 +597,7 @@ export function CanvasInspector({
           >
             {inheritedMedia
               ? t("重新生成新版本", "Generate a new version")
-              : t("审核并生成", "Review and generate")}
+              : t("生成", "Generate")}
           </Button>
         )}
       </footer>

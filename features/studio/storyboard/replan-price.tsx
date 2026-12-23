@@ -25,8 +25,8 @@ export function textModelPrice(model: StudioModelOption, prices: ModelPriceEntry
     : "每百万 Token · 输入 ¥" + formatAmount(input.unitPrice) + " · 输出 ¥" + formatAmount(output.unitPrice);
 }
 
-export function ReplanPrice({ model, locale, review }: {
-  model: StudioModelOption; locale: StudioLocale; review: boolean;
+export function ReplanPrice({ model, locale }: {
+  model: StudioModelOption; locale: StudioLocale;
 }) {
   const [prices, setPrices] = useState<ModelPriceEntry[]>();
   const en = locale === "en";
@@ -46,7 +46,6 @@ export function ReplanPrice({ model, locale, review }: {
         {prices ? textModelPrice(model, prices, locale) : en ? "Loading price…" : "正在读取单价…"}
       </span>
       <span className="block">
-        {review && (en ? "Extra AI review enabled. " : "已开启追加 AI 审核。")}
         {en ? "Replanning may use multiple requests. The total depends on usage."
           : "重新拆镜可能多次调用模型，费用按实际用量结算。"}
       </span>

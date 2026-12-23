@@ -60,7 +60,6 @@ import { shotDialogue } from "../shots/shot-view-model";
 import { AddShotDialog } from "./add-shot-dialog";
 import { PanelEditorDialog } from "./panel-editor-dialog";
 import { PromptText } from "../writing/script-editor";
-import { DirectorReviewPanel } from "./director-review-panel";
 import { StoryboardProgressPanel } from "./storyboard-progress-panel";
 import { StoryboardHistory } from "./storyboard-history";
 import { ReplanPrice } from "./replan-price";
@@ -118,7 +117,6 @@ export function StoryboardWorkspace({
   const [isLoading, setIsLoading] = useState(() => !peekStudioCache(cacheUrl));
   const [isActing, setIsActing] = useState(false);
 
-  const [reviewStoryboard, setReviewStoryboard] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [replanConfirmOpen, setReplanConfirmOpen] = useState(false);
   const analysisModel = models.find(item => item.id === analysisModelId);
@@ -264,7 +262,6 @@ export function StoryboardWorkspace({
           locale: locale === "en" ? "en" : "zh",
           channelId: model.channelId,
           model: model.modelId,
-          options: { reviewStoryboard },
         },
       );
       toast.success(result.reused ? copy.workflowReused : copy.workflowStarted);
@@ -307,7 +304,7 @@ export function StoryboardWorkspace({
     );
     const result = await saveStudioStoryboard(projectId, episode.id, {
       expectedVersion: existing?.version ?? null,
-      status: existing?.status ?? "review_required",
+      status: existing?.status ?? "ready",
       sourceHash: existing?.sourceHash ?? null,
       panels: [
         ...panels,
@@ -372,14 +369,13 @@ export function StoryboardWorkspace({
     }
   }
 
-  async function changeShots(action: "merge" | "split" | "approve") {
+  async function changeShots(action: "merge" | "split") {
     if (!data?.storyboard || !selectedPanel || isActing) return;
     const panelId = selectedPanel.id;
     const index = panels.indexOf(selectedPanel);
     const changed =
       action === "merge" ? panels.slice(index, index + 2) : [selectedPanel];
     if (
-      action !== "approve" &&
       changed.some(
         (panel) =>
           panel.videoAssetId ||
@@ -405,15 +401,10 @@ export function StoryboardWorkspace({
     const next =
       action === "split"
         ? splitStoryboardPanel(panels, panelId)
-        : action === "merge"
-          ? mergeStoryboardPanelWithNext(panels, panelId)
-          : panels;
+        : mergeStoryboardPanelWithNext(panels, panelId);
     if (!next) return;
     try {
-      await savePanels(
-        next,
-        action === "approve" ? "ready" : "review_required",
-      );
+      await savePanels(next, "ready");
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : copy.actionFailed);
     }
@@ -484,27 +475,14 @@ export function StoryboardWorkspace({
             </Button>
           )}
         {models.length > 0 ? (
-          <>
-            <ModelSelect
-              models={models}
-              value={analysisModelId}
-              onChange={onAnalysisModelChange}
-              placeholder={locale === "en" ? "Director model" : "拆镜模型"}
-              className="w-44"
-              disabled={isActing || progressActive}
-            />
-            <label className="flex items-center gap-1.5 text-xs">
-              <input
-                type="checkbox"
-                checked={reviewStoryboard}
-                disabled={isActing || progressActive}
-                onChange={(event) => setReviewStoryboard(event.target.checked)}
-              />
-              {locale === "en"
-                ? "Extra AI review (uses credits)"
-                : "追加 AI 审核（消耗额度）"}
-            </label>
-          </>
+          <ModelSelect
+            models={models}
+            value={analysisModelId}
+            onChange={onAnalysisModelChange}
+            placeholder={locale === "en" ? "Director model" : "拆镜模型"}
+            className="w-44"
+            disabled={isActing || progressActive}
+          />
         ) : (
           <Button size="sm" variant="outline" onClick={onConfigure}>
             {locale === "en" ? "Configure AI model" : "配置拆镜模型"}
@@ -549,28 +527,8 @@ export function StoryboardWorkspace({
           </Button>
         )}
       </header>
-      {!showProgress && (gap || data?.storyboard?.status === "director_review_required") && (
-        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b py-2 text-xs">
-          {gap ?? (locale === "en"
-            ? "Check timing and dialogue, or try the shot now."
-            : "建议核对时长和对白，也可直接试拍。")}
-          {data?.storyboard?.status === "director_review_required" && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isActing || progressActive}
-              onClick={() => void changeShots("approve")}
-            >
-              {locale === "en" ? "Mark reviewed" : "标记已核对"}
-            </Button>
-          )}
-        </div>
-      )}
-      {!showProgress && (
-        <DirectorReviewPanel
-          value={selectedPanel?.actingNotes?.directorReview}
-          locale={locale}
-        />
+      {!showProgress && gap && (
+        <div className="shrink-0 border-b py-2 text-xs">{gap}</div>
       )}
 
       <div className="min-w-0 pt-4 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col xl:overflow-hidden">
@@ -693,7 +651,7 @@ export function StoryboardWorkspace({
             </AlertDialogTitle>
             <AlertDialogDescription>
             {replanConfirmOpen && analysisModel && (
-              <ReplanPrice model={analysisModel} locale={locale} review={reviewStoryboard} />
+              <ReplanPrice model={analysisModel} locale={locale} />
             )}
               <span className="mt-2 block">
                 {locale === "en"

@@ -261,7 +261,6 @@ export async function createStoryboardPanelImageTask(input: {
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
   if (!await shotBindingsCurrent(input, panel.worldContextJson))
     throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
-  assertStoryboardApprovedForMedia(panel.storyboard.status);
   const prompt =
     input.prompt?.trim() ||
     panel.imagePrompt?.trim() ||
@@ -412,7 +411,6 @@ export async function createStoryboardPanelVideoTask(input: {
   if (!panel) throw new ProjectAssetTaskError("分镜格不存在", 404);
   if (!await shotBindingsCurrent(input, panel.worldContextJson))
     throw new ProjectAssetTaskError("关联资产已更名或替换，请先核对分镜资产。", 409);
-  assertStoryboardApprovedForMedia(panel.storyboard.status);
   const productionConfiguration = await resolveProductionRequestConfiguration(input.userId, input);
   assertPreviewConfiguration(productionConfiguration, input.previewConfigurationHash);
   const rawBasePrompt =
@@ -1414,15 +1412,6 @@ function formatReferenceScopes(scopes: unknown[]) {
   return groups.size
     ? Array.from(groups, ([rule, names]) => `${[...names].join("、")}：${rule}。`)
     : ["沿用参考图的外观与空间布局，姿态和光线以本镜为准。"];
-}
-
-export function assertStoryboardApprovedForMedia(status: string) {
-  if (["ready", "review_required", "continuity_warning", "director_review_required"].includes(status))
-    return;
-  throw new ProjectAssetTaskError(
-    `分镜尚未完成，不能生成媒体（当前状态：${status}）`,
-    409,
-  );
 }
 
 function compileStoryboardImageVisualProfile(item: StoryboardProductionDesign["visualProfiles"][number], frame: string) {

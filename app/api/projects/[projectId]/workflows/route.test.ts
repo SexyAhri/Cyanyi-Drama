@@ -50,6 +50,15 @@ beforeEach(() => {
 });
 
 describe("project workflow template settings", () => {
+  it("rejects new frame review workflows before any task is queued", async () => {
+    const response = await POST(request({
+      workflowType: "storyboard-video-review", episodeId: "episode",
+      steps: [{ key: "review_storyboard_video", type: "review_storyboard_video" }],
+    }), { params: Promise.resolve({ projectId: "project" }) });
+    expect(response.status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
   it("includes the selected shot and the account's text settings in the preview hash", async () => {
     const body = { workflowType: "story-to-script", episodeId: "episode", targetType: "storyboard_panel", targetId: "shot" };
     const submit = () => POST(request(body), { params: Promise.resolve({ projectId: "project" }) });

@@ -59,7 +59,7 @@ export async function POST(request: Request, context: Context) {
     where: { episodeId },
   });
   if (!canvas || canvas.revision !== input.revision)
-    return reply({ message: "画布版本已变化，请重新审核并保存后生成" }, 409);
+    return reply({ message: "画布版本已变化，请保存后重新生成" }, 409);
   const document = canvasDocumentSchema.safeParse(canvas.document);
   if (!document.success) return reply({ message: "画布数据无效" }, 400);
   const node = document.data.nodes.find((item) => item.id === input.nodeId);

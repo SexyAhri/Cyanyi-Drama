@@ -35,21 +35,21 @@ describe("direct storyboard submission", () => {
   });
 
   it("organizes a saved script and builds its scenes in order in one owned workflow", async () => {
-    await startEpisodeProductionWorkflow({ ...input, options: { reviewStoryboard: true } });
+    await startEpisodeProductionWorkflow(input);
     expect(mocks.episode.mock.calls[0][0].where).toEqual({ id: "e", projectId: "p", project: { userId: "u" } });
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.create.mock.calls[0][0]).toMatchObject({
       workflowType: "script-to-storyboard",
-      input: { reviewStoryboard: true },
       steps: [
         { type: "organize_production_script" },
-        { type: "build_scene_storyboard", dependsOn: ["organize_production_script"], input: { reviewStoryboard: true } },
+        { type: "build_scene_storyboard", dependsOn: ["organize_production_script"] },
       ],
     });
+    expect(mocks.create.mock.calls[0][0].input).not.toHaveProperty("reviewStoryboard");
     expect(mocks.enqueue).toHaveBeenCalledOnce();
   });
 
-  it("skips organizing structured scripts and leaves review off by default", async () => {
+  it("goes straight to shot generation for a structured script", async () => {
     const screenplay = JSON.stringify({ clipId: "c", originalText: episode.novelText, scenes: [{
       sceneNumber: 1, heading: { intExt: "INT", location: "家", time: "夜" }, characters: ["甲"],
       description: "玄关", content: [{ type: "dialogue", character: "甲", lines: "你回来了。" }],
@@ -58,7 +58,7 @@ describe("direct storyboard submission", () => {
     mocks.create.mockResolvedValue({ workflow, reused: true });
     await startEpisodeProductionWorkflow(input);
     expect(mocks.create.mock.calls[0][0].steps).toMatchObject([
-      { type: "build_scene_storyboard", input: { reviewStoryboard: false } },
+      { type: "build_scene_storyboard" },
     ]);
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });

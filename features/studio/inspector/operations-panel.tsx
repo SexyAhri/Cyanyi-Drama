@@ -1182,7 +1182,7 @@ function OperationRow({
             <p className="mt-1 text-xs text-muted-foreground">
               {locale === "en"
                 ? "Output uses older settings"
-                : "产物使用旧配置，需要复核"}
+                : "产物使用旧配置"}
             </p>
           ) : null}
         </div>
@@ -1222,9 +1222,8 @@ function OperationRow({
         {(
           item.kind === "task"
             ? ["succeeded", "failed", "canceled"].includes(status)
-            : ["succeeded", "failed", "blocked", "canceled"].includes(
-                item.workflow.status,
-              )
+            : item.workflow.workflowType !== "storyboard-video-review" &&
+              ["succeeded", "failed", "blocked", "canceled"].includes(item.workflow.status)
         ) ? (
           <Action
             disabled={busy}

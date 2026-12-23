@@ -239,7 +239,6 @@ export async function startEpisodeProductionWorkflow(input: {
     locale: input.locale,
     ...(input.operation === "start_original_episode_generation" ? { instructions: input.request?.slice(0, 8000) ?? "" } : {}),
     fillMissingVoiceDesign: combined || input.options?.fillMissingVoiceDesign === true,
-    reviewStoryboard: input.options?.reviewStoryboard === true,
     ...(input.operation === "start_episode_adaptation"
       ? resolveAdaptationOptions(input.options, input.request)
       : {}),

@@ -995,7 +995,7 @@ export async function saveStudioStoryboard(
 export async function startStudioStoryboardWorkflow(
   projectId: string,
   episodeId: string,
-  input: { locale: "en" | "zh"; channelId?: string; model?: string; options?: { reviewStoryboard?: boolean } },
+  input: { locale: "en" | "zh"; channelId?: string; model?: string },
 ) {
   return request<{ workflow: WorkflowRunSummary; reused: boolean }>(
     `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard`,
@@ -1107,14 +1107,6 @@ export async function designStudioPanelPrompt(
       method: "POST",
       signal,
     },
-  );
-}
-
-export async function reviewStudioPanelVideo(projectId: string, episodeId: string, panelId: string,
-  input: { channelId: string; model: string; locale: "zh" | "en" }, signal?: AbortSignal) {
-  return submitPanelAnalysis<import("@/lib/media/visual-review-contract").VideoVisualReviewResult & { workflowId: string }>(
-    `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/${encodeURIComponent(panelId)}/prompt-design`,
-    { method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, kind: "video", action: "review-video", async: true }) },
   );
 }
 

@@ -3,7 +3,7 @@ import { withModelBilling } from "@/lib/billing/context";
 import { BillingError } from "@/lib/billing/errors";
 import { submitBatchItems } from "@/lib/media/batch-submission";
 import {
-  assertStoryboardApprovedForMedia, createProjectImageTask, createStoryboardPanelImageTask,
+  createProjectImageTask, createStoryboardPanelImageTask,
   createStoryboardPanelVideoTask, ProjectAssetTaskError,
 } from "@/lib/media/project-asset-tasks";
 import { preflightStoryboardBatch } from "@/lib/media/storyboard-batch-preflight";
@@ -22,7 +22,7 @@ export function productionError(error: unknown, locale: string) {
 type Action = { choiceId: string; revision: string; approval?: string };
 
 export async function prepareDirectorStep(scope: ProductionScope, action: Action) {
-  const { plan, defaults, batch, shots, boardStatus, snapshots } = await loadDirectorProduction(scope);
+  const { plan, defaults, batch, shots, snapshots } = await loadDirectorProduction(scope);
   const { userId, projectId, episodeId, locale } = scope;
   const en = locale === "en";
   const { next } = plan;
@@ -42,7 +42,6 @@ export async function prepareDirectorStep(scope: ProductionScope, action: Action
   let { amount, requests, seconds } = choice;
   const items = shots.map(shot => ({ panelId: shot.id, previewConfigurationHash: "", previewRequestHash: "" }));
   if (next === "video" || next === "image") {
-    assertStoryboardApprovedForMedia(boardStatus ?? "draft");
     const preflight = await priced(() => preflightStoryboardBatch({ ...mediaInput, kind: next, mode: "reference", items }));
     amount = preflight.quota.estimatedCredits;
     requests = preflight.requestCount;

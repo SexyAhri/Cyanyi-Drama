@@ -9,14 +9,13 @@ import { quoteProductionRequests } from "./director-production-prices";
 import { prepareDirectorStep } from "./director-production";
 
 const stores = vi.hoisted(() => ({
-  episode: vi.fn(), board: vi.fn(), activities: vi.fn(), tasks: vi.fn(), channels: vi.fn(), mediaAssets: vi.fn(),
+  episode: vi.fn(), board: vi.fn(), activities: vi.fn(), tasks: vi.fn(), channels: vi.fn(),
   bindings: vi.fn(), settings: vi.fn(), preflight: vi.fn(), image: vi.fn(), video: vi.fn(), workflow: vi.fn(),
 }));
 vi.mock("@/lib/server/prisma", () => ({ prisma: {
   episode: { findFirst: stores.episode }, channel: { findMany: stores.channels },
   workflowRun: { findFirst: stores.activities }, mediaTask: { findMany: stores.tasks },
   assetReference: { findMany: async () => [] },
-  mediaAsset: { findMany: stores.mediaAssets },
 } }));
 vi.mock("@/lib/settings/runtime-store", () => ({ loadProjectMediaDefaults: async () => DEFAULT_RUNTIME_SETTINGS }));
 vi.mock("@/lib/production-configuration/store", () => ({ resolveProductionConfiguration: stores.settings, ConfigurationError: class extends Error {} }));
@@ -56,7 +55,6 @@ beforeEach(() => {
   stores.board.mockResolvedValue({ status: "ready", version: 1, panels: [panel("0", true), panel("1")] });
   stores.activities.mockResolvedValue(null);
   stores.tasks.mockResolvedValue([]);
-  stores.mediaAssets.mockResolvedValue([]);
   stores.channels.mockResolvedValue([{ id: "channel", name: "自用", protocol: "openai-compatible",
     models: [{ id: "binding", modelId: "custom", capabilitiesJson: "{}" }] }]);
   stores.bindings.mockResolvedValue({ models: [price("default", "0.2")] });
@@ -66,43 +64,23 @@ beforeEach(() => {
 });
 
 describe("director plan", () => {
-  it("allows an empty shot after the first reference is selected but blocks an outdated board", async () => {
-    const panels = [{ ...panel("0"), status: "stale" }];
-    stores.board.mockResolvedValueOnce({ status: "ready", version: 1, panels });
-    const { plan } = await loadDirectorProduction(scope);
-    expect(plan).toMatchObject({ next: "image", targets: ["0"] });
-    expect(plan.reviewOnly).toBeUndefined();
-    expect(stores.mediaAssets).not.toHaveBeenCalled();
-    stores.board.mockResolvedValueOnce({ status: "stale", version: 1, panels });
-    const blocked = (await loadDirectorProduction(scope)).plan;
-    expect(blocked).toMatchObject({ reviewOnly: "stale", choices: [] });
-    expect(blocked.steps.find(step => step.stage === "board")?.done).toBe(false);
-  });
-  it("requires review even at the goal when a chosen image is outdated and accepts its fresh replacement", async () => {
+  it.each(["stale", "director_review_required", "review_required"])(
+    "continues to generation for a saved board with historical status %s",
+    async status => {
+      const panels = [{ ...panel("0"), status: "stale" }];
+      stores.board.mockResolvedValueOnce({ status, version: 1, panels });
+      const { plan } = await loadDirectorProduction(scope);
+      expect(plan).toMatchObject({ next: "image", targets: ["0"] });
+      expect(plan.choices).toHaveLength(1);
+      expect(plan.reviewOnly).toBeUndefined();
+      expect(plan.steps.find(step => step.stage === "board")?.done).toBe(true);
+    },
+  );
+  it("continues to the next missing video when an adopted image has older sources", async () => {
     stores.board.mockResolvedValue({ status: "ready", version: 1, panels: [{ ...panel("0", true), status: "stale" }] });
-    stores.mediaAssets.mockResolvedValueOnce([{ id: "selected", metadataJson: '{"productionConfigurationStale":{"reason":"referenced_asset_changed"}}' }]);
-    const { plan } = await loadDirectorProduction(scope);
-    expect(stores.mediaAssets).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: { in: ["selected"] }, task: { userId: "owner", projectId: "project" } },
-    }));
-    expect(plan).toMatchObject({ reviewOnly: "stale", choices: [] });
-    expect(plan.steps.at(-1)).toMatchObject({ stage: "image", done: false, reviewId: "0" });
-    stores.board.mockResolvedValue({ status: "ready", version: 1, panels: [{ ...panel("0"), imageAssetId: "new", status: "stale" }] });
-    stores.mediaAssets.mockResolvedValue([{ id: "new", metadataJson: "{}" }]);
-    const fresh = (await loadDirectorProduction(scope)).plan;
-    expect(fresh.reviewOnly).toBeUndefined();
-    expect(fresh.steps.every(step => step.done)).toBe(true);
-    expect((await loadDirectorProduction({ ...scope, goal: "video" })).plan.next).toBe("video");
-  });
-  it("only checks selected video segments when video is part of the goal", async () => {
-    stores.board.mockResolvedValue({ status: "ready", version: 1, panels: [{ ...panel("0", true), status: "stale",
-      videoSegments: [{ videoAssetId: "segment" }] }] });
-    stores.mediaAssets.mockResolvedValue([{ id: "selected", metadataJson: null },
-      { id: "segment", metadataJson: '{"productionConfigurationStale":{"fields":["asset.prop"]}}' }]);
-    expect((await loadDirectorProduction(scope)).plan.reviewOnly).toBeUndefined();
     const { plan } = await loadDirectorProduction({ ...scope, goal: "video" });
-    expect(plan.reviewOnly).toBe("stale");
-    expect(plan.steps.at(-1)).toMatchObject({ stage: "video", done: false, reviewId: "0" });
+    expect(plan.next).toBe("video");
+    expect(plan.reviewOnly).toBeUndefined();
   });
   it("stops at the requested stage and separates empty, pending and selected shots", () => {
     expect(requestedGoal("帮我把第 3 集制作到分镜图片完成，视频先不要生成")).toBe("image");

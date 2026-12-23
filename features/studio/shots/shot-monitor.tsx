@@ -31,7 +31,6 @@ type ShotMonitorProps = ComponentProps<typeof ShotCandidateGrid> & {
   kind: ShotMediaKind;
   panel: StudioStoryboardPanel;
   frameUrl?: string | null;
-  reviewSuggested: boolean;
   uploading: boolean;
   onUpload: () => void;
 };
@@ -42,7 +41,6 @@ export function ShotMonitor({
   frameUrl,
   uploading,
   onUpload,
-  reviewSuggested,
   ...history
 }: ShotMonitorProps) {
   const {
@@ -275,8 +273,8 @@ export function ShotMonitor({
       {current?.configurationStale && (
         <p className="text-xs text-status-warning">
           {en
-            ? "Older source or settings. Review this version before using it."
-            : "此版本使用旧素材或设置，选用前请复核。"}
+            ? "This version uses older sources or settings."
+            : "此版本使用旧素材或设置。"}
         </p>
       )}
       {versions.length > 1 && (
@@ -315,14 +313,6 @@ export function ShotMonitor({
             </button>
           ))}
         </div>
-      )}
-
-      {reviewSuggested && (
-        <p className="text-xs text-status-warning">
-          {en
-            ? "Storyboard has review notes. You can still try this shot."
-            : "分镜设计中有待复核建议，可继续试拍。"}
-        </p>
       )}
     </section>
   );

@@ -40,7 +40,6 @@ export const storyPackageRequest = {
 export const studioProductionOptionsSchema = z.object({
   discussionOnly: z.boolean().optional(),
   fillMissingVoiceDesign: z.boolean().optional(),
-  reviewStoryboard: z.boolean().optional(),
   storySetup: storySetupSchema.nullable().optional(),
   adaptationMode: z
     .enum(["faithful", "polish", "drama", "custom"])

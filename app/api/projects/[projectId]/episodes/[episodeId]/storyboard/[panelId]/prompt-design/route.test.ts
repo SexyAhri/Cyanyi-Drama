@@ -6,10 +6,10 @@ vi.mock("@/lib/queue/workflow-queue", () => ({ enqueueWorkflowJob: mocks.enqueue
 vi.mock("@/lib/workflow/store", () => ({ createOrReuseWorkflowRun: mocks.create, getWorkflowRun: mocks.get }));
 import { POST } from "./route";
 const context = { params: Promise.resolve({ projectId: "project", episodeId: "episode", panelId: "panel" }) };
-const body = { channelId: "channel", model: "vision", kind: "video", action: "review-video" };
+const body = { channelId: "channel", model: "vision", kind: "video", action: "design" };
 const call = (input: unknown) => POST(new Request("http://localhost/test", { method: "POST", body: JSON.stringify(input) }), context);
-beforeEach(() => { vi.clearAllMocks(); mocks.create.mockResolvedValue({ workflow: { id: "run" }, reused: false }); mocks.get.mockResolvedValue({ status: "succeeded", output: { review: { summary: "sample only" }, trace: {} } }); });
-describe("prompt design and visual diagnosis API", () => {
+beforeEach(() => { vi.clearAllMocks(); mocks.create.mockResolvedValue({ workflow: { id: "run" }, reused: false }); mocks.get.mockResolvedValue({ status: "succeeded", output: { design: { prompt: "雨中停步", designNotes: [], continuitySafeguards: [] }, trace: {} } }); });
+describe("prompt design API", () => {
   it("rejects client URLs, snapshots and unknown fields before creating a task", async () => {
     for (const field of ["capturedContext", "imageUrls", "videoAssetId"]) expect((await call({ ...body, [field]: "foreign" })).status).toBe(400);
     expect(mocks.create).not.toHaveBeenCalled();
@@ -52,13 +52,12 @@ describe("prompt design and visual diagnosis API", () => {
     expect((await call({ ...request, currentPrompt: "  雪🌨中停步  " })).status).toBe(409);
     expect(mocks.enqueue).toHaveBeenCalledOnce();
   });
-  it("forbids video settings on keyframe edits and all edit options on diagnosis", async () => {
+  it("forbids video settings on keyframe edits", async () => {
     expect((await call({ ...video, kind: "image", videoOptions })).status).toBe(400);
     const still = { ...video, kind: "image", videoOptions: { ...videoOptions, target: undefined } };
     expect((await call({ ...still, mode: "first-last" })).status).toBe(400);
     expect((await call({ ...still, videoOptions: { ...still.videoOptions, style: "timeline" } })).status).toBe(400);
     expect((await call({ ...still, videoOptions: { ...still.videoOptions, selection: { start: 4, end: 6 } } })).status).toBe(400);
-    expect((await call({ ...video, action: "review-video", videoOptions })).status).toBe(400);
     expect(mocks.create).not.toHaveBeenCalled();
   });
   it("reuses an identical task without replacing another draft with a stale result", async () => {
@@ -69,10 +68,18 @@ describe("prompt design and visual diagnosis API", () => {
     expect((await call({ ...request, videoOptions: { ...videoOptions, style: "timeline" } })).status).toBe(409);
     expect(mocks.enqueue).not.toHaveBeenCalled();
   });
-  it("creates an owner-scoped, explicit diagnosis without automatic paid retries", async () => {
-    expect((await call(body)).status).toBe(200);
-    expect(mocks.create.mock.calls[0][0]).toMatchObject({ userId: "owner", projectId: "project", episodeId: "episode", targetId: "panel", workflowType: "storyboard-video-review", steps: [{ type: "review_storyboard_video", retryable: false, maxAttempts: 1 }] });
+  it("returns a candidate from an owner-scoped prompt design task", async () => {
+    const response = await call(body);
+    expect(response.status).toBe(200);
+    expect(mocks.create.mock.calls[0][0]).toMatchObject({ userId: "owner", projectId: "project", episodeId: "episode", targetId: "panel",
+      workflowType: "storyboard-prompt-design", steps: [{ type: "design_storyboard_media_prompt", retryable: true, maxAttempts: 3 }] });
+    expect(await response.json()).toMatchObject({ design: { prompt: "雨中停步" }, workflowId: "run" });
     expect(mocks.enqueue).toHaveBeenCalledOnce();
+  });
+  it("rejects a new frame diagnosis before queueing anything", async () => {
+    expect((await call({ ...body, action: "review-video" })).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
   it("returns accepted task identity immediately for background polling", async () => {
     const response = await call({ ...body, async: true });

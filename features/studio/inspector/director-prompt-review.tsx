@@ -24,8 +24,8 @@ export function DirectorPromptReview({
         <p className="flex items-start gap-2 leading-5 text-muted-foreground">
           <CheckCheck className="mt-0.5 size-3.5 shrink-0" />
           {t(
-            "草稿已更新，可回到画布审核生成。",
-            "Draft updated. Review it in the canvas before generating.",
+            "草稿已更新，可回到画布生成。",
+            "Draft updated. You can generate from the canvas.",
           )}
         </p>
       )}

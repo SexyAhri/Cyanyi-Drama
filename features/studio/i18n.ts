@@ -275,7 +275,7 @@ const copy = {
     shotUsePair: "切换到首尾帧",
     shotOpenFrames: "去制作首帧",
     shotUseFrame: "选为首帧",
-    shotOlderFrame: "此图使用旧素材或设置，选用前请复核。",
+    shotOlderFrame: "此图使用旧素材或设置。",
     shotChecking: "正在检查生成参数…",
     shotQuotedPrice: "预计冻结 ¥{amount}",
     shotNoQuote: "暂无报价",

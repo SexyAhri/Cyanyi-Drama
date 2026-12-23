@@ -13,6 +13,15 @@ const fresh = () => ({ ...mergeProductionConfigurations([{ sound: { music: "off"
 const prior = () => ({ id: "old", userId: "user", projectId: "p", targetId: "p", workflowType: "production", status: "succeeded", updatedAt: "2026-10-13", input: { productionConfiguration: { ...fresh(), sound: { ...fresh().sound, music: "designed" } }, concurrency: 8, instructions: "Keep source facts" }, steps: [{ id: "old-step", key: "design", type: "design_asset_visual", input: { targetId: "asset" }, dependsOn: [], artifactTypes: [], maxAttempts: 3, retryable: true, status: "succeeded", output: { cached: true } }] });
 beforeEach(() => { vi.clearAllMocks(); mocks.get.mockImplementation(async (_user, id) => id === "old" ? prior() : null); mocks.resolve.mockResolvedValue(fresh()); mocks.create.mockResolvedValue({ workflow: { id: "new", status: "queued" }, reused: false }); });
 describe("new execution versions", () => {
+  it("keeps historical frame review records without creating a new review", async () => {
+    const old = prior();
+    mocks.get.mockResolvedValueOnce({ ...old, workflowType: "storyboard-video-review",
+      steps: [{ ...old.steps[0], type: "review_storyboard_video" }] });
+    await expect(regenerateWithPublishedConfiguration("user", { kind: "workflow", id: "old", preview: true }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
   it("previews the latest story asset concurrency and detects a change before submission", async () => {
     mocks.get.mockResolvedValue({ ...prior(), workflowType: "story-package-generation" });
     vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce({ ...DEFAULT_RUNTIME_SETTINGS, workflowConcurrency: 4 });

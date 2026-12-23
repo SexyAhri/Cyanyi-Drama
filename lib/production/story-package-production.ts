@@ -108,7 +108,7 @@ export async function seedPackageProduction(tx: Prisma.TransactionClient, input:
   if (active) throw new Error("本集正在制作，请完成或取消任务后再同步策划内容");
   const storyboardId = randomUUID();
   await tx.storyboard.create({ data: { id: storyboardId, projectId: input.projectId,
-    episodeId: episode.id, status: "director_review_required" } });
+    episodeId: episode.id, status: "ready" } });
   const limits = await projectShotRange(tx, input.userId, episode.project.config?.videoModel);
   const drafts = buildShotDrafts(input.story, input.deliverableId, limits);
   const registry = projectRegistry(episode.project);

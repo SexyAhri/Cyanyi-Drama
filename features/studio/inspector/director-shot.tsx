@@ -99,7 +99,7 @@ export function DirectorShot(props: DirectorToolProps) {
           { action, ...base, actor: actor || undefined, changes });
         if (result.saved) {
           invalidateStudioCache(url, true);
-          setNotice(action === "apply" ? en ? "Shot saved. Review the board before generating." : "已更新此镜，请复核分镜后再生成素材。"
+          setNotice(action === "apply" ? en ? "Shot saved." : "已更新此镜。"
             : en ? "Previous shot restored." : "已恢复修改前的镜头。");
           setReload(n => n+1);
           void onRefresh();
@@ -166,7 +166,7 @@ export function DirectorShot(props: DirectorToolProps) {
           {updatePrompt && <details><summary>{en ? "Video prompt changes" : "提示词变化"}</summary>
             <p className="whitespace-pre-wrap text-muted-foreground">{panel.videoPrompt}</p>
             <p className="whitespace-pre-wrap text-primary">+ {direction}</p></details>}
-          <p className="text-muted-foreground">{en ? "Only this shot changes. The board returns to review. Existing images and videos are kept." : "仅更新此镜，分镜将回到待复核。保留已生成的图片和视频，不重新出片。"}</p>
+          <p className="text-muted-foreground">{en ? "Only this shot changes. Existing images and videos are kept." : "仅更新此镜，已生成的图片和视频会保留。"}</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" onClick={reset}>{en ? "Discard" : "放弃改稿"}</Button>
             <Button size="sm" disabled={busy || !picked.length || picked.some(f => !draft[f].trim())} onClick={() => void run("apply")}>

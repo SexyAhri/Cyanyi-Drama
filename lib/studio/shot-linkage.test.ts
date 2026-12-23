@@ -229,7 +229,6 @@ describe("shot linkage write guards", () => {
     ["image", { imagePromptDesignJson: "{}" }, "ready", {}],
     ["video", { videoPromptDesignJson: "{}" }, "ready", {}],
     ["paired", { firstLastFramePromptDesignJson: "{}" }, "ready", {}],
-    ["stale", { status: "stale" }, "ready", {}],
     ["recreated", { worldContextJson: json({ assetBindings: { links: [{ ...actor, id: "retired" }] } }) }, "ready", {}],
     ["workflow", {}, "ready", { workflowRuns: [{ id: "job", episodeId: "ep1" }] }],
     ["project media", {}, "ready", { mediaTasks: [{ id: "render", episodeId: null }] }],
@@ -241,6 +240,15 @@ describe("shot linkage write guards", () => {
       await expect(applyLinkage(owner, { ...action(revision), mode })).rejects.toMatchObject({ status: 409 });
     expect(db.storyboard.updateMany).not.toHaveBeenCalled();
     expect(mocks.archive).not.toHaveBeenCalled();
+  });
+
+  it("allows changing references for a shot with older sources after showing the source change", async () => {
+    db.project.findFirst.mockResolvedValue(project(episode(1, [shot("one", { status: "stale" })])));
+    const { rows, revision } = await previewLinkage(owner);
+    expect(rows[0].blocked).toBeUndefined();
+    expect(rows[0].issues).toEqual(expect.arrayContaining([expect.objectContaining({ area: "source", message: "上游内容已变动" })]));
+    await applyLinkage(owner, action(revision));
+    expect(db.storyboardPanel.updateMany).toHaveBeenCalledOnce();
   });
 
   it("rejects expired previews, changed profiles and in-flight task changes before locking", async () => {

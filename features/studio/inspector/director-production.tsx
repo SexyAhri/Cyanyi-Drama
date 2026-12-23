@@ -173,7 +173,7 @@ function ProductionSteps({ episodeId, snapshot, instruction, locale, onTasks, on
             <span className={current ? "font-medium" : ""}>{stageCopy[step.stage][lang]}</span>
             {!!step.total && <span className="tabular-nums text-muted-foreground">{step.count}/{step.total}</span>}
             <span className="ml-auto text-muted-foreground">
-              {step.done ? en ? "Ready" : "已就绪" : step.pending ? (en ? "Review " : "待采用 ") + step.pending :
+              {step.done ? en ? "Ready" : "已就绪" : step.pending ? (en ? "To select " : "待采用 ") + step.pending :
                 current ? en ? "Current" : "当前步骤" : en ? "Pending" : "待处理"}
             </span>
             {(!!step.pending || step.stage === "source" && !step.done || current && !!plan.reviewOnly) &&
@@ -188,8 +188,8 @@ function ProductionSteps({ episodeId, snapshot, instruction, locale, onTasks, on
         ? en ? "This action is disabled." : "当前导演助手已停用该操作。"
         : plan.reviewOnly === "recovery"
         ? en ? "A previous job may already have reached the provider. Recover it in Tasks first." : "此前有失败请求可能已提交到上游，请先在任务栏核对或恢复，避免再次计费。"
-        : <>{en ? "Review existing or outdated shots before continuing." : "已有分镜或素材需要复核。"}
-            <Button size="xs" variant="link" onClick={() => inspect("board")}>{en ? "Review storyboard" : "检查分镜设计"}<ArrowUpRight /></Button>
+        : <>{en ? "This episode already has shots." : "本集已有分镜。"}
+            <Button size="xs" variant="link" onClick={() => inspect("board")}>{en ? "Open storyboard" : "打开分镜"}<ArrowUpRight /></Button>
           </>}</p>}
       {next === "assets" && plan.missingAssets.length > 0 && <p className="text-muted-foreground">
         {en ? "Missing references · " : "待补参考图 · "}{plan.missingAssets.join("、")}</p>}

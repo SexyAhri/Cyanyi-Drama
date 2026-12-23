@@ -86,12 +86,18 @@ export async function adaptEpisodeSource(input: {
   const condensed = original.content.length > SOURCE_CHUNK_CHARS;
   const sourceText = condensed ? await condenseAdaptationSource({ ...input, source: original.content, onProgress: undefined }) : original.content;
   const dossier = original.manuscriptId ? await prisma.$queryRaw<Array<{ id: string; summary: Prisma.JsonValue }>>(Prisma.sql`
-    SELECT id, payload->'summary' AS summary FROM production_deliverables
-    WHERE project_id = ${input.projectId} AND user_id = ${input.userId} AND scope_id = ${original.manuscriptId}
-      AND status IN ('approved', 'locked') AND superseded_at IS NULL
-      AND payload->>'packageFormat' = 'cyanyi-manuscript-dossier-v1'
-      AND payload->>'sourceHash' = ${original.manuscript?.sourceHash ?? ""}
-    ORDER BY version DESC LIMIT 1`) : [];
+    SELECT d.id, d.payload->'summary' AS summary FROM production_deliverables d
+    WHERE d.project_id = ${input.projectId} AND d.user_id = ${input.userId} AND d.scope_id = ${original.manuscriptId}
+      AND d.scope_type = 'manuscript' AND d.deliverable_type = 'story_bible' AND d.superseded_at IS NULL
+      AND d.payload->>'packageFormat' = 'cyanyi-manuscript-dossier-v1'
+      AND d.payload->>'sourceHash' = ${original.manuscript?.sourceHash ?? ""}
+      AND (d.status IN ('approved', 'locked') OR (d.status IN ('draft', 'review') AND EXISTS (
+        SELECT 1 FROM workflow_artifacts a JOIN workflow_runs r ON r.id = a.run_id
+        WHERE a.artifact_type = 'manuscript.dossier' AND a.payload->>'deliverableId' = d.id
+          AND r.user_id = d.user_id AND r.project_id = d.project_id AND r.target_id = d.scope_id
+          AND r.workflow_type = 'manuscript-analysis' AND r.status = 'succeeded'
+      )))
+    ORDER BY d.version DESC LIMIT 1`) : [];
   const targetDurationSeconds =
     episode.project.config?.episodeTargetDurationSeconds ??
     DEFAULT_EPISODE_TARGET_SECONDS;
@@ -111,7 +117,7 @@ export async function adaptEpisodeSource(input: {
           title: original.manuscript?.title ?? "",
           author: original.manuscript?.author ?? "",
           synopsis: original.manuscript?.synopsis ?? "",
-          approvedSourceNotes: dossier[0]?.summary ?? null,
+          sourceNotes: dossier[0]?.summary ?? null,
           policy: "全书资料用于人物和世界规则一致性；后续事件不得提前写入本集。当前集原文优先。",
         }),
         project_context: JSON.stringify({

@@ -268,8 +268,7 @@ export async function buildEpisodeStoryboard(
     {
       expectedVersion: existingStoryboard?.version ?? null,
       archivePrevious: true,
-      status:
-        director && !director.approved ? "director_review_required" : "ready",
+      status: "ready",
       sourceHash,
       preserveImagePrompts:
         !director && existingStoryboard?.sourceHash === sourceHash,

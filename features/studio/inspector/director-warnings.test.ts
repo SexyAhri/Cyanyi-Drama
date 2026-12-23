@@ -3,7 +3,7 @@ import type { StudioStoryboardPanel, WorkspaceSnapshot } from "../types";
 import { directorChecks } from "./director-warnings";
 
 const snapshot = { readiness: { assets: { total: 5, adopted: 4 }, episodes: {
-  first: { panels: 3, adoptedVideos: 1, voiceLines: 4, generatedVoices: 3, storyboard: true, storyboardApproved: false },
+  first: { panels: 3, adoptedVideos: 1, voiceLines: 4, generatedVoices: 3, storyboard: true },
 } } } as unknown as WorkspaceSnapshot;
 
 describe("director checks", () => {
@@ -22,9 +22,9 @@ describe("director checks", () => {
       expect.stringContaining("道具状态")]);
   });
 
-  it("locates missing audio, video, and board review in the right episode", () => {
+  it("locates missing audio and video in the right episode", () => {
     const findings = directorChecks({ snapshot, locale: "zh-CN", context: { stageId: "delivery", episodeId: "first" } }, []);
-    expect(findings.map(f => f.stage)).toEqual(["audio", "shots", "storyboard"]);
+    expect(findings.map(f => f.stage)).toEqual(["audio", "shots"]);
     expect(findings[1].text).toContain("2 个镜头");
     expect(directorChecks({ snapshot, locale: "zh-CN", context: { stageId: "delivery", episodeId: "other" } }, [])).toEqual([]);
     expect(directorChecks({ snapshot, locale: "zh-CN", context: { stageId: "assets", episodeId: "first" } }, [])[0].text)

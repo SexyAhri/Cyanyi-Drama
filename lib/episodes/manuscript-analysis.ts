@@ -208,7 +208,7 @@ export async function analyzeManuscript(input: {
   await hooks.assertActive();
   const deliverable = await createProductionDeliverable(input.userId, input.projectId, {
     department: "development", deliverableType: "story_bible", title: `${manuscript.title} · 原著改编资料`,
-    scopeType: "manuscript", scopeId: manuscript.id, payload: { ...payload },
+    scopeType: "manuscript", scopeId: manuscript.id, payload: { ...payload }, sourceAnalysisComplete: true,
     sourceRefs: [{ type: "manuscript", id: manuscript.id, sourceHash: manuscript.sourceHash }],
   });
   const result = { deliverableId: deliverable.id, chunkCount: chunks.length };

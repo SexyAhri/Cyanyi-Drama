@@ -107,9 +107,9 @@ export const PROMPT_CANARY_MANIFEST = {
   "director_shot:en":
     "917155b333a93295e1b420f24848616b34a0d3625badaaa87cdf0436d76b3177",
   "studio_workflow_agent:zh":
-    "49a6f0f050ff567aa7b28186612402aaad521d5a1fc1f6f6b0595c65d8bf5f42",
+    "ac20295642c9b1a325170d006fd80eeccca0e45cdf8634eba5005f82504c9fde",
   "studio_workflow_agent:en":
-    "6bde0443517593652fe791e88d5834d7c393e5e2922f6f7f87606cc9cc6fcba8",
+    "6c2a72d288c4ed1918b05b891c35359ffffda4b99911eb105be036a9bdbb2de2",
 } satisfies Record<CanaryKey, string>;
 
 export type PromptCanaryIssue = {

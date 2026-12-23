@@ -29,32 +29,6 @@ type Task = { id: string; targetId: string | null; status: string; kind: string;
   providerTaskId?: string | null; providerExecution?: { submissionStartedAt: Date | null } | null };
 const running = ["queued", "running", "canceling"];
 
-async function staleProductionStep({ userId, projectId, goal }: ProductionScope, boardStatus: string | undefined,
-  panels: StoryboardPanelRecord[]) {
-  if (goal === "script") return;
-  if (boardStatus === "stale") return { stage: "board" as const, reviewId: undefined };
-  if (goal !== "image" && goal !== "video") return;
-
-  // Even the first reference selection marks a panel stale. Adopting a fresh output
-  // does not reset that flag, so check the actual assets still selected for this goal.
-  const affected = panels.filter(p => p.status === "stale");
-  const images = affected.map(p => ({ stage: "image" as const, reviewId: p.id, id: p.imageAssetId }));
-  const videos = goal === "video" ? affected.flatMap(p =>
-    [p.videoAssetId, p.lipSyncAssetId, ...p.videoSegments.map(segment => segment.videoAssetId)]
-      .map(id => ({ stage: "video" as const, reviewId: p.id, id }))) : [];
-  const selected = [...images, ...videos].flatMap(item => item.id ? [{ ...item, id: item.id }] : []);
-  if (!selected.length) return;
-  const assets = await prisma.mediaAsset.findMany({
-    where: { id: { in: [...new Set(selected.map(item => item.id))] }, task: { userId, projectId } },
-    select: { id: true, metadataJson: true },
-  });
-  const fresh = new Set(assets.filter(asset => {
-    try { return !JSON.parse(asset.metadataJson || "{}").productionConfigurationStale; }
-    catch { return false; }
-  }).map(asset => asset.id));
-  return selected.find(item => !fresh.has(item.id));
-}
-
 async function referencedAssets({ userId, projectId }: ProductionScope, panels: StoryboardPanelRecord[], artStyle?: string) {
   if (!panels.length) return [];
   const [characters, locations, props, selectedProps] = await Promise.all([
@@ -183,17 +157,10 @@ export async function loadDirectorProduction(scope: ProductionScope) {
   const targets = text ? [episodeId] : [...batch.map(item => item.targetId), ...shots.map(item => item.id)];
   const targetLabels = [...batch.map(a => a.name), ...shots.map(s => String(s.panelIndex + 1))];
   const operation = next === "script" ? "start_script_organization" : "start_storyboard_generation";
-  const stale = await staleProductionStep(scope, board?.status, panels);
-  const reviewStep = stale && steps.find(step => step.stage === stale.stage);
-  if (reviewStep && stale) {
-    reviewStep.done = false;
-    reviewStep.reviewId = stale.reviewId;
-  }
   const unresolved = relevantTasks.some(task => task.status === "failed" &&
     (task.providerTaskId || task.providerExecution?.submissionStartedAt));
   const reviewOnly = unresolved ? "recovery" : text && !allowed(operation) ? "disabled"
-    : next === "script" && panels.length ? "alreadyPlanned"
-    : stale ? "stale" : undefined;
+    : next === "script" && panels.length ? "alreadyPlanned" : undefined;
   const agent = next === "script" ? configuration.agents.production_script_organizer ?? configuration.agents.production_script_organization
     : next === "board" ? configuration.agents.storyboard_director ?? configuration.agents.story_storyboard_planning : undefined;
   const prompts = next === "script" ? [source] : next === "board" ? episode.clips.map(c => c.screenplay ?? "")
@@ -210,5 +177,5 @@ export async function loadDirectorProduction(scope: ProductionScope) {
   const plan: ProductionPlan = { episodeId, steps, next, targets, targetLabels, choices: pricing.choices, reviewOnly, revision, activity,
     failedCount: relevantTasks.filter(task => task.status === "failed").length,
     missingAssets: refs.map(asset => asset.name), available: balance.available, budget: budget.remaining };
-  return { plan, defaults, batch, shots, boardStatus: board?.status, snapshots: pricing.snapshots };
+  return { plan, defaults, batch, shots, snapshots: pricing.snapshots };
 }

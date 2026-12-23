@@ -167,7 +167,7 @@ function ReviewList({ projectId, locale, target, director, panelId, onLocate, on
     {eligible.length > 0 && <div className="flex flex-wrap items-center gap-2">
       <p className="min-w-0 flex-[1_1_12rem] text-muted-foreground">
         {mode === "sync" ? en ? "Keep draft text. Add cues to future requests." : "保留原稿，外观提示用于后续生成。" : en ? "Update references only." : "仅修改关联和参考图槽位。"}
-        {adopted > 0 && (en ? " Keep " + adopted + " selected files for review." : "保留 " + adopted + " 份素材并标为待复核。")}
+        {adopted > 0 && (en ? " Keep " + adopted + " selected files." : "保留 " + adopted + " 份已选素材。")}
         {en ? " No generation or charges." : "不生成，不扣费。"}
       </p>
       <Button size="sm" type="button" disabled={!selected.length} onClick={() => void apply()}>
@@ -185,7 +185,7 @@ export function DirectorLinkage({ snapshot, context, locale, onLocate, onRefresh
 export function ReviewDialog({ onClose, ...props }: ReviewProps & { onClose: () => void }) {
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
-      <DialogHeader><DialogTitle>{props.locale === "en" ? "Review linked shots" : "核对关联镜头"}</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>{props.locale === "en" ? "Linked shot changes" : "镜头关联变更"}</DialogTitle></DialogHeader>
       <LinkageReview {...props} />
     </DialogContent>
   </Dialog>;
@@ -200,8 +200,8 @@ export function ShotLinkage({ panel, ...props }: Common & { panel: StudioStorybo
   if (!stale && !synced.length) return null;
   return <div className="mb-3 space-y-1 border-b pb-2 text-xs leading-5">
     <div className="flex flex-wrap items-center gap-2">
-      {stale && <span>{en ? "Upstream changes to review" : "上游已变更，需复核本镜"}</span>}
-      <Button type="button" variant="outline" size="xs" onClick={() => setOpen(true)}>{en ? "Check links" : "核对关联"}</Button>
+      {stale && <span>{en ? "Sources changed" : "上游内容已变更"}</span>}
+      <Button type="button" variant="outline" size="xs" onClick={() => setOpen(true)}>{en ? "View changes" : "查看变更"}</Button>
     </div>
     {!!synced.length && <details><summary className="cursor-pointer text-muted-foreground">{en ? "Synced cues" : "已同步外观提示"} · {synced.map(link => link.name).join("、")}</summary>
       {synced.map(link => <p key={link.kind + link.id}>{link.cue}</p>)}</details>}
