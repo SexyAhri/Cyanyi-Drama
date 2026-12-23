@@ -92,6 +92,21 @@ describe("retained management API boundaries", () => {
     );
     expect((await PUT(request(valid))).status).toBe(409);
   });
+  it("allows editing only the selected Agent in a scoped save", async () => {
+    const agentEdit = {
+      ...valid,
+      action: "publish",
+      section: "agents",
+      agentId: "studio_workflow_agent",
+      patch: { agents: { studio_workflow_agent: { temperature: 0.3 } } },
+    };
+    expect((await PUT(request(agentEdit))).status).toBe(200);
+    expect(mocks.mutate).toHaveBeenCalledWith({ ...agentEdit, userId: "owner" });
+    expect((await PUT(request({ ...agentEdit, agentId: "source_notes" }))).status).toBe(400);
+    expect((await PUT(request({ ...agentEdit, agentId: "unknown", patch: { agents: { unknown: {} } } }))).status).toBe(400);
+    expect((await PUT(request({ ...agentEdit, patch: { agents: { studio_workflow_agent: {} } } }))).status).toBe(200);
+    expect((await PUT(request({ ...valid, agentId: "studio_workflow_agent" }))).status).toBe(400);
+  });
   it("reads retained configuration without legacy history or sound context", async () => {
     const response = await GET(
       new Request("http://localhost/api/settings/production?projectId=p"),

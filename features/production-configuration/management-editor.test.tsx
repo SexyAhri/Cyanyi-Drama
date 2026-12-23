@@ -39,17 +39,21 @@ describe("simplified management editors", () => {
     },
   );
 
-  it("renders a compact Agent navigation while retaining editable responsibilities", () => {
+  it("shows the selected Agent's prompt and keeps its settings and test run together", () => {
     const copy = productionCopy["zh-CN"];
     const catalog = getConfigurationAgentCatalog();
     const other = catalog.find((item) => item.id === "source_notes")!;
     const html = renderToStaticMarkup(
       createElement(AgentEditor, {
         catalog,
+        selectedId: "studio_workflow_agent",
+        onSelect: () => {},
+        agentStatus: (id) => id === "studio_workflow_agent" ? copy.agentEdited : "",
         agents: {
           studio_workflow_agent: {
             name: "创作助手",
             responsibility: "按项目规范工作",
+            templateZh: "按项目规范写作 {{task_snapshot}}",
           },
         },
         patch: {
@@ -67,10 +71,12 @@ describe("simplified management editors", () => {
     expect(html).toContain('aria-current="true"');
     expect(html).toContain("创作助手");
     expect(html).toContain("原著资料整理");
-    expect(html).toContain("按项目规范工作");
+    expect(html).toContain("按项目规范写作 {{task_snapshot}}");
+    expect(html).toContain(copy.agentEdited);
     expect(html).not.toContain(other.responsibility);
     expect(html).toContain(`aria-label="${copy.agentSearch}"`);
     expect(html).toContain(copy.agentPromptTab);
     expect(html).toContain(copy.agentRuntimeTab);
+    expect(html).toContain(copy.agentTestTab);
   });
 });

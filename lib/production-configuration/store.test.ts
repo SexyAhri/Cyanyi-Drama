@@ -198,6 +198,42 @@ describe("retained Agent and sound configuration", () => {
       (await resolveProductionConfiguration("other", scope)).agents,
     ).toEqual({});
   });
+  it("publishes and resets one Agent while preserving other drafts and published settings", async () => {
+    const first = "studio_workflow_agent";
+    const second = "source_notes";
+    const input = { ...base, section: "agents" as const };
+    const original = await mutateProductionConfiguration({
+      ...input,
+      action: "publish",
+      patch: { agents: { [second]: { temperature: 0.5 } } },
+    });
+    const draft = await mutateProductionConfiguration({
+      ...input,
+      agentId: second,
+      expectedRevision: original.revision,
+      action: "save",
+      patch: { agents: { [second]: { temperature: 0.7 } } },
+    });
+    const applied = await mutateProductionConfiguration({
+      ...input,
+      agentId: first,
+      expectedRevision: draft.revision,
+      action: "publish",
+      patch: { agents: { [first]: { temperature: 0.3 } } },
+    });
+    expect(applied.effective.agents).toEqual({ [first]: { temperature: 0.3 }, [second]: { temperature: 0.5 } });
+    expect(applied.draft.agents).toEqual({ [first]: { temperature: 0.3 }, [second]: { temperature: 0.7 } });
+    const reset = await mutateProductionConfiguration({
+      ...input,
+      agentId: first,
+      expectedRevision: applied.revision,
+      action: "publish",
+      patch: { agents: {} },
+    });
+    expect(reset.effective.agents).toEqual({ [second]: { temperature: 0.5 } });
+    expect(reset.draft.agents).toEqual({ [second]: { temperature: 0.7 } });
+    expect(applied.effective.agents[first]).toEqual({ temperature: 0.3 });
+  });
   it("cleans retired fields when writing and restores only mode inheritance", async () => {
     rows.push({
       id: "legacy",

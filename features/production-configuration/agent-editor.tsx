@@ -2,7 +2,7 @@
 import { isProductionTextProtocol, usesSingleAttemptTextProtocol } from "@/lib/llm/text-protocol";
 
 import { useRef, useState, type ReactNode } from "react";
-import { Bot, Search } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -36,32 +36,40 @@ export type ConfigurationAgent = ReturnType<
 
 export function AgentEditor({
   catalog,
+  selectedId,
+  onSelect,
+  agentStatus,
+  actions,
   agents,
   patch,
   onChange,
   models,
+  modelStatus,
   source,
   copy,
   testScope,
 }: {
   catalog: ConfigurationAgent[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+  agentStatus: (id: string) => string;
+  actions?: ReactNode;
   agents: Record<string, AgentConfiguration>;
   patch: Record<string, AgentConfiguration>;
   onChange: (patch: Record<string, AgentConfiguration>) => void;
   models: ModelOption[];
+  modelStatus?: ReactNode;
   source: (field: string) => string;
   copy: ProductionCopy;
   testScope?: ConfigurationScope;
 }) {
-  const [selected, setSelected] = useState<string>(
-    PROMPT_IDS.STUDIO_WORKFLOW_AGENT,
-  );
   const [query, setQuery] = useState("");
   const [showChannels, setShowChannels] = useState(false);
-  const templateRefs = useRef<
-    Partial<Record<"templateZh" | "templateEn", HTMLTextAreaElement | null>>
-  >({});
-  const entry = catalog.find((item) => item.id === selected) ?? catalog[0];
+  const [templateKey, setTemplateKey] = useState<"templateZh" | "templateEn">(
+    copy.testRunLocale === "en" ? "templateEn" : "templateZh",
+  );
+  const templateRef = useRef<HTMLTextAreaElement | null>(null);
+  const entry = catalog.find((item) => item.id === selectedId) ?? catalog[0];
   if (!entry) return null;
   const agent = agents[entry.id] ?? {};
   const local = patch[entry.id] ?? {};
@@ -146,399 +154,192 @@ export function AgentEditor({
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase()),
   );
-  const customized = Object.keys(local).length > 0;
+  const isProjectAssistant = entry.id === PROMPT_IDS.STUDIO_WORKFLOW_AGENT;
+  const template = agent[templateKey] ?? entry[templateKey];
+  const { missing, unknown } = inspectTemplateVariables(template, entry.variables);
+  const status = agentStatus(entry.id);
+  const insertVariable = (name: string) => {
+    const textarea = templateRef.current;
+    const start = textarea?.selectionStart ?? template.length;
+    const end = textarea?.selectionEnd ?? start;
+    const inserted = insertTemplateVariable(template, name, start, end);
+    change({ [templateKey]: inserted.template });
+    requestAnimationFrame(() => {
+      textarea?.focus();
+      textarea?.setSelectionRange(inserted.cursor, inserted.cursor);
+    });
+  };
   const card = (title: string, children: ReactNode) => (
-    <section className="min-w-0 space-y-4 rounded-xl border bg-card p-4 sm:p-5">
+    <section className="min-w-0 space-y-4 rounded-lg border bg-card p-3 sm:p-4">
       <h4 className="text-sm font-semibold">{title}</h4>
       {children}
     </section>
   );
+  const details = (title: string, children: ReactNode) => (
+    <details className="group min-w-0 rounded-lg border bg-card">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium">
+        <ChevronRight aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-90" />
+        {title}
+      </summary>
+      <div className="space-y-4 border-t p-3 sm:p-4">{children}</div>
+    </details>
+  );
+  const paneClass = "min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pb-2";
   return (
-    <div className="grid min-h-0 min-w-0 flex-1 gap-3 lg:grid-cols-[13rem_minmax(0,1fr)]">
-      <aside
-        className="hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border bg-card lg:flex"
-        aria-label={copy.agent}
-      >
-        <div className="shrink-0 border-b p-3">
-          <div className="mb-3 flex items-center justify-between text-sm font-semibold">
-            <span>{copy.agents}</span>
-            <span className="text-xs font-normal text-muted-foreground">
-              {catalog.length}
-            </span>
-          </div>
-          <div className="relative">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute top-3 left-3 size-4 text-muted-foreground"
-            />
-            <Input
-              className="pl-9"
-              aria-label={copy.agentSearch}
-              placeholder={copy.agentSearch}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+    <div className="grid min-h-0 min-w-0 flex-1 gap-3 lg:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)]">
+      <aside className="hidden min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-card lg:flex">
+        <div className="relative shrink-0 border-b p-2">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            className="pl-8"
+            aria-label={copy.agentSearch}
+            placeholder={copy.agentSearch}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
         </div>
         <nav
-          className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2"
+          className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-1.5"
           aria-label={copy.agent}
         >
-          {matches.map((item) => (
-            <Button
-              key={item.id}
-              type="button"
-              variant="ghost"
-              aria-current={entry.id === item.id ? "true" : undefined}
-              className={`h-auto min-h-11 w-full items-center justify-start gap-2 rounded-lg px-3 py-2.5 text-left whitespace-normal ${entry.id === item.id ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`}
-              onClick={() => setSelected(item.id)}
-            >
-              <Bot aria-hidden="true" className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2">
-                  <span className="break-anywhere text-sm font-medium">
-                    {displayName(item)}
+          {matches.map((item) => {
+            const itemStatus = agentStatus(item.id);
+            return (
+              <Button
+                key={item.id}
+                type="button"
+                variant="ghost"
+                aria-current={entry.id === item.id ? "true" : undefined}
+                className={`h-auto min-h-9 w-full justify-between gap-1 rounded-md px-2 py-1.5 text-left whitespace-normal ${entry.id === item.id ? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary" : ""}`}
+                onClick={() => onSelect(item.id)}
+              >
+                <span className="min-w-0 break-anywhere">{displayName(item)}</span>
+                {itemStatus && (
+                  <span className="shrink-0 text-[0.6875rem] font-normal text-muted-foreground">
+                    {itemStatus}
                   </span>
-                  {Object.keys(patch[item.id] ?? {}).length > 0 && (
-                    <span
-                      className="size-1.5 shrink-0 rounded-full bg-primary"
-                      aria-label={copy.agentConfigured}
-                    />
-                  )}
-                </span>
-              </span>
-            </Button>
-          ))}
+                )}
+              </Button>
+            );
+          })}
           {matches.length === 0 && (
-            <p
-              role="status"
-              className="px-3 py-6 text-center text-xs text-muted-foreground"
-            >
+            <p role="status" className="px-2 py-5 text-center text-xs text-muted-foreground">
               {copy.agentNoResults}
             </p>
           )}
         </nav>
       </aside>
-      <div className="flex min-h-0 min-w-0 flex-col gap-3 overflow-hidden">
-        <label className="block shrink-0 space-y-1 text-xs font-medium lg:hidden">
-          {copy.agent}
-          <NativeSelect
-            className="min-h-11"
-            aria-label={copy.agent}
-            value={entry.id}
-            onChange={(event) => setSelected(event.target.value)}
-          >
-            {ordered.map((item) => (
-              <option key={item.id} value={item.id}>
-                {displayName(item)}
-              </option>
-            ))}
-          </NativeSelect>
-        </label>
-        <div className="flex shrink-0 items-center gap-3 rounded-xl border bg-card p-3 sm:p-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-muted">
-            <Bot aria-hidden="true" className="size-5 text-muted-foreground" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="break-anywhere text-base font-semibold">
-                {displayName(entry)}
-              </h3>
-              <span
-                className={`rounded-md px-2 py-1 text-xs ${customized ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}
-              >
-                {customized ? copy.agentConfigured : copy.agentBuiltIn}
-              </span>
-            </div>
-            <p className="mt-1 break-anywhere text-xs text-muted-foreground">
-              {copy.model}: {agent.model ?? copy.inherited}
+      <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-2">
+          <div className="min-w-0 grow">
+            <h3 className="hidden break-anywhere text-sm font-semibold lg:block">{displayName(entry)}</h3>
+            <NativeSelect
+              className="h-10 w-full lg:hidden"
+              aria-label={copy.agent}
+              value={entry.id}
+              onChange={(event) => onSelect(event.target.value)}
+            >
+              {ordered.map((item) => {
+                const itemStatus = agentStatus(item.id);
+                return (
+                  <option key={item.id} value={item.id}>
+                    {displayName(item)}{itemStatus ? ` · ${itemStatus}` : ""}
+                  </option>
+                );
+              })}
+            </NativeSelect>
+            <p role="status" className="mt-0.5 text-xs text-muted-foreground">
+              <span className="hidden lg:inline">{status || copy.agentBuiltIn} · </span>{copy.agentGlobalScope}
             </p>
           </div>
-          <ConfigurationHelp label={copy.agentHelpLabel}>
-            {copy.agentHelp}
-          </ConfigurationHelp>
+          {actions}
         </div>
-        <Tabs defaultValue="identity" className="min-h-0 min-w-0 flex-1">
+        <Tabs key={entry.id} defaultValue="prompts" className="min-h-0 min-w-0 flex-1">
           <TabsList
+            aria-label={displayName(entry)}
             variant="line"
-            className="w-full min-w-0 shrink-0 flex-row justify-start gap-2 border-b sm:gap-5"
+            className="w-full min-w-0 shrink-0 justify-start gap-2 border-b sm:gap-4"
           >
-            <TabsTrigger
-              value="identity"
-              className="min-h-11 min-w-0 flex-1 whitespace-normal px-1 text-xs sm:flex-none sm:text-sm"
-            >
-              {copy.agentIdentityTab}
-            </TabsTrigger>
-            <TabsTrigger
-              value="prompts"
-              className="min-h-11 min-w-0 flex-1 whitespace-normal px-1 text-xs sm:flex-none sm:text-sm"
-            >
+            <TabsTrigger value="prompts" className="min-h-10 px-1.5 sm:flex-none">
               {copy.agentPromptTab}
             </TabsTrigger>
-            <TabsTrigger
-              value="runtime"
-              className="min-h-11 min-w-0 flex-1 whitespace-normal px-1 text-xs sm:flex-none sm:text-sm"
-            >
+            <TabsTrigger value="runtime" className="min-h-10 px-1.5 sm:flex-none">
               {copy.agentRuntimeTab}
             </TabsTrigger>
+            {isProjectAssistant && (
+              <TabsTrigger value="test" className="min-h-10 px-1.5 sm:flex-none">
+                {copy.agentTestTab}
+              </TabsTrigger>
+            )}
           </TabsList>
-          <TabsContent
-            value="identity"
-            className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pt-2 pr-1 pb-2"
-          >
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {copy.agentOverviewHelp}
-            </p>
-            {card(
-              copy.agentBehaviorSection,
-              <div className="space-y-4">
-                {field(
-                  "name",
-                  <Input
-                    aria-label={copy.name}
-                    value={
-                      agent.name ??
-                      agentDisplayName(
-                        entry.id,
-                        entry.name,
-                        copy.testRunLocale === "en",
-                      )
-                    }
-                    maxLength={120}
-                    onChange={(e) => change({ name: e.target.value })}
-                  />,
-                )}
-                {field(
-                  "responsibility",
-                  <Textarea
-                    aria-label={copy.responsibility}
-                    value={agent.responsibility ?? entry.responsibility}
-                    maxLength={4000}
-                    onChange={(e) => change({ responsibility: e.target.value })}
-                  />,
-                )}
-                {field(
-                  "taskScope",
-                  <Textarea
-                    aria-label={copy.taskScope}
-                    value={agent.taskScope ?? entry.taskScope}
-                    maxLength={4000}
-                    onChange={(e) => change({ taskScope: e.target.value })}
-                  />,
-                )}
-                {field(
-                  "systemInstructions",
-                  <Textarea
-                    aria-label={copy.systemInstructions}
-                    value={agent.systemInstructions ?? ""}
-                    maxLength={16000}
-                    onChange={(e) =>
-                      change({ systemInstructions: e.target.value })
-                    }
-                  />,
-                )}
-              </div>,
-            )}
-            {card(
-              copy.agentQualitySection,
-              <div className="space-y-4">
-                {field(
-                  "acceptanceCriteria",
-                  <Textarea
-                    aria-label={copy.acceptanceCriteria}
-                    value={agent.acceptanceCriteria ?? entry.acceptanceCriteria}
-                    maxLength={4000}
-                    onChange={(e) =>
-                      change({ acceptanceCriteria: e.target.value })
-                    }
-                  />,
-                )}
-                {field(
-                  "stopConditions",
-                  <Textarea
-                    aria-label={copy.stopConditions}
-                    value={agent.stopConditions ?? entry.stopConditions}
-                    maxLength={4000}
-                    onChange={(e) => change({ stopConditions: e.target.value })}
-                  />,
-                )}
-                {field(
-                  "styleRequirements",
-                  <Textarea
-                    aria-label={copy.styleRequirements}
-                    value={agent.styleRequirements ?? entry.styleRequirements}
-                    maxLength={4000}
-                    onChange={(e) =>
-                      change({ styleRequirements: e.target.value })
-                    }
-                  />,
-                )}
-                {field(
-                  "examples",
-                  <Textarea
-                    aria-label={copy.examples}
-                    value={agent.examples ?? entry.examples}
-                    maxLength={12000}
-                    onChange={(e) => change({ examples: e.target.value })}
-                  />,
-                )}
-                {field(
-                  "qualityChecks",
-                  <Textarea
-                    aria-label={copy.qualityChecks}
-                    value={
-                      agent.qualityChecks?.join("\n") ??
-                      entry.qualityChecks?.join("\n") ??
-                      ""
-                    }
-                    placeholder={copy.qualityChecks}
-                    onChange={(e) =>
-                      change({
-                        qualityChecks: e.target.value
-                          .split(/\r?\n/)
-                          .map((item) => item.trim())
-                          .filter(Boolean)
-                          .slice(0, 20),
-                      })
-                    }
-                  />,
-                )}
-              </div>,
-            )}
-          </TabsContent>
-          <TabsContent
-            value="prompts"
-            className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pt-2 pr-1 pb-2"
-          >
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {copy.agentPromptHelp}
-            </p>
-            <div className="min-w-0 space-y-5 rounded-xl border bg-card p-4 sm:p-5">
-              <p className="break-anywhere text-xs text-muted-foreground">
-                {copy.variables}:{" "}
-                {entry.variables.map((key) => `{{${key}}}`).join(" · ")}
-              </p>
-              {(["templateZh", "templateEn"] as const).map((key) =>
-                field(
-                  key,
-                  <div className="space-y-2">
-                    {(() => {
-                      const template = agent[key] ?? entry[key];
-                      const { missing, unknown } = inspectTemplateVariables(
-                        template,
-                        entry.variables,
-                      );
-                      const insertVariable = (name: string) => {
-                        const textarea = templateRefs.current[key];
-                        const start =
-                          textarea?.selectionStart ?? template.length;
-                        const end = textarea?.selectionEnd ?? start;
-                        const inserted = insertTemplateVariable(
-                          template,
-                          name,
-                          start,
-                          end,
-                        );
-                        change({ [key]: inserted.template });
-                        requestAnimationFrame(() => {
-                          textarea?.focus();
-                          textarea?.setSelectionRange(
-                            inserted.cursor,
-                            inserted.cursor,
-                          );
-                        });
-                      };
-                      return (
-                        <>
-                          <Textarea
-                            ref={(element) => {
-                              templateRefs.current[key] = element;
-                            }}
-                            aria-label={copy[key]}
-                            className="max-h-96 min-h-40 overflow-y-auto font-mono text-xs"
-                            value={template}
-                            maxLength={60000}
-                            onChange={(e) => change({ [key]: e.target.value })}
-                          />
-                          <div
-                            className="flex flex-wrap gap-2"
-                            aria-label={copy.insertVariable}
-                          >
-                            {entry.variables.map((name) => (
-                              <Button
-                                key={name}
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={() => insertVariable(name)}
-                              >
-                                + {`{{${name}}}`}
-                              </Button>
-                            ))}
-                          </div>
-                          {missing.length > 0 && (
-                            <p
-                              role="alert"
-                              className="text-xs text-destructive"
-                            >
-                              {copy.missingVariables}:{" "}
-                              {missing.map((name) => `{{${name}}}`).join(" · ")}
-                            </p>
-                          )}
-                          {unknown.length > 0 && (
-                            <p
-                              role="alert"
-                              className="break-all text-xs text-destructive"
-                            >
-                              {copy.unknownVariables}:{" "}
-                              {unknown.map((name) => `{{${name}}}`).join(" · ")}
-                            </p>
-                          )}
-                          <details className="text-xs">
-                            <summary className="cursor-pointer">
-                              {copy.templatePreview}
-                            </summary>
-                            <p className="mt-2 text-muted-foreground">
-                              {copy.templatePreviewHelp}
-                            </p>
-                            <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded border p-3">
-                              {previewTemplateVariables(template)}
-                            </pre>
-                          </details>
-                          <details className="text-xs">
-                            <summary className="cursor-pointer">
-                              {copy.defaultTemplate}
-                            </summary>
-                            <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded border p-3">
-                              {entry[key]}
-                            </pre>
-                          </details>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => change({ [key]: entry[key] })}
-                          >
-                            {copy.useDefault}
-                          </Button>
-                        </>
-                      );
-                    })()}
-                  </div>,
-                ),
+          <TabsContent value="prompts" className={paneClass}>
+            <div className="flex h-full min-h-52 flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-sm font-medium" htmlFor="agent-template">{copy[templateKey]}</label>
+                <div className="flex items-center gap-1.5">
+                  <NativeSelect
+                    className="h-9 w-auto"
+                    value={templateKey}
+                    aria-label={copy.agentPromptLanguage}
+                    onChange={(event) => setTemplateKey(event.target.value === "templateEn" ? "templateEn" : "templateZh")}
+                  >
+                    <option value="templateZh">中文</option>
+                    <option value="templateEn">English</option>
+                  </NativeSelect>
+                  <ConfigurationHelp label={copy.agentHelpLabel}>{copy.agentPromptHelp}</ConfigurationHelp>
+                </div>
+              </div>
+              <Textarea
+                ref={templateRef}
+                id="agent-template"
+                className="min-h-28 flex-1 resize-none overflow-y-auto font-mono text-sm leading-relaxed [field-sizing:fixed]"
+                value={template}
+                maxLength={60000}
+                onChange={(event) => change({ [templateKey]: event.target.value })}
+              />
+              {missing.length > 0 && (
+                <p role="alert" className="text-xs text-destructive">
+                  {copy.missingVariables}: {missing.map((name) => `{{${name}}}`).join(" · ")}
+                </p>
               )}
+              {unknown.length > 0 && (
+                <p role="alert" className="break-all text-xs text-destructive">
+                  {copy.unknownVariables}: {unknown.map((name) => `{{${name}}}`).join(" · ")}
+                </p>
+              )}
+              <div className="flex flex-wrap items-start gap-x-3 gap-y-1 text-xs">
+                {entry.variables.length > 0 && (
+                  <details className="min-w-0">
+                    <summary className="cursor-pointer py-2">{copy.insertVariable}</summary>
+                    <div className="flex flex-wrap gap-1">
+                      {entry.variables.map((name) => (
+                        <Button key={name} type="button" size="sm" variant="outline" onClick={() => insertVariable(name)}>
+                          {`{{${name}}}`}
+                        </Button>
+                      ))}
+                    </div>
+                  </details>
+                )}
+                <details className="min-w-0">
+                  <summary className="cursor-pointer py-2">{copy.templatePreview}</summary>
+                  <p className="text-muted-foreground">{copy.templatePreviewHelp}</p>
+                  <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded border p-3">
+                    {previewTemplateVariables(template)}
+                  </pre>
+                </details>
+                {templateKey in local && (
+                  <Button variant="ghost" type="button" size="sm" onClick={() => reset([templateKey])}>
+                    {copy.useDefault}
+                  </Button>
+                )}
+              </div>
             </div>
           </TabsContent>
-          <TabsContent
-            value="runtime"
-            className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pt-2 pr-1 pb-2"
-          >
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {copy.agentRuntimeHelp}
-            </p>
+          <TabsContent value="runtime" className={paneClass}>
             {card(
               copy.agentRuntimeSection,
               <div className="space-y-4">
+                {modelStatus}
                 {groupCatalogChoices(textModels).length < textModels.length ? <Button size="sm" variant="outline" onClick={() => setShowChannels(current => !current)}>{showChannels ? english ? "Group models" : "按模型聚合" : english ? "Choose channel" : "指定渠道"}</Button> : null}
                 <ConfigurationField
                   label={copy.model}
@@ -548,6 +349,7 @@ export function AgentEditor({
                   onInherit={() => reset(["model", "channelId"])}
                 >
                   <NativeSelect
+                    disabled={Boolean(modelStatus)}
                     aria-label={copy.model}
                     className="min-h-10"
                     value={
@@ -593,7 +395,7 @@ export function AgentEditor({
                     ))}
                   </NativeSelect>
                   {selectedPrice(primaryId)}
-                  {!textModels.length && (
+                  {!modelStatus && !textModels.length && (
                     <p className="mt-1 text-xs text-muted-foreground">
                       {copy.unavailable}
                     </p>
@@ -603,6 +405,7 @@ export function AgentEditor({
                   "fallbackModel",
                   <div className="space-y-2">
                     <NativeSelect
+                      disabled={Boolean(modelStatus)}
                       aria-label={copy.fallbackModel}
                       className="min-h-10"
                       value={
@@ -693,7 +496,7 @@ export function AgentEditor({
                 </div>
               </div>,
             )}
-            {card(
+            {(isProjectAssistant || entry.tools.length > 0) && details(
               copy.agentPermissionsSection,
               <div className="space-y-4">
                 {entry.id === PROMPT_IDS.STUDIO_WORKFLOW_AGENT ? (
@@ -730,11 +533,7 @@ export function AgentEditor({
                       </p>
                     </div>,
                   )
-                ) : (
-                  <p className="rounded border bg-muted/30 p-3 text-xs text-muted-foreground">
-                    {copy.contextAgentOnly}
-                  </p>
-                )}
+                ) : null}
                 {!!entry.tools.length &&
                   field(
                     "disabledOperations",
@@ -769,22 +568,137 @@ export function AgentEditor({
                   )}
               </div>,
             )}
-            {entry.id === PROMPT_IDS.STUDIO_WORKFLOW_AGENT &&
-              testScope?.projectId && (
+            {details(
+              copy.agentBehaviorSection,
+              <div className="space-y-4">
+                {field(
+                  "name",
+                  <Input
+                    aria-label={copy.name}
+                    value={
+                      agent.name ??
+                      agentDisplayName(
+                        entry.id,
+                        entry.name,
+                        copy.testRunLocale === "en",
+                      )
+                    }
+                    maxLength={120}
+                    onChange={(e) => change({ name: e.target.value })}
+                  />,
+                )}
+                {field(
+                  "responsibility",
+                  <Textarea
+                    aria-label={copy.responsibility}
+                    value={agent.responsibility ?? entry.responsibility}
+                    maxLength={4000}
+                    onChange={(e) => change({ responsibility: e.target.value })}
+                  />,
+                )}
+                {field(
+                  "taskScope",
+                  <Textarea
+                    aria-label={copy.taskScope}
+                    value={agent.taskScope ?? entry.taskScope}
+                    maxLength={4000}
+                    onChange={(e) => change({ taskScope: e.target.value })}
+                  />,
+                )}
+                {field(
+                  "systemInstructions",
+                  <Textarea
+                    aria-label={copy.systemInstructions}
+                    value={agent.systemInstructions ?? ""}
+                    maxLength={16000}
+                    onChange={(e) =>
+                      change({ systemInstructions: e.target.value })
+                    }
+                  />,
+                )}
+              </div>,
+            )}
+            {details(
+              copy.agentQualitySection,
+              <div className="space-y-4">
+                {field(
+                  "acceptanceCriteria",
+                  <Textarea
+                    aria-label={copy.acceptanceCriteria}
+                    value={agent.acceptanceCriteria ?? entry.acceptanceCriteria}
+                    maxLength={4000}
+                    onChange={(e) =>
+                      change({ acceptanceCriteria: e.target.value })
+                    }
+                  />,
+                )}
+                {field(
+                  "stopConditions",
+                  <Textarea
+                    aria-label={copy.stopConditions}
+                    value={agent.stopConditions ?? entry.stopConditions}
+                    maxLength={4000}
+                    onChange={(e) => change({ stopConditions: e.target.value })}
+                  />,
+                )}
+                {field(
+                  "styleRequirements",
+                  <Textarea
+                    aria-label={copy.styleRequirements}
+                    value={agent.styleRequirements ?? entry.styleRequirements}
+                    maxLength={4000}
+                    onChange={(e) =>
+                      change({ styleRequirements: e.target.value })
+                    }
+                  />,
+                )}
+                {field(
+                  "examples",
+                  <Textarea
+                    aria-label={copy.examples}
+                    value={agent.examples ?? entry.examples}
+                    maxLength={12000}
+                    onChange={(e) => change({ examples: e.target.value })}
+                  />,
+                )}
+                {field(
+                  "qualityChecks",
+                  <Textarea
+                    aria-label={copy.qualityChecks}
+                    value={
+                      agent.qualityChecks?.join("\n") ??
+                      entry.qualityChecks?.join("\n") ??
+                      ""
+                    }
+                    placeholder={copy.qualityChecks}
+                    onChange={(e) =>
+                      change({
+                        qualityChecks: e.target.value
+                          .split(/\r?\n/)
+                          .map((item) => item.trim())
+                          .filter(Boolean)
+                          .slice(0, 20),
+                      })
+                    }
+                  />,
+                )}
+              </div>,
+            )}
+          </TabsContent>
+          {isProjectAssistant && (
+            <TabsContent value="test" className={paneClass}>
+              {testScope?.projectId ? (
                 <AgentTestRunner
                   projectId={testScope.projectId}
                   scope={testScope}
-                  agents={agents}
+                  agents={{ [entry.id]: agent }}
                   copy={copy}
                 />
+              ) : (
+                <p className="px-1 py-2 text-sm text-muted-foreground">{copy.agentTestUnavailable}</p>
               )}
-            {entry.id === PROMPT_IDS.STUDIO_WORKFLOW_AGENT &&
-              !testScope?.projectId && (
-                <p className="rounded-xl border bg-muted/30 p-4 text-xs leading-relaxed text-muted-foreground">
-                  {copy.agentTestUnavailable}
-                </p>
-              )}
-          </TabsContent>
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </div>

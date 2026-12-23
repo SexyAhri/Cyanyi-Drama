@@ -142,7 +142,7 @@ export function AgentSettingsDialog({
 
   return (
     <Dialog onOpenChange={(next) => void changeOpen(next)} open={open}>
-      <DialogContent className="h-[min(54rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:w-[calc(100%-3rem)] sm:max-w-[90rem]">
+      <DialogContent className={`h-[min(54rem,calc(100dvh-2rem))] w-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] overflow-hidden sm:w-[calc(100%-3rem)] sm:max-w-[90rem] ${activeTab === "agents" ? "grid-rows-[auto_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)_auto]"}`}>
         <DialogHeader>
           <div className="flex items-center gap-3">
             <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-4">
@@ -219,14 +219,15 @@ export function AgentSettingsDialog({
             className={`min-h-0 min-w-0 overflow-x-hidden ${activeTab === "agents" || activeTab === "usage" ? "overflow-y-hidden" : "overflow-y-auto"}`}
           >
             <TabsContent className="mt-0 h-full min-h-0" value="agents">
-              {models ? <ProductionConfigurationPanel
+              <ProductionConfigurationPanel
                 key="agents"
                 section="agents"
                 locale={copy.locale}
-                models={models}
+                models={models ?? []}
+                modelStatus={models ? undefined : modelState}
                 scope={productionScope}
                 onStatusChange={setProductionStatus}
-              /> : modelState}
+              />
             </TabsContent>
             <TabsContent className="mt-0" value="sound">
               <ProductionConfigurationPanel
@@ -271,7 +272,7 @@ export function AgentSettingsDialog({
           </div>
         </Tabs>
 
-        <DialogFooter>
+        {activeTab !== "agents" && <DialogFooter>
           {activeTab === "preferences" ? (
             <>
               <Button variant="outline" type="button" disabled={preferenceStatus.busy} onClick={() => void changeOpen(false)}>{copy.settingsFinish}</Button>
@@ -315,7 +316,7 @@ export function AgentSettingsDialog({
               {copy.settingsFinish}
             </Button>
           )}
-        </DialogFooter>
+        </DialogFooter>}
         {confirmationDialog}
       </DialogContent>
     </Dialog>

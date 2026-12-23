@@ -1,5 +1,6 @@
 const names: Record<string, [string, string]> = {
   studio_workflow_agent: ["项目助手", "Project assistant"],
+  director_shot: ["单镜调度", "Shot direction"],
   source_notes: ["原著资料整理", "Source notes"],
   production_script_organization: ["剧本整理", "Script organization"],
   story_character_analysis: ["角色分析", "Character analysis"],

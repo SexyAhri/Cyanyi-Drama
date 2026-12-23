@@ -24,6 +24,7 @@ const mutationSchema = z
     expectedRevision: z.number().int().nonnegative(),
     patch: managementConfigurationPatchSchema,
     section: z.enum(["agents", "sound"]),
+    agentId: z.string().min(1).max(100).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -40,6 +41,13 @@ const mutationSchema = z
       }
       if (data.section === "agents" && data.scope.projectId) {
         ctx.addIssue({ code: "custom", message: "Agent 管理只支持全局范围" });
+      }
+      if (data.agentId && (
+        data.section !== "agents" ||
+        Object.keys(data.patch.agents ?? {}).length !== 1 ||
+        !Object.hasOwn(data.patch.agents ?? {}, data.agentId)
+      )) {
+        ctx.addIssue({ code: "custom", message: "只能保存选中的 Agent" });
       }
       if (
         data.section === "sound" &&

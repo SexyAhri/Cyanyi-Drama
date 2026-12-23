@@ -51,7 +51,15 @@ export function replaceManagementSection(
   base: ProductionConfigurationPatch,
   patch: ProductionConfigurationPatch,
   section: ProductionManagementSection,
+  agentId?: string,
 ): ProductionConfigurationPatch {
+  if (section === "agents" && agentId) {
+    const agents = { ...base.agents };
+    const agent = patch.agents?.[agentId];
+    if (agent && Object.keys(agent).length) agents[agentId] = agent;
+    else delete agents[agentId];
+    return { ...base, agents };
+  }
   if (section === "agents")
     return { ...base, ...managementPatch(patch, section) };
   const sound = { ...base.sound };

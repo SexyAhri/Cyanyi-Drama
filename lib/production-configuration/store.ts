@@ -191,6 +191,7 @@ export async function mutateProductionConfiguration(input: {
   action: "save" | "publish";
   patch: ProductionConfigurationPatch;
   section: ProductionManagementSection;
+  agentId?: string;
 }) {
   if (
     !["agents", "sound"].includes(input.section) ||
@@ -222,6 +223,7 @@ export async function mutateProductionConfiguration(input: {
         retainedConfiguration(row.draft, scopeKey),
         input.patch,
         input.section,
+        input.agentId,
       );
       const publish = input.action === "publish";
       const patch = publish
@@ -229,6 +231,7 @@ export async function mutateProductionConfiguration(input: {
             retainedConfiguration(row.published, scopeKey),
             input.patch,
             input.section,
+            input.agentId,
           )
         : savedDraft;
       const configuration = JSON.parse(

@@ -1,9 +1,11 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSettingsNavigation } from "@/features/studio/hooks/use-workspace-navigation";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
-import { Bot, RefreshCw, Volume2 } from "lucide-react";
+import { Ellipsis, RefreshCw, Volume2 } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { PROMPT_IDS } from "@/lib/prompts/ids";
 import { useStudioConfirmation } from "@/features/studio/components/use-studio-confirmation";
 import type { ModelOption } from "@/components/agent/shell/chat-shell-types";
 import {
@@ -22,6 +24,7 @@ import { ProductionConflictPanel } from "./conflict-panel";
 import { validateAgentTemplateVariables } from "@/lib/production-configuration/template-variables";
 import {
   managementPatch,
+  replaceManagementSection,
   type ProductionManagementSection,
 } from "@/lib/production-configuration/management";
 import {
@@ -45,23 +48,27 @@ type ManagementValues = Pick<
   sound: Pick<ProductionConfigurationSnapshot["sound"], "mode">;
 };
 const EMPTY_SCOPE: ConfigurationScope = {};
+const RETIRED_AGENT_IDS = new Set(["production_storyboard-review", PROMPT_IDS.STORYBOARD_VIDEO_REVIEW]);
 export type ProductionPanelStatus = { dirty: boolean; busy: boolean };
 
 export function ProductionConfigurationPanel({
   locale,
   models,
+  modelStatus,
   scope: availableInput,
   onStatusChange,
   section = "agents",
 }: {
   locale: "en" | "zh-CN";
   models: ModelOption[];
+  modelStatus?: ReactNode;
   scope?: ConfigurationScope;
   onStatusChange: (status: ProductionPanelStatus) => void;
   section?: ProductionManagementSection;
 }) {
   const available = availableInput ?? EMPTY_SCOPE;
   const copy = productionCopy[locale];
+  const isAgentManagement = section === "agents";
   const { confirm, confirmationDialog } = useStudioConfirmation(locale);
   const { searchParams, replace } = useSettingsNavigation();
   const requestedScopeLevel =
@@ -71,6 +78,7 @@ export function ProductionConfigurationPanel({
   );
   const [record, setRecord] = useState<ConfigurationRecord | null>(null);
   const [catalog, setCatalog] = useState<ConfigurationAgent[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(PROMPT_IDS.STUDIO_WORKFLOW_AGENT);
   const [draft, setDraft] = useState<ProductionConfigurationPatch>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -111,19 +119,30 @@ export function ProductionConfigurationPanel({
       replace(params);
     }
   }, [available, replace, requestedScopeLevel, searchParams, section]);
-  const dirty =
-    hasConflict ||
-    (record !== null &&
-      configurationDiff(managementPatch(record.draft, section), draft).length >
-        0);
+  const changes = record ? configurationDiff(managementPatch(record.draft, section), draft) : [];
+  const dirty = hasConflict || changes.length > 0;
   const preview = mergeProductionConfigurations([
     record?.inherited ?? {},
     draft,
   ]);
-  const validation = productionConfigurationPatchSchema.safeParse(draft);
+  const visibleCatalog = catalog.filter((entry) => !RETIRED_AGENT_IDS.has(entry.id));
+  const agentId = isAgentManagement
+    ? visibleCatalog.find((entry) => entry.id === selectedAgentId)?.id ?? visibleCatalog[0]?.id
+    : undefined;
+  const selectedAgent = agentId ? draft.agents?.[agentId] : undefined;
+  const mutationPatch = agentId
+    ? { agents: { [agentId]: selectedAgent ?? {} } }
+    : draft;
+  const validation = productionConfigurationPatchSchema.safeParse(mutationPatch);
   const valid = validation.success;
   const agentValidationError =
-    validateAgentTemplateVariables(draft.agents ?? {}, catalog) ?? "";
+    validateAgentTemplateVariables(mutationPatch.agents ?? {}, catalog) ?? "";
+  const unpublished = record ? configurationDiff({ agents: record.published?.agents }, { agents: draft.agents }) : [];
+  const agentChanged = (id: string) => changes.some(({ field }) => field.startsWith(`agents.${id}.`));
+  const agentUnpublished = (id: string) => unpublished.some(({ field }) => field.startsWith(`agents.${id}.`));
+  const agentStatus = (id: string) => agentChanged(id) ? copy.agentEdited
+    : agentUnpublished(id) ? copy.agentDraft
+    : Object.keys(record?.published?.agents?.[id] ?? {}).length ? copy.agentConfigured : "";
 
   useEffect(() => {
     onStatusChange({ dirty, busy: busy || loading });
@@ -231,7 +250,7 @@ export function ProductionConfigurationPanel({
   }
 
   async function mutate(action: "save" | "publish") {
-    if (!record || busy || hasConflict || pendingMutation.current || !valid)
+    if (!record || busy || hasConflict || pendingMutation.current || !valid || agentValidationError)
       return false;
     pendingMutation.current = true;
     setBusyOperation("save");
@@ -246,8 +265,9 @@ export function ProductionConfigurationPanel({
           scope,
           action,
           expectedRevision: record.revision,
-          patch: draft,
+          patch: mutationPatch,
           section,
+          ...(agentId ? { agentId } : {}),
         }),
       });
       const data = await response.json();
@@ -259,7 +279,7 @@ export function ProductionConfigurationPanel({
       }
       if (!response.ok) throw new Error(data.message ?? copy.error);
       setRecord(data.configuration);
-      setDraft(managementPatch(data.configuration.draft, section));
+      setDraft((current) => replaceManagementSection(current, data.configuration.draft, section, agentId));
       setNotice(
         action === "save"
           ? copy.saved
@@ -292,10 +312,6 @@ export function ProductionConfigurationPanel({
     setReload((value) => value + 1);
   }
 
-  const isAgentManagement = section === "agents";
-  const title = isAgentManagement ? copy.agentManagement : copy.mode;
-  const Icon = isAgentManagement ? Bot : Volume2;
-
   return (
     <div
       className={
@@ -304,22 +320,21 @@ export function ProductionConfigurationPanel({
           : "min-w-0 space-y-4"
       }
     >
-      <div className="shrink-0 rounded-xl border bg-card p-3 sm:p-4">
+      {!isAgentManagement && <div className="shrink-0 rounded-xl border bg-card p-3 sm:p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <Icon className="size-5" aria-hidden="true" />
+              <Volume2 className="size-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold">{title}</h2>
+              <h2 className="text-base font-semibold">{copy.mode}</h2>
               <p className="mt-1 text-xs text-muted-foreground">
-                {isAgentManagement ? copy.agentGlobalScope : copy.description}
+                {copy.description}
               </p>
             </div>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            {!isAgentManagement && (
-              <label className="flex w-full items-center gap-2 text-xs font-medium sm:w-48">
+            <label className="flex w-full items-center gap-2 text-xs font-medium sm:w-48">
                 <span className="shrink-0 text-muted-foreground">
                   {copy.scope}
                 </span>
@@ -349,8 +364,7 @@ export function ProductionConfigurationPanel({
                     <option value="panel">{copy.panel}</option>
                   )}
                 </NativeSelect>
-              </label>
-            )}
+            </label>
             <Button
               type="button"
               size="icon"
@@ -405,7 +419,13 @@ export function ProductionConfigurationPanel({
             {copy.version}: {record ? `v${record.version}` : "—"}
           </span>
         </div>
-      </div>
+      </div>}
+      {isAgentManagement && loading && <p role="status" className="text-sm text-muted-foreground">{copy.loading}</p>}
+      {isAgentManagement && !loading && !record && (
+        <Button type="button" variant="outline" className="self-start" onClick={() => void reloadData()}>
+          {copy.reload}
+        </Button>
+      )}
       {error && (
         <p
           role="alert"
@@ -419,7 +439,7 @@ export function ProductionConfigurationPanel({
           role="alert"
           className="break-anywhere rounded-lg border border-destructive/40 p-3 text-sm text-destructive"
         >
-          {copy.publishBlocked}: {agentValidationError}
+          {agentValidationError}
         </p>
       )}
       {hasConflict && record && (
@@ -455,11 +475,46 @@ export function ProductionConfigurationPanel({
         >
           {isAgentManagement ? (
             <AgentEditor
-              catalog={catalog}
+              catalog={visibleCatalog}
+              selectedId={agentId ?? ""}
+              onSelect={(id) => { setSelectedAgentId(id); setNotice(""); setError(""); }}
+              agentStatus={agentStatus}
+              actions={agentId && (
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-10"
+                    disabled={busy || !valid || Boolean(agentValidationError) || (!agentChanged(agentId) && !agentUnpublished(agentId))}
+                    onClick={() => void mutate("publish")}
+                  >
+                    {busy ? copy.saving : copy.agentSave}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={<Button type="button" variant="ghost" size="icon" />}
+                      aria-label={copy.agentActions}
+                      disabled={busy}
+                    >
+                      <Ellipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        disabled={busy || !valid || Boolean(agentValidationError) || !agentChanged(agentId)}
+                        onClick={() => void mutate("save")}
+                      >
+                        {copy.save}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => void reloadData()}>{copy.reload}</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
               agents={preview.agents}
               patch={draft.agents ?? {}}
               onChange={(agents) => setDraft({ agents })}
               models={models}
+              modelStatus={modelStatus}
               source={source}
               copy={copy}
               testScope={available}
