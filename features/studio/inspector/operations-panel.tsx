@@ -2,6 +2,7 @@
 
 import { formatAmount } from "@/lib/billing/display";
 import {
+  ArrowUpRight,
   Ban,
   CirclePause,
   CirclePlay,
@@ -55,6 +56,7 @@ import {
   workflowStepOperationLabel,
 } from "../workflow-labels";
 import { StatusIndicator } from "../components/status-indicator";
+import type { DirectorToolProps } from "./director-tool-props";
 import { FirstEpisodeDraftDialog } from "./first-episode-draft-dialog";
 import { StoryProgressDialog } from "../writing/story-progress";
 import { RegenerationDialog } from "@/features/production-configuration/regeneration-dialog";
@@ -67,6 +69,7 @@ import {
   isOperationDeletable,
   isOperationRetryable,
   isWorkflowRunRetryActionItem,
+  mediaTaskDestination,
   operationErrorMessage,
   type OperationItem,
   workflowAttemptLabel,
@@ -112,6 +115,8 @@ const copy = {
     bulkRetrySuccess: "所选记录已提交继续操作",
     bulkRetryPartial: "部分记录未能提交",
     inspect: "查看 Trace",
+    locateAsset: "定位资产",
+    locateShot: "定位镜头",
     pause: "暂停",
     resume: "恢复",
     retrySaved: "按原配置重试",
@@ -174,6 +179,8 @@ const copy = {
     bulkRetrySuccess: "Continuation submitted for selected items",
     bulkRetryPartial: "Some selected items could not be submitted",
     inspect: "Inspect trace",
+    locateAsset: "Open asset",
+    locateShot: "Open shot",
     pause: "Pause",
     resume: "Resume",
     retrySaved: "Retry with saved settings",
@@ -219,6 +226,7 @@ type BulkContinueState = {
 export function OperationsPanel({
   episodeId,
   locale,
+  onLocate,
   onRefresh,
   onTrace,
   focusOperationId,
@@ -226,6 +234,7 @@ export function OperationsPanel({
 }: {
   episodeId?: string;
   locale: StudioLocale;
+  onLocate: DirectorToolProps["onLocate"];
   onRefresh: () => Promise<unknown> | void;
   onTrace: (traceId: string) => void;
   focusOperationId?: string;
@@ -681,6 +690,7 @@ export function OperationsPanel({
                   busy={busyId === item.id}
                   item={item}
                   locale={locale}
+                  onLocate={onLocate}
                   selected={selectedOperationIds.includes(item.id)}
                   selectable={
                     isOperationRetryable(item) &&
@@ -1056,6 +1066,7 @@ function OperationRow({
   busy,
   item,
   locale,
+  onLocate,
   selected,
   selectable,
   onSelect,
@@ -1067,6 +1078,7 @@ function OperationRow({
   busy: boolean;
   item: OperationItem;
   locale: StudioLocale;
+  onLocate: DirectorToolProps["onLocate"];
   selected: boolean;
   selectable: boolean;
   onSelect: (checked: boolean) => void;
@@ -1091,6 +1103,8 @@ function OperationRow({
   );
   const canDelete = isOperationDeletable(item);
   const canRetry = isOperationRetryable(item);
+  const destination = item.kind === "task" ? mediaTaskDestination(item.task) : undefined;
+  const locateLabel = (destination?.stage === "shots" ? text.locateShot : text.locateAsset) + " · " + label;
   return (
     <div className="px-3 py-3">
       <div className="flex items-start gap-2">
@@ -1109,9 +1123,20 @@ function OperationRow({
         ) : null}
         <div className="min-w-0 flex-1">
           <div className="flex items-start gap-2">
-            <p className="min-w-0 flex-1 truncate text-xs font-medium">
-              {label}
-            </p>
+            {destination ? (
+              <button
+                type="button"
+                className="-my-1 flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-medium hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+                aria-label={locateLabel}
+                title={locateLabel}
+                onClick={() => onLocate(destination.episodeId, destination.panelId, destination.stage, destination.focus)}
+              >
+                <span className="truncate">{label}</span>
+                <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            ) : (
+              <p className="min-w-0 flex-1 truncate text-xs font-medium">{label}</p>
+            )}
             <StatusIndicator
               compact
               locale={locale}

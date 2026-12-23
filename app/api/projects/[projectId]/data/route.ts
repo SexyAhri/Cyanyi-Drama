@@ -4,6 +4,7 @@ import { createDatabaseMediaTaskStore } from "@/lib/media/task-store";
 import { getProject, listEpisodes } from "@/lib/projects/queries";
 import { listWorkflowRunSummaries } from "@/lib/workflow/store";
 import { prisma } from "@/lib/server/prisma";
+import type { StudioMediaTask } from "@/features/studio/types";
 
 type RouteContext = { params: Promise<{ projectId: string }> };
 
@@ -100,7 +101,7 @@ async function resolveOperationTargets(
         id: { in: ids("character_appearance") },
         character: { projectId },
       },
-      select: { id: true, character: { select: { name: true } } },
+      select: { id: true, characterId: true, character: { select: { name: true } } },
     }),
     prisma.novelLocation.findMany({
       where: { id: { in: ids("location") }, projectId },
@@ -111,7 +112,7 @@ async function resolveOperationTargets(
         id: { in: ids("location_image") },
         location: { projectId },
       },
-      select: { id: true, location: { select: { name: true } } },
+      select: { id: true, locationId: true, location: { select: { name: true } } },
     }),
     prisma.novelProp.findMany({
       where: { id: { in: ids("prop") }, projectId },
@@ -122,7 +123,7 @@ async function resolveOperationTargets(
         id: { in: ids("storyboard_panel") },
         storyboard: { projectId },
       },
-      select: { id: true, panelIndex: true, description: true },
+      select: { id: true, panelIndex: true, description: true, storyboard: { select: { episodeId: true } } },
     }),
     prisma.voiceLine.findMany({
       where: {
@@ -134,30 +135,38 @@ async function resolveOperationTargets(
   ]);
   const result = new Map<
     string,
-    { displayName?: string; displayIndex?: number; displaySummary?: string }
+    Pick<StudioMediaTask, "displayName" | "displayIndex" | "displaySummary" | "studioTarget">
   >();
   for (const row of characters)
     result.set(operationTargetKey("character", row.id), {
       displayName: row.name,
+      studioTarget: { stage: "assets", assetId: row.id },
     });
   for (const row of appearances)
     result.set(operationTargetKey("character_appearance", row.id), {
       displayName: row.character.name,
+      studioTarget: { stage: "assets", assetId: row.characterId },
     });
   for (const row of locations)
     result.set(operationTargetKey("location", row.id), {
       displayName: row.name,
+      studioTarget: { stage: "assets", assetId: row.id },
     });
   for (const row of locationImages)
     result.set(operationTargetKey("location_image", row.id), {
       displayName: row.location.name,
+      studioTarget: { stage: "assets", assetId: row.locationId },
     });
   for (const row of props)
-    result.set(operationTargetKey("prop", row.id), { displayName: row.name });
+    result.set(operationTargetKey("prop", row.id), {
+      displayName: row.name,
+      studioTarget: { stage: "assets", assetId: row.id },
+    });
   for (const row of panels)
     result.set(operationTargetKey("storyboard_panel", row.id), {
       displayIndex: row.panelIndex + 1,
       displaySummary: row.description ?? undefined,
+      studioTarget: { stage: "shots", episodeId: row.storyboard.episodeId, panelId: row.id },
     });
   for (const row of voiceLines)
     result.set(operationTargetKey("voice_line", row.id), {

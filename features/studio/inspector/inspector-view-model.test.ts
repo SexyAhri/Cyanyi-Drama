@@ -13,6 +13,7 @@ import {
   buildTraceRows,
   isOperationDeletable,
   isOperationRetryable,
+  mediaTaskDestination,
   operationErrorMessage,
   operationCauseKey,
   operationModelKey,
@@ -33,6 +34,27 @@ import {
 } from "./inspector-view-model";
 
 describe("studio inspector view model", () => {
+  it.each(["image", "video"] as const)("opens the owning shot and its %s preview", kind => {
+    const studioTarget = { stage: "shots", episodeId: "owner", panelId: "panel" } as const;
+    expect(mediaTaskDestination({ kind, studioTarget })).toEqual({
+      ...studioTarget, focus: { media: kind, preview: true },
+    });
+  });
+
+  it("keeps the current episode when opening a project asset and also works before the first episode", () => {
+    const task = { kind: "image", studioTarget: { stage: "assets", assetId: "parent" } } as const;
+    expect(mediaTaskDestination(task)).toEqual({
+      stage: "assets", episodeId: undefined, panelId: undefined, focus: { assetId: "parent" },
+    });
+  });
+
+  it("omits links for deleted targets and unsupported media", () => {
+    expect(mediaTaskDestination({ kind: "image" })).toBeUndefined();
+    expect(mediaTaskDestination({
+      kind: "audio", studioTarget: { stage: "shots", episodeId: "ep", panelId: "shot" },
+    })).toBeUndefined();
+  });
+
   it("puts a directly linked workflow or media run at the start of the operations list", () => {
     const items = [
       { id: "step-a", kind: "workflow-step", updatedAt: "1", workflow: { id: "run-a" }, step: { id: "step-a" } },

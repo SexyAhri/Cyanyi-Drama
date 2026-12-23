@@ -23,6 +23,17 @@ export type OperationItem =
 
 export type OperationFailureFilters = { cause?: string; model?: string; phase?: string };
 
+export function mediaTaskDestination(task: Pick<StudioMediaTask, "studioTarget" | "kind">) {
+  const target = task.studioTarget;
+  if (target?.stage === "assets" && task.kind === "image") {
+    // The inspector can show another episode's tasks without changing the workspace episode.
+    return { stage: target.stage, episodeId: undefined, panelId: undefined, focus: { assetId: target.assetId } };
+  }
+  if (target?.stage === "shots" && (task.kind === "image" || task.kind === "video")) {
+    return { ...target, focus: { media: task.kind, preview: true } } as const;
+  }
+}
+
 const structuredFailure = /STRUCTURED_(JSON|SCHEMA|SEMANTIC)_INVALID/i;
 const transportFailure = /STRUCTURED_PROVIDER_TRANSPORT_FAILED:stage=(request|response_body|response_payload);/;
 

@@ -200,7 +200,7 @@ export function WorkspaceTopbar({
             aria-controls="studio-activity"
             aria-label={locale === "en" ? "Tasks" : "任务"}
             title={locale === "en" ? "Tasks" : "任务"}
-            className="hidden sm:inline-flex"
+            className="max-sm:w-8 max-sm:px-0"
             onClick={() => onOpenActivity("operations")}
             size="sm"
             variant={activityTab === "operations" ? "secondary" : "ghost"}

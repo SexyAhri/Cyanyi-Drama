@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createMediaTask } from "@/lib/media/task-contract";
 import type { WorkflowRunSummary, WorkspaceSnapshot } from "../types";
 import { OperationsPanel } from "./operations-panel";
 import { StoryResults, storySectionText } from "../writing/story-progress";
@@ -32,15 +33,42 @@ function renderRow(patch: Partial<WorkflowRunSummary> = {}) {
     }],
     ...patch,
   };
-  const snapshot = { workflows: [workflow], tasks: [] } as unknown as WorkspaceSnapshot;
+  return renderOperations([workflow], []);
+}
+
+function renderOperations(workflows: WorkflowRunSummary[], tasks: WorkspaceSnapshot["tasks"]) {
+  const snapshot = { workflows, tasks } as WorkspaceSnapshot;
   return renderToStaticMarkup(
     <TooltipProvider>
-      <OperationsPanel locale="zh-CN" snapshot={snapshot} onRefresh={() => undefined} onTrace={() => undefined} />
+      <OperationsPanel locale="zh-CN" snapshot={snapshot} onLocate={() => undefined} onRefresh={() => undefined} onTrace={() => undefined} />
     </TooltipProvider>,
   );
 }
 
 describe("failed operation recovery", () => {
+  it("links resolved task titles without hiding retry or trace controls", () => {
+    const task = createMediaTask({
+      id: "image", kind: "image", provider: "local", protocol: "local", model: "image", request: {},
+    });
+    const html = renderOperations([], [
+      {
+        ...task, status: "failed", targetType: "character_appearance", displayName: "沈雁",
+        studioTarget: { stage: "assets", assetId: "person" },
+      },
+      {
+        ...task, id: "video", kind: "video", targetType: "storyboard_panel", displayIndex: 3,
+        studioTarget: { stage: "shots", episodeId: "episode", panelId: "panel" },
+      },
+      { ...task, id: "deleted", targetType: "prop", displayName: "厢灯" },
+    ]);
+    expect(html).toContain('aria-label="定位资产 · 角色-沈雁-素材生成"');
+    expect(html).toContain('aria-label="定位镜头 · 分镜-镜头 03-视频生成"');
+    expect(html).toContain("道具-厢灯-素材生成</p>");
+    expect(html).not.toContain("定位资产 · 道具");
+    expect(html).toContain("按原配置重试</button>");
+    expect(html).toContain('aria-label="查看 Trace"');
+  });
+
   it("surfaces the readable failure, the saved draft and a visible retry without rendering diagnostics", () => {
     const html = renderRow();
     expect(html).toContain("第 1 场的首帧设计与剧本中的开场状态不一致。");

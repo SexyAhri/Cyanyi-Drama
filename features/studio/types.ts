@@ -51,6 +51,9 @@ export type StudioMediaTask = MediaTask & {
   displayName?: string;
   displayIndex?: number;
   displaySummary?: string;
+  studioTarget?:
+    | { stage: "assets"; assetId: string }
+    | { stage: "shots"; episodeId: string; panelId: string };
 };
 
 export type WorkflowRunSummary = {

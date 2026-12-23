@@ -148,6 +148,7 @@ export function StudioInspector({
             episodeId={taskEpisode?.id ?? context.episodeId}
             focusOperationId={focusOperationId}
             locale={locale}
+            onLocate={onLocate}
             onRefresh={onRefresh}
             onTrace={setTraceId}
             snapshot={snapshot}
