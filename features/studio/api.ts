@@ -889,6 +889,7 @@ export async function generateStudioAsset(
 export async function generateStudioAssetBatch(
   projectId: string,
   input: {
+    missingOnly?: boolean;
     channelId: string;
     model: string;
     prompt: string;
@@ -902,8 +903,10 @@ export async function generateStudioAssetBatch(
   return request<{
     batchId: string;
     count: number;
+    results: Array<{ item: { targetId: string }; task: MediaTask }>;
+    skipped?: Array<{ item: { targetId: string }; reason: "existing" | "active" }>;
     summary?: { requested: number; submitted: number; failedToSubmit: number };
-    failures?: Array<{ item: unknown; message: string }>;
+    failures?: Array<{ item: { targetId: string }; message: string }>;
   }>(
     `/api/projects/${encodeURIComponent(projectId)}/assets/generate-batch`,
     {
@@ -1061,7 +1064,8 @@ export async function preflightStudioPanelBatch(
   },
   signal?: AbortSignal,
 ) {
-  return request<{ preflight: StoryboardBatchPreflightResult }>(
+  // A quote does not change project data. Typing in the editor must not reload the workspace.
+  return requestUncached<{ preflight: StoryboardBatchPreflightResult }>(
     `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/batch-preflight`,
     {
       body: JSON.stringify(input),

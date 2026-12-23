@@ -61,6 +61,7 @@ import {
 } from "./asset-dialogs";
 import {
   buildAllAssetEntities,
+  candidateSelection,
   latestEntityTask,
   type AssetFilter,
   getProjectSourceAssets,
@@ -71,6 +72,8 @@ import {
 import { BatchVisualDesignDialog } from "./batch-visual-design-dialog";
 import { VisualProfilePanel } from "./visual-profile-panel";
 import { AssetFilters, AssetOverview, useAssetOverview } from "./asset-overview";
+import { useAssetFill } from "./asset-fill-actions";
+import { assetModelPreference } from "./asset-fill";
 import { StorySectionText, useStoryProgress } from "../writing/story-progress";
 
 type AssetTab = StudioAssetKind | "source" | "overview";
@@ -178,12 +181,18 @@ export function AssetsWorkspace({
     [catalog, snapshot.project.config.artStyle, snapshot.tasks],
   );
   const target = allEntities.find(entity => entity.id === focusedAssetId);
-  const tab = activeTab ?? target?.kind ?? (allEntities.length ? "overview" : "character");
+  const tab = target?.kind ?? activeTab ?? (allEntities.length ? "overview" : "character");
   const entities = useMemo(() => allEntities.filter(item => item.kind === tab), [tab, allEntities]);
   const selectedEntity = target?.kind === tab ? target : entities[0];
   const overview = useAssetOverview({
     entities: allEntities, projectId, tasks: snapshot.tasks, filter,
     episodeId: tab === "overview" ? episodeId : undefined,
+  });
+  const fill = useAssetFill({
+    projectId, locale, config: snapshot.project.config, models: imageModels, tasks: snapshot.tasks,
+    entities: tab === "overview" && !overview.pending && !error
+      ? overview.groups[filter].map(item => item.entity) : [],
+    onRefresh,
   });
   const openEntity = (kind: StudioAssetKind, id: string) => {
     setActiveTab(kind);
@@ -261,12 +270,7 @@ export function AssetsWorkspace({
     if (!selectedEntity || !candidate.assetId) return;
     setIsSelecting(true);
     try {
-      await selectStudioAsset(projectId, {
-        targetType: selectedEntity.kind,
-        targetId:
-          selectedEntity.kind === "prop" ? selectedEntity.id : candidate.id,
-        assetId: selectedEntity.kind === "prop" ? candidate.assetId : undefined,
-      });
+      await selectStudioAsset(projectId, candidateSelection(selectedEntity, candidate));
       toast.success(copy.assetSelected);
       await refreshAll();
     } catch (requestError) {
@@ -353,8 +357,7 @@ export function AssetsWorkspace({
     );
   }
 
-  const imagePreference = (kind: StudioAssetKind) => kind === "location"
-    ? snapshot.project.config.locationModel : kind === "character" ? snapshot.project.config.characterModel : null;
+  const imagePreference = (kind: StudioAssetKind) => assetModelPreference(kind, snapshot.project.config);
   const checkedEntities = entities.filter((entity) =>
     checkedEntityIds.includes(entity.id),
   );
@@ -555,6 +558,7 @@ export function AssetsWorkspace({
 
         <TabsContent className="flex min-h-0 flex-1 flex-col overflow-hidden" value="overview">
           <AssetOverview
+            fill={fill}
             overview={overview}
             locale={locale}
             filter={filter}

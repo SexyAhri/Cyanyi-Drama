@@ -1,5 +1,5 @@
 import { readBindings } from "@/lib/production/visual-bindings";
-import type { ProjectAssetCatalog, ProjectMediaAsset } from "../types";
+import type { ProjectAssetCatalog, ProjectMediaAsset, StudioMediaTask } from "../types";
 import { characterReference } from "@/lib/assets/character-reference";
 import type { MediaTask } from "@/lib/media/task-contract";
 import {
@@ -42,7 +42,7 @@ export function buildStudioAssetEntities(
       .filter(
         (task) =>
           task.kind === "image" &&
-          ["queued", "running", "failed", "canceled"].includes(task.status) &&
+          ["queued", "running", "canceling", "failed", "canceled"].includes(task.status) &&
           task.targetId,
       )
       .map((task) => task.targetId as string),
@@ -175,11 +175,26 @@ export function buildAllAssetEntities(catalog: ProjectAssetCatalog, style?: stri
   return domainKinds.flatMap(kind => buildStudioAssetEntities(catalog, kind, style, tasks));
 }
 
-export function latestEntityTask(entity: StudioAssetEntity, tasks: MediaTask[]) {
+export function isAssetTaskActive(task?: MediaTask) {
+  return !!task && ["queued", "running", "canceling"].includes(task.status);
+}
+
+export function latestEntityTask(entity: StudioAssetEntity, tasks: StudioMediaTask[]) {
   const targets = new Set([entity.id, ...entity.candidates.map(candidate => candidate.id)]);
-  return tasks.filter(task =>
-    task.kind === "image" && task.targetId && targets.has(task.targetId),
-  ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const matching = tasks.filter(task =>
+    task.kind === "image" && (task.studioTarget?.stage === "assets"
+      ? task.studioTarget.assetId === entity.id
+      : task.targetId && targets.has(task.targetId)),
+  ).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // Another candidate can fail while an earlier request is still running.
+  return matching.find(isAssetTaskActive) ?? matching[0];
+}
+
+export function candidateSelection(entity: StudioAssetEntity, candidate: StudioAssetCandidate) {
+  if (!candidate.assetId) throw new Error("Missing candidate image");
+  return entity.kind === "prop"
+    ? { targetType: entity.kind, targetId: entity.id, assetId: candidate.assetId }
+    : { targetType: entity.kind, targetId: candidate.id };
 }
 
 export function assetImageState(entity: StudioAssetEntity) {

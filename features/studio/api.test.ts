@@ -8,11 +8,22 @@ import {
   uploadStudioEpisodeAudioTrack,
   loadStudioAssetCatalog,
   loadStudioStoryboard,
+  preflightStudioPanelBatch,
 } from "./api";
-import { invalidateStudioCache, setStudioCacheScope } from "./request-cache";
+import { invalidateStudioCache, setStudioCacheScope, studioCacheRevision } from "./request-cache";
 
 describe("workflow output catalog refresh", () => {
   afterEach(() => { invalidateStudioCache(undefined, true); vi.unstubAllGlobals(); });
+  it("keeps the workspace cache intact while quoting prompt edits", async () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ preflight: {} })));
+    const before = studioCacheRevision();
+    await preflightStudioPanelBatch("p", "e", {
+      channelId: "channel", model: "image", kind: "image", items: [],
+    });
+    expect(studioCacheRevision()).toBe(before);
+  });
+
   it("refreshes every shared catalog page and storyboard after output changes", async () => {
     vi.stubGlobal("window", {});
     vi.stubGlobal("document", { documentElement: { lang: "zh-CN" } });

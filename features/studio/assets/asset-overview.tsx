@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Box, CheckCircle2, ImagePlus, LoaderCircle, MapPin, PackageOpen, UserRound } from "lucide-react";
+import { Box, CheckCircle2, LoaderCircle, MapPin, PackageOpen, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MediaTask } from "@/lib/media/task-contract";
 import { loadStudioProductionData, loadStudioStoryboard } from "../api";
 import type { StudioLocale } from "../types";
 import { assetKindLabel } from "./asset-dialogs";
+import { AssetFillActions, AssetFillButton, type AssetFill } from "./asset-fill-actions";
 import {
-  assetImageState, domainKinds, latestEntityTask, referencedAssets,
+  assetImageState, domainKinds, isAssetTaskActive, latestEntityTask, referencedAssets,
   type AssetFilter, type StudioAssetEntity,
 } from "./asset-view-model";
 
@@ -101,8 +102,9 @@ export function AssetFilters({
 const kindIcons = { character: UserRound, location: MapPin, prop: Box };
 
 export function AssetOverview({
-  overview, filter, locale, onSelect,
+  overview, filter, locale, onSelect, fill,
 }: {
+  fill: AssetFill;
   overview: Overview;
   filter: AssetFilter;
   locale: StudioLocale;
@@ -116,6 +118,9 @@ export function AssetOverview({
 
   return (
     <div data-asset-overview key={filter} className="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-3 pb-8 @min-[70rem]/assets:pt-5">
+      {fill.targets.length > 0 && <div className="mb-3 flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <AssetFillActions fill={fill} overview />
+      </div>}
       {pending ? error ? (
         <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
           {error}<Button size="sm" variant="outline" onClick={retry}>{en ? "Retry" : "重试"}</Button>
@@ -145,34 +150,41 @@ export function AssetOverview({
                 </h2>
                 <div className="grid gap-x-6 gap-y-1 @min-[43rem]/group:@max-[70rem]/assets:grid-cols-2 @min-[51rem]/group:grid-cols-2 @min-[77rem]/group:grid-cols-3 @min-[112rem]/group:grid-cols-4">
                   {items.map(({ entity, preview, selected, task }) => {
-                    const active = task && ["queued", "running", "canceling"].includes(task.status);
-                    const failed = task?.status === "failed";
+                    const sending = fill.sending.includes(entity.id);
+                    const active = isAssetTaskActive(task) || fill.queued(entity.id) || sending;
+                    const failure = !preview && !active && fill.errors.get(entity.id);
+                    const failed = !!failure || task?.status === "failed";
+                    const canFill = !preview && !active;
                     const description = entity.visualProfile?.spec.visualIdentity || entity.description;
-                    const status = active ? en ? "Generating" : "生成中" : failed ? en ? "Last attempt failed" : "上次生成失败"
-                      : selected ? en ? "In use" : "已选用" : preview ? en ? "Choose image" : "待选用" : en ? "Add image" : "补图";
+                    const status = sending ? en ? "Sending" : "提交中"
+                      : active ? en ? "Generating" : "生成中" : failed ? en ? "Last attempt failed" : "上次生成失败"
+                      : selected ? en ? "In use" : "已选用" : preview ? en ? "Choose image" : "待选用" : en ? "No image" : "缺图";
                     return (
-                      <button key={entity.id} type="button" aria-label={entity.name + " · " + status}
-                        title={entity.name} onClick={() => onSelect(entity)}
-                        className="group/item flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @min-[32rem]/group:gap-4 @min-[32rem]/group:py-2">
-                        <span className="grid aspect-[3/2] w-[28%] max-w-44 shrink-0 place-items-center overflow-hidden rounded-md bg-muted/65 text-muted-foreground @min-[25rem]/group:aspect-video">
-                          {preview?.url ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img alt="" loading="lazy" className="size-full object-contain" src={preview.url} />
-                          ) : active ? <LoaderCircle className="size-5 animate-spin" /> : <Icon className="size-5 opacity-60 @min-[32rem]/group:size-6" strokeWidth={1.5} />}
-                        </span>
-                        <span className="grid min-w-0 flex-1 gap-1.5 @min-[32rem]/group:gap-2">
-                          <span className="flex min-w-0 items-center gap-3">
-                            <span className="min-w-0 truncate text-sm font-semibold @min-[32rem]/group:text-base">{entity.name}</span>
-                            <span className={cn("inline-flex items-center gap-1 text-xs text-muted-foreground group-hover/item:text-foreground",
-                              active && "text-status-running", failed && "text-destructive")}>
-                              {!active && !failed && (selected ? <CheckCircle2 className="size-3.5 text-status-success" />
-                                : !preview && <ImagePlus className="size-3.5" />)}
-                              {status}
-                            </span>
+                      <div key={entity.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center">
+                        <button type="button" aria-label={entity.name + " · " + status}
+                          title={entity.name} onClick={() => onSelect(entity)}
+                          className="group/item flex min-w-0 items-center gap-3 rounded-lg p-1 text-left transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @min-[32rem]/group:gap-4 @min-[32rem]/group:py-2">
+                          <span className="grid aspect-[3/2] w-[28%] max-w-44 shrink-0 place-items-center overflow-hidden rounded-md bg-muted/65 text-muted-foreground @min-[25rem]/group:aspect-video">
+                            {preview?.url ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img alt="" loading="lazy" className="size-full object-contain" src={preview.url} />
+                            ) : active ? <LoaderCircle className="size-5 animate-spin" /> : <Icon className="size-5 opacity-60 @min-[32rem]/group:size-6" strokeWidth={1.5} />}
                           </span>
-                          {description && <span className="line-clamp-2 text-xs leading-5 wrap-anywhere text-muted-foreground @min-[32rem]/group:text-sm @min-[32rem]/group:leading-6">{description}</span>}
-                        </span>
-                      </button>
+                          <span className="grid min-w-0 flex-1 gap-1.5 @min-[32rem]/group:gap-2">
+                            <span className="flex min-w-0 items-center gap-3">
+                              <span className="min-w-0 truncate text-sm font-semibold @min-[32rem]/group:text-base">{entity.name}</span>
+                              {(!canFill || failed) && <span className={cn("inline-flex items-center gap-1 text-xs text-muted-foreground group-hover/item:text-foreground",
+                                active && "text-status-running", failed && "text-destructive")}>
+                                {!active && !failed && selected && <CheckCircle2 className="size-3.5 text-status-success" />}
+                                {status}
+                              </span>}
+                            </span>
+                            {description && <span className="line-clamp-2 text-xs leading-5 wrap-anywhere text-muted-foreground @min-[32rem]/group:text-sm @min-[32rem]/group:leading-6">{description}</span>}
+                          </span>
+                        </button>
+                        {canFill && <AssetFillButton fill={fill} entity={entity} failed={failed} />}
+                        {failure && <div role="alert" className="col-span-2 text-xs wrap-anywhere text-destructive">{failure}</div>}
+                      </div>
                     );
                   })}
                 </div>

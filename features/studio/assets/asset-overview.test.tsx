@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { MediaTask } from "@/lib/media/task-contract";
 import { AssetFilters, AssetOverview, useAssetOverview } from "./asset-overview";
+import { useAssetFill } from "./asset-fill-actions";
 import type { AssetFilter, StudioAssetEntity } from "./asset-view-model";
 
 const assets: StudioAssetEntity[] = [
@@ -13,7 +14,7 @@ const assets: StudioAssetEntity[] = [
     ],
   },
   { id: "room", name: "展厅", kind: "location", description: "白墙", generationPrompt: "", candidates: [] },
-  { id: "pen", name: "水笔", kind: "prop", description: null, generationPrompt: "", candidates: [] },
+  { id: "pen", name: "水笔", kind: "prop", description: null, generationPrompt: "水笔", candidates: [] },
 ];
 
 const tasks = [
@@ -22,18 +23,37 @@ const tasks = [
   { kind: "image", status: "failed", targetId: "pen", updatedAt: "2026-02-01" },
 ] as MediaTask[];
 
-function Library({ filter }: { filter: AssetFilter }) {
+function Library({ filter, noModels = false }: { filter: AssetFilter; noModels?: boolean }) {
   const overview = useAssetOverview({ entities: assets, filter, projectId: "p", tasks });
+  const fill = useAssetFill({
+    projectId: "p", locale: "zh-CN", tasks, onRefresh: vi.fn(),
+    entities: overview.groups[filter].map(item => item.entity),
+    config: { characterModel: null, locationModel: null },
+    models: noModels ? [] : [{
+      id: "m", channelId: "c", channelName: "测试", modelId: "image", name: "生图", type: "image", modalities: ["image"],
+    }],
+  });
   return (
     <>
       <AssetFilters groups={overview.groups} locale="zh-CN" filter={filter} onFilter={vi.fn()}
         hasEpisode={false} episodeLoaded={overview.episodeLoaded} />
-      <AssetOverview overview={overview} filter={filter} locale="zh-CN" onSelect={vi.fn()} />
+      <AssetOverview fill={fill} overview={overview} filter={filter} locale="zh-CN" onSelect={vi.fn()} />
     </>
   );
 }
 
 describe("asset overview", () => {
+  it("offers only the missing idle asset for direct retry or batch submission", () => {
+    const html = renderToStaticMarkup(<Library filter="all" />);
+    expect(html).toContain("一键补图 · 1");
+    expect(html).toContain('aria-label="重试 · 水笔"');
+    expect(html).not.toMatch(/(重试|补图) · (林舟|展厅)/);
+    const unavailable = renderToStaticMarkup(<Library filter="missing" noModels />);
+    expect(unavailable).toContain("暂无可用图片模型");
+    expect(unavailable).not.toContain("一键补图");
+    expect(unavailable).toMatch(/<button(?=[^>]*aria-label="重试 · 水笔")(?=[^>]*disabled)/);
+  });
+
   it("shows the chosen image and the latest per-asset state", () => {
     const html = renderToStaticMarkup(<Library filter="all" />);
     expect(html).toContain('src="/first.png"');
