@@ -129,8 +129,8 @@ export async function createOrReuseWorkflowRun(
     resolveProductionConfiguration(definition.userId, scope),
     loadUserRuntimeSettings(definition.userId),
   ]);
-  const productionConfiguration = captureWorkflowSettings(published, runtime);
   const normalizedWorkflowType = definition.workflowType.trim();
+  const productionConfiguration = captureWorkflowSettings(published, runtime, normalizedWorkflowType);
   const registeredTemplate = getWorkflowTemplate(normalizedWorkflowType);
   // Always replace caller-supplied context, including through the generic workflow API.
   // Step inputs are persisted once; retries never reread edited shot facts or adopted assets.
@@ -173,7 +173,10 @@ export async function createOrReuseWorkflowRun(
         })),
       }
     : undefined;
-  const requestedConcurrency = workflowInput.concurrency;
+  // The account setting is authoritative for story packages, including generic API submissions.
+  const requestedConcurrency = normalizedWorkflowType === "story-package-generation"
+    ? productionConfiguration.workflow.concurrency
+    : workflowInput.concurrency;
   assertPreviewConfiguration(productionConfiguration, definition.expectedConfigurationHash);
   const concurrency = typeof requestedConcurrency === "number" && Number.isFinite(requestedConcurrency)
     ? Math.max(1, Math.min(8, Math.floor(requestedConcurrency)))

@@ -53,7 +53,7 @@ export async function POST(request: Request, context: Context) {
       ? await (async () => {
           const scope = workflowConfigurationScope({ projectId, episodeId, targetType, targetId });
           await assertConfigurationScope(user.id, scope);
-          return captureWorkflowSettings(await resolveProductionConfiguration(user.id, scope), runtimeSettings);
+          return captureWorkflowSettings(await resolveProductionConfiguration(user.id, scope), runtimeSettings, workflowType);
         })()
       : null;
     if (productionConfiguration)

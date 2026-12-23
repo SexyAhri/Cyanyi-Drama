@@ -79,7 +79,7 @@ beforeEach(() => {
 describe("workflow execution after configuration management removal", () => {
   it.each(["storyboard_panel_prompt_video_reference", "storyboard_panel_prompt_video_first-last", "storyboard_panel_video_review"])(
     "captures the selected shot and account runtime settings for %s", async targetType => {
-      const runtime = { ...DEFAULT_RUNTIME_SETTINGS, structuredRequestTimeoutSeconds: 31, structuredOutputStreaming: false, screenplayClipMaxChars: 800 };
+      const runtime = { ...DEFAULT_RUNTIME_SETTINGS, workflowConcurrency: 7, structuredRequestTimeoutSeconds: 31, structuredOutputStreaming: false, screenplayClipMaxChars: 800 };
       vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce(runtime);
       mocks.resolveConfiguration.mockImplementationOnce(async (_, scope) => ({
         ...configuration(), sound: { ...DEFAULT_SOUND_POLICY, mode: scope.panelId === "shot" ? "silent" : "native" },
@@ -95,10 +95,23 @@ describe("workflow execution after configuration management removal", () => {
       expect(mocks.resolveConfiguration).toHaveBeenCalledWith("user-1", { projectId: "project-1", episodeId: "episode-1", panelId: "shot" });
       const snapshot = configurationSnapshotSchema.parse(mocks.create.mock.calls[0][0].data.input.productionConfiguration);
       expect(snapshot.sound.mode).toBe("silent");
+      expect(snapshot.workflow.concurrency).toBe(DEFAULT_WORKFLOW_POLICY.concurrency);
       expect(snapshot.workflow).toMatchObject({ requestTimeoutSeconds: 31, structuredOutputStreaming: false, screenplayClipMaxChars: 800 });
       expect(snapshot.workflow).not.toHaveProperty("videoGenerationRatio");
     },
   );
+  it.each([1, 2, 4, 8])("freezes the account's %i story asset batches and ignores caller overrides", async concurrency => {
+    vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce({ ...DEFAULT_RUNTIME_SETTINGS, workflowConcurrency: concurrency });
+    mocks.captureProject.mockResolvedValue({ id: "project-1" });
+    await createOrReuseWorkflowRun({
+      id: "run-story", userId: "user-1", projectId: "project-1", workflowType: "story-package-generation",
+      input: { concurrency: 3 },
+      steps: [{ key: "generate_story_package", type: "generate_story_package", input: { concurrency: 7 } }],
+    });
+    expect(mocks.create.mock.calls[0][0].data.input).toMatchObject({
+      concurrency, productionConfiguration: { workflow: { concurrency } },
+    });
+  });
   it("replaces forged story-package project snapshots with a server-owned frozen capture", async () => {
     const snapshot = { id: "project-1", name: "原项目", config: { artStyle: "anime", episodeTargetDurationSeconds: 90 } };
     mocks.captureProject.mockResolvedValue(snapshot);

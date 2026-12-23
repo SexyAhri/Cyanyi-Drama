@@ -84,7 +84,7 @@ export async function regenerateWithPublishedConfiguration(
       resolveProductionRequestConfiguration(userId, workflowConfigurationScope(prior)),
       loadUserRuntimeSettings(userId),
     ]);
-    const snapshot = captureWorkflowSettings(published, runtime);
+    const snapshot = captureWorkflowSettings(published, runtime, prior.workflowType);
     const version =
       typeof prior.input?.executionVersion === "number"
         ? prior.input.executionVersion + 1

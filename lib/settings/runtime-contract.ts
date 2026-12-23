@@ -1,12 +1,14 @@
 import { z } from "zod";
 
+export const MAX_WORKFLOW_CONCURRENCY = 8;
+
 export const runtimeSettingsSchema = z
   .object({
     structuredRequestTimeoutSeconds: z.number().int().min(10).max(3_600),
     structuredOutputStreaming: z.boolean(),
     structuredTransportMaxAttempts: z.number().int().min(1).max(10),
     workflowStepMaxAttempts: z.number().int().min(1).max(10),
-    workflowConcurrency: z.number().int().min(1).max(8),
+    workflowConcurrency: z.number().int().min(1).max(MAX_WORKFLOW_CONCURRENCY),
     screenplayClipMaxChars: z.number().int().min(400).max(4_000),
     imageGenerationRatio: z.enum([
       "1:1",

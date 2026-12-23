@@ -122,6 +122,9 @@ export type ShellCopy = {
   settingsStructuredTimeout: string;
   settingsStructuredTimeoutHint: string;
   settingsStructuredStreaming: string;
+  settingsStoryAssetConcurrency: string;
+  settingsStoryAssetConcurrencyHint: string;
+  settingsStoryAssetBatches: (count: number, isDefault: boolean) => string;
   settingsStreamingEnabled: string;
   settingsStreamingDisabled: string;
   settingsWorkflowExecution: string;
@@ -328,6 +331,10 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsStructuredTimeout: "Request timeout (seconds)",
     settingsStructuredTimeoutHint: "10-3600 seconds per request.",
     settingsStructuredStreaming: "Response mode",
+    settingsStoryAssetConcurrency: "Parallel asset batches per story package",
+    settingsStoryAssetConcurrencyHint: "Applies to character, prop and location profiles. Lower this if your provider rate-limits requests.",
+    settingsStoryAssetBatches: (count, isDefault) =>
+      count === 1 ? "1 batch (sequential)" : `${count} batches${isDefault ? " (default)" : ""}`,
     settingsStreamingEnabled: "Streaming",
     settingsStreamingDisabled: "Non-streaming",
     settingsWorkflowExecution: "Script segmentation",
@@ -533,6 +540,10 @@ export const shellCopyByLocale: Record<AgentLocale, ShellCopy> = {
     settingsStructuredTimeout: "单次请求超时（秒）",
     settingsStructuredTimeoutHint: "范围 10-3600 秒。",
     settingsStructuredStreaming: "响应模式",
+    settingsStoryAssetConcurrency: "策划包资产并发数",
+    settingsStoryAssetConcurrencyHint: "同时生成角色、道具和场景档案的批数。遇到渠道限流时可调低。",
+    settingsStoryAssetBatches: (count, isDefault) =>
+      count === 1 ? "1 批（串行）" : `${count} 批${isDefault ? "（默认）" : ""}`,
     settingsStreamingEnabled: "流式响应",
     settingsStreamingDisabled: "非流式响应",
     settingsWorkflowExecution: "剧本分段",

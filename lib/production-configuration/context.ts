@@ -17,9 +17,16 @@ export function captureTextOptions(
   };
 }
 
-export function captureWorkflowSettings(snapshot: ProductionConfigurationSnapshot, settings: RuntimeSettings) {
+export function captureWorkflowSettings(
+  snapshot: ProductionConfigurationSnapshot,
+  settings: RuntimeSettings,
+  workflowType?: string,
+) {
   const captured = captureTextOptions(snapshot, structuredRequestOptions(settings));
   captured.workflow.screenplayClipMaxChars = settings.screenplayClipMaxChars;
+  if (workflowType === "story-package-generation") {
+    captured.workflow.concurrency = settings.workflowConcurrency;
+  }
   return captured;
 }
 

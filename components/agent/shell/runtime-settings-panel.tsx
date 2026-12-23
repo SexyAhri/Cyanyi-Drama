@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/select";
 import {
   DEFAULT_RUNTIME_SETTINGS,
+  MAX_WORKFLOW_CONCURRENCY,
   runtimeSettingsSchema,
   type RuntimeSettings,
 } from "@/lib/settings/runtime-contract";
@@ -135,7 +136,7 @@ export function RuntimeSettingsPanel({
         description={copy.settingsRuntimeRequestsDescription}
         title={copy.settingsRuntimeRequests}
       >
-        <div className="grid max-w-xl items-start gap-4">
+        <div className="grid items-start gap-4 lg:grid-cols-3">
           <NumberField
             disabled={loading || saving}
             hint={copy.settingsStructuredTimeoutHint}
@@ -156,6 +157,17 @@ export function RuntimeSettingsPanel({
               { label: copy.settingsStreamingDisabled, value: "non-stream" },
             ]}
             value={settings.structuredOutputStreaming ? "stream" : "non-stream"}
+          />
+          <SelectField
+            disabled={loading || saving}
+            label={copy.settingsStoryAssetConcurrency}
+            hint={copy.settingsStoryAssetConcurrencyHint}
+            onChange={(value) => update("workflowConcurrency", Number(value))}
+            options={Array.from({ length: MAX_WORKFLOW_CONCURRENCY }, (_, index) => ({
+              label: copy.settingsStoryAssetBatches(index + 1, index + 1 === DEFAULT_RUNTIME_SETTINGS.workflowConcurrency),
+              value: String(index + 1),
+            }))}
+            value={String(settings.workflowConcurrency)}
           />
         </div>
       </SettingsSection>
@@ -336,12 +348,14 @@ function NumberField({
 
 function SelectField({
   disabled,
+  hint,
   label,
   onChange,
   options,
   value,
 }: {
   disabled: boolean;
+  hint?: string;
   label: string;
   onChange: (value: string) => void;
   options: Array<{ label: string; value: string }>;
@@ -356,7 +370,7 @@ function SelectField({
         onValueChange={(next) => next && onChange(next)}
         value={value}
       >
-        <SelectTrigger id={id} className="h-9 w-full text-sm data-[size=default]:h-9">
+        <SelectTrigger id={id} aria-describedby={hint ? `${id}-hint` : undefined} className="h-9 w-full text-sm data-[size=default]:h-9">
           <SelectValue>
             {options.find((option) => option.value === value)?.label}
           </SelectValue>
@@ -369,6 +383,7 @@ function SelectField({
           ))}
         </SelectContent>
       </Select>
+      {hint && <p className="text-xs leading-5 text-muted-foreground" id={`${id}-hint`}>{hint}</p>}
     </div>
   );
 }

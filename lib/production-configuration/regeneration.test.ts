@@ -13,6 +13,17 @@ const fresh = () => ({ ...mergeProductionConfigurations([{ sound: { music: "off"
 const prior = () => ({ id: "old", userId: "user", projectId: "p", targetId: "p", workflowType: "production", status: "succeeded", updatedAt: "2026-10-13", input: { productionConfiguration: { ...fresh(), sound: { ...fresh().sound, music: "designed" } }, concurrency: 8, instructions: "Keep source facts" }, steps: [{ id: "old-step", key: "design", type: "design_asset_visual", input: { targetId: "asset" }, dependsOn: [], artifactTypes: [], maxAttempts: 3, retryable: true, status: "succeeded", output: { cached: true } }] });
 beforeEach(() => { vi.clearAllMocks(); mocks.get.mockImplementation(async (_user, id) => id === "old" ? prior() : null); mocks.resolve.mockResolvedValue(fresh()); mocks.create.mockResolvedValue({ workflow: { id: "new", status: "queued" }, reused: false }); });
 describe("new execution versions", () => {
+  it("previews the latest story asset concurrency and detects a change before submission", async () => {
+    mocks.get.mockResolvedValue({ ...prior(), workflowType: "story-package-generation" });
+    vi.mocked(loadUserRuntimeSettings).mockResolvedValueOnce({ ...DEFAULT_RUNTIME_SETTINGS, workflowConcurrency: 4 });
+    const result = await regenerateWithPublishedConfiguration("user", { kind: "workflow", id: "old", preview: true });
+    if (!("preview" in result) || !result.preview) throw new Error("preview missing");
+    expect(result.preview.configuration.workflow.concurrency).toBe(4);
+    await expect(regenerateWithPublishedConfiguration("user", {
+      kind: "workflow", id: "old", preview: false, token: result.preview.token, idempotencyKey: "123e4567-e89b-42d3-a456-426614174000",
+    })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
   it("previews the original shot scope and requires new confirmation when account limits change", async () => {
     const shot = { ...prior(), episodeId: "e", targetType: "storyboard_panel_prompt_video_reference", targetId: "shot" };
     mocks.get.mockResolvedValue(shot);
