@@ -17,6 +17,8 @@ import { generateAndSaveStoryPackage, type StoryPackageProjectSnapshot } from "@
 import { storySetupSchema } from "@/lib/studio/production-input";
 import { parseVideoPromptOptions, VideoPromptConstraintError } from "@/lib/media/video-prompt-options";
 import { designStoryboardMediaPrompt, type StoryboardPromptContext } from "@/lib/media/storyboard-prompt-design";
+import { fillMissingVideoPrompt } from "@/lib/media/video-prompt-fill";
+import { VIDEO_PROMPT_FILL_TARGET } from "./contract";
 import { reviewStoryboardVideo } from "@/lib/media/storyboard-video-review";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
 import {
@@ -748,6 +750,7 @@ async function runStep(
     id: string;
     projectId: string;
     workflowType: string;
+    targetType: string | null;
     episodeId: string | null;
     input: Prisma.JsonValue | null;
   },
@@ -954,8 +957,14 @@ async function runStep(
       ...result.trace,
       rawOutput: result.rawOutput,
     });
+    const fillAtRevision = getString(input.fillAtRevision);
+    const filled = run.targetType === VIDEO_PROMPT_FILL_TARGET && kind === "video" && fillAtRevision
+      ? await fillMissingVideoPrompt({ userId, projectId: run.projectId, episodeId: run.episodeId, panelId,
+          updatedAt: fillAtRevision, prompt: result.design.prompt, details: result.design })
+      : undefined;
     return {
       ...result,
+      ...(filled !== undefined && { filled }),
       promptTraces: [{ ...result.trace, rawOutput: result.rawOutput }],
     };
   }

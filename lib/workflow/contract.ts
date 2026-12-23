@@ -1,3 +1,5 @@
+export const VIDEO_PROMPT_FILL_TARGET = "storyboard_panel_prompt_video_fill";
+
 export const WORKFLOW_RUN_STATUSES = [
   "queued",
   "running",

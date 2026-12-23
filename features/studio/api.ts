@@ -1076,6 +1076,19 @@ export async function preflightStudioPanelBatch(
   );
 }
 
+export async function fillStudioVideoPrompts(projectId: string, episodeId: string, input: {
+  panelIds: string[];
+  channelId: string;
+  model: string;
+  locale: "en" | "zh";
+  target?: import("@/lib/media/video-prompt-options").VideoPromptOptions["target"];
+}) {
+  return request<{ count: number; skipped: number; failures: Array<{ panelId: string; message: string }> }>(
+    `/api/projects/${encodeURIComponent(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/fill-video-prompts`,
+    { body: JSON.stringify(input), headers: { "Content-Type": "application/json" }, method: "POST" },
+  );
+}
+
 export async function designStudioPanelPrompt(
   projectId: string,
   episodeId: string,

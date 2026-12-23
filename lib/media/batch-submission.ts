@@ -1,11 +1,11 @@
-export type BatchSubmissionFailure = {
-  item: unknown;
+export type BatchSubmissionFailure<Item = unknown> = {
+  item: Item;
   message: string;
 };
 
 export type BatchSubmissionResult<Item, Value> = {
   results: Array<{ item: Item; value: Value }>;
-  failures: Array<{ item: Item; message: string }>;
+  failures: BatchSubmissionFailure<Item>[];
   summary: {
     requested: number;
     submitted: number;

@@ -66,9 +66,7 @@ const promptCopy = {
     modelLimit: "模型单次上限",
     segment: "片段",
     generationRequests: "实际生成请求",
-    providerCostUnknown: "仅计算本平台额度，渠道报价和余额需向服务商确认。",
     quotaKnown: "本平台可用余额 / 本批预计冻结",
-    quotaSufficient: "余额可用",
     quotaInsufficient: "余额不足，不能提交",
     quotaUnknown: "未配置计费价格，平台费用未知",
     batchBudget: "本批最高额度（可选）",
@@ -96,9 +94,7 @@ const promptCopy = {
     modelLimit: "Model limit per request",
     segment: "Segment",
     generationRequests: "Generation requests",
-    providerCostUnknown: "Platform credits only. Check rates and balances with the provider.",
     quotaKnown: "Available credits / estimated batch hold",
-    quotaSufficient: "Credits available",
     quotaInsufficient: "Insufficient credits; submission blocked",
     quotaUnknown: "No billing price configured; platform charge is unknown",
     batchBudget: "Batch credit cap (optional)",
@@ -173,6 +169,7 @@ export function BatchGenerationDialog({
   const [projectBudget, setProjectBudget] =
     useState<StudioMediaBudgetSummary | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
+  const [preflightAttempt, retryPreflight] = useState(0);
   const selectedModel = models.find((model) => model.id === modelId);
   const videoOptions = useShotVideoOptions(kind === "video" ? selectedModel : undefined, videoDefaults);
   const { ratio, resolution, duration } = videoOptions ?? {};
@@ -182,12 +179,22 @@ export function BatchGenerationDialog({
         nextStoryboardPanel(panel, allPanels), selectedModel)),
     [allPanels, panels, selectedModel, duration],
   );
-  const modeTargets = useMemo(
+  const eligibleTargets = useMemo(
     () =>
       kind === "video" && mode === "first-last" ? firstLastPanels : panels,
     [firstLastPanels, kind, mode, panels],
   );
   const { activePanelIds, withMedia: completedPanelIds, partial } = batchState;
+  const { modeTargets, deferredCount } = useMemo(() => {
+    const requests = eligibleTargets.filter(panel => !activePanelIds.has(panel.id) &&
+      !(skipCompleted && completedPanelIds.has(panel.id)));
+    const firstBatch = new Set(requests.slice(0, 50).map(panel => panel.id));
+    return {
+      modeTargets: eligibleTargets.filter(panel => firstBatch.has(panel.id) || activePanelIds.has(panel.id) ||
+        (skipCompleted && completedPanelIds.has(panel.id))),
+      deferredCount: Math.max(0, requests.length - 50),
+    };
+  }, [activePanelIds, completedPanelIds, eligibleTargets, skipCompleted]);
   const skippedPartial = modeTargets.filter(panel =>
     skipCompleted && !activePanelIds.has(panel.id) && partial.has(panel.id));
   const readyTargets = modeTargets.filter(
@@ -218,7 +225,7 @@ export function BatchGenerationDialog({
   );
   const inputMode = videoInputMode(panels.filter(panel =>
     !activePanelIds.has(panel.id) && !(skipCompleted && completedPanelIds.has(panel.id))), selectedModel);
-  const blockedCount = modeTargets.filter(
+  const blockedCount = preflightLoading || preflightError || !selectedModel ? 0 : modeTargets.filter(
     (panel) =>
       !activePanelIds.has(panel.id) &&
       !(skipCompleted && completedPanelIds.has(panel.id)) &&
@@ -338,6 +345,7 @@ export function BatchGenerationDialog({
     selectedModel,
     ratio, resolution, duration,
     batchBudgetLimit,
+    preflightAttempt,
     promptText.preflightFailed,
     skipCompleted,
   ]);
@@ -420,62 +428,81 @@ export function BatchGenerationDialog({
           </DialogTitle>
           <DialogDescription>
             {locale === "en" ? "Shots in scope" : "本次范围"} · {panels.length}
-            {modeTargets.length < panels.length && (locale === "en"
-                ? ` · ${panels.length - modeTargets.length} ineligible for paired frames`
-                : ` · ${panels.length - modeTargets.length} 镜不符合首尾帧条件`)}
+            {eligibleTargets.length < panels.length && (locale === "en"
+                ? ` · ${panels.length - eligibleTargets.length} ineligible for paired frames`
+                : ` · ${panels.length - eligibleTargets.length} 镜不符合首尾帧条件`)}
+            {deferredCount > 0 && (locale === "en" ? ` · ${deferredCount} left for the next batch` : ` · ${deferredCount} 镜留到下一批`)}
           </DialogDescription>
           {hasDrafts && <p role="status" className="text-xs text-status-warning">
             {locale === "en" ? "Some prompts have unsaved drafts. This batch uses saved prompts." : "所选镜头有未保存草稿，本批只使用已保存的提示词。"}
           </p>}
         </DialogHeader>
-        <div className="grid gap-4">
-          <label className="grid gap-1.5 text-sm font-medium">
-            {kind === "image" ? copy.imageModel : copy.videoModel}
-            <ModelSelect
-              disabled={isSubmitting}
-              models={models}
-              onChange={setModelId}
-              placeholder={kind === "image" ? copy.imageModel : copy.videoModel}
-              value={modelId}
-            />
-          </label>
-          {!models.length ? (
-            <p className="text-xs leading-5 text-destructive">
-              {kind === "image" ? copy.noImageModels : copy.noVideoModels}
-            </p>
-          ) : null}
-          {kind === "video" ? (
-            <>
-              {videoOptions && <ShotVideoOptions options={videoOptions} locale={locale} disabled={isSubmitting} />}
-              <ModeControl
-                canUseFirstLast={firstLastPanels.length > 0}
-                requiresPair={selectedModel?.minReferenceImages === 2}
-                referenceLabel={inputMode === "mixed" ? locale === "en" ? "Text / frame" : "文字 / 首帧"
-                  : inputMode === "reference" ? copy.referenceMode
-                  : locale === "en" ? "Text to video" : "文生视频"}
-                locale={locale}
-                mode={mode}
-                onChange={setMode}
-              />
-            </>
-          ) : null}
-          {!fillOnly && <label className="flex items-center gap-2 text-sm font-medium">
-            <Checkbox checked={skipCompleted} onCheckedChange={value => setAllowRepeat(!value)} />
-            {promptText.skipCompleted}
-          </label>}
+        <div className="grid gap-3">
+          <details className="group/options rounded-md border" open={!selectedModel || undefined}>
+            <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 px-3 text-xs [&::-webkit-details-marker]:hidden">
+              <span className="shrink-0 font-medium">{locale === "en" ? "Settings" : "生成设置"}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground" title={selectedModel?.name}>
+                {[selectedModel?.name, resolution, ratio, duration && `${duration}s`].filter(Boolean).join(" · ")}
+              </span>
+              <ChevronDown className="size-4 shrink-0 group-open/options:rotate-180" />
+            </summary>
+            <div className="grid gap-3 border-t p-3">
+              <label className="grid gap-1.5 text-sm font-medium">
+                {kind === "image" ? copy.imageModel : copy.videoModel}
+                <ModelSelect
+                  disabled={isSubmitting}
+                  models={models}
+                  onChange={setModelId}
+                  placeholder={kind === "image" ? copy.imageModel : copy.videoModel}
+                  value={modelId}
+                />
+              </label>
+              {!models.length ? (
+                <p className="text-xs leading-5 text-destructive">
+                  {kind === "image" ? copy.noImageModels : copy.noVideoModels}
+                </p>
+              ) : null}
+              {kind === "video" ? (
+                <>
+                  {videoOptions && <ShotVideoOptions options={videoOptions} locale={locale} disabled={isSubmitting} />}
+                  <ModeControl
+                    canUseFirstLast={firstLastPanels.length > 0}
+                    requiresPair={selectedModel?.minReferenceImages === 2}
+                    referenceLabel={inputMode === "mixed" ? locale === "en" ? "Text / frame" : "文字 / 首帧"
+                      : inputMode === "reference" ? copy.referenceMode
+                      : locale === "en" ? "Text to video" : "文生视频"}
+                    locale={locale}
+                    mode={mode}
+                    onChange={setMode}
+                  />
+                </>
+              ) : null}
+              {!fillOnly && <label className="flex items-center gap-2 text-sm font-medium">
+                <Checkbox checked={skipCompleted} onCheckedChange={value => setAllowRepeat(!value)} />
+                {promptText.skipCompleted}
+              </label>}
+              <label className="grid gap-1.5 text-xs font-medium">
+                {promptText.batchBudget}
+                <Input disabled={isSubmitting} inputMode="decimal" min="0" type="number"
+                  value={batchBudgetLimit} onChange={(event) => setBatchBudgetLimit(event.target.value)} />
+              </label>
+            </div>
+          </details>
           {skippedPartial.length > 0 && <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-            {locale === "en" ? "Some segments exist. Review separately" : "已有部分片段，已跳过，可逐镜查看"}
+            {locale === "en" ? "Some clips already exist. Open these shots" : "已有部分片段，可打开镜头"}
             {skippedPartial.map(panel => <Button key={panel.id} variant="outline" size="sm"
               onClick={() => { setOpen(false); onOpenPanel(panel.id); }}>
               {copy.panel} {String(panel.panelIndex + 1).padStart(2, "0")}
             </Button>)}
           </div>}
-          <div className="grid grid-cols-2 gap-2 border-y py-3 text-xs sm:grid-cols-4">
+          {preflightLoading ? <div role="status" className="flex items-center gap-2 border-y py-3 text-xs text-muted-foreground">
+            <LoaderCircle className="size-3.5 animate-spin" />{locale === "en" ? "Checking availability and cost…" : "正在计算可提交镜头和费用…"}
+          </div> : <div className="flex flex-wrap gap-x-4 gap-y-1 border-y py-2 text-xs">
             <BatchCount label={promptText.ready} value={readyTargets.length} />
-            <BatchCount label={promptText.skipped} value={skippedCount} />
-            <BatchCount label={promptText.active} value={activeCount} />
-            <BatchCount label={promptText.incomplete} value={blockedCount} />
-          </div>
+            {skippedCount > 0 && <BatchCount label={promptText.skipped} value={skippedCount} />}
+            {activeCount > 0 && <BatchCount label={promptText.active} value={activeCount} />}
+            {blockedCount > 0 && <BatchCount label={promptText.incomplete} value={blockedCount} />}
+          </div>}
           {blockedCount ? (
             <div className="max-h-36 overflow-y-auto border-b pb-3">
               {modeTargets.flatMap((panel) =>
@@ -496,9 +523,9 @@ export function BatchGenerationDialog({
             </div>
           ) : null}
           {preflightError ? (
-            <p className="text-xs text-destructive" role="alert">
-              {preflightError}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-xs text-destructive" role="alert">
+              {preflightError}<Button size="sm" variant="outline" onClick={() => retryPreflight(attempt => attempt + 1)}>{copy.retry}</Button>
+            </div>
           ) : null}
           {globalPreflightIssues.map((issue) => (
             <p
@@ -518,13 +545,7 @@ export function BatchGenerationDialog({
               }
               role={quota.status === "insufficient" ? "alert" : undefined}
             >
-              <p>
-                {quota.status === "insufficient"
-                  ? promptText.quotaInsufficient
-                  : quota.status === "unknown"
-                    ? promptText.quotaUnknown
-                    : promptText.quotaSufficient}
-              </p>
+              {quota.status !== "sufficient" && <p>{quota.status === "insufficient" ? promptText.quotaInsufficient : promptText.quotaUnknown}</p>}
               {quota.availableCredits !== null &&
               quota.estimatedCredits !== null ? (
                 <p>
@@ -532,23 +553,8 @@ export function BatchGenerationDialog({
                   {formatAmount(quota.estimatedCredits)}
                 </p>
               ) : null}
-              <p>{promptText.providerCostUnknown}</p>
             </div>
           ) : null}
-          <label className="grid gap-1.5 text-xs font-medium">
-            {promptText.batchBudget}
-            <Input
-              disabled={isSubmitting}
-              inputMode="decimal"
-              min="0"
-              onChange={(event) => setBatchBudgetLimit(event.target.value)}
-              placeholder={
-                locale === "en" ? "Blank means unlimited" : "留空不单独限制本批"
-              }
-              type="number"
-              value={batchBudgetLimit}
-            />
-          </label>
           {projectBudget?.configured ? (
             <p className="text-xs leading-5 text-muted-foreground">
               {promptText.projectBudget
@@ -599,9 +605,7 @@ export function BatchGenerationDialog({
             ) : (
               <Video className="size-4" />
             )}
-            {kind === "image"
-              ? copy.generateSelectedImages
-              : copy.generateSelectedVideos}
+            {locale === "en" ? "Generate" : "生成"}{readyTargets.length > 0 && ` · ${readyTargets.length}`}
           </Button>
         </DialogFooter>
       </DialogContent>

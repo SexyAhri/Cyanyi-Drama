@@ -10,6 +10,7 @@ import {
   Images,
   LoaderCircle,
   RotateCcw,
+  Sparkles,
   Video,
 } from "lucide-react";
 import { resolveProjectModel } from "@/lib/model-catalog/choices";
@@ -28,10 +29,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { MediaTask } from "@/lib/media/task-contract";
 import { cn } from "@/lib/utils";
+import { VIDEO_PROMPT_FILL_TARGET } from "@/lib/workflow/contract";
 
 import {
   controlStudioMediaTask,
   deleteStudioMediaAsset,
+  fillStudioVideoPrompts,
   loadStudioProjectAssets,
   loadStudioDeliverables,
   loadStudioStoryboard,
@@ -56,6 +59,7 @@ import type {
   WorkspaceSnapshot,
 } from "../types";
 import { BatchGenerationDialog } from "./generation-dialogs";
+import { promptDraftKey, readPromptDraft } from "./shot-prompt-drafts";
 import { VfxWorkspace } from "./vfx-workspace";
 import { ShotContinuitySheet } from "./shot-continuity-sheet";
 import {
@@ -137,12 +141,14 @@ export function ShotsWorkspace({
   const [busyTaskId, setBusyTaskId] = useState("");
   const [deletingAssetId, setDeletingAssetId] = useState("");
   const [batchAction, setBatchAction] = useState<"cancel" | "retry" | "">("");
+  const [submittingPrompts, setSubmittingPrompts] = useState(false);
   const imageUploadInputRef = useRef<HTMLInputElement>(null);
   const videoUploadInputRef = useRef<HTMLInputElement>(null);
   const projectId = snapshot.project.id;
   const cacheRevision = useStudioCacheRevision();
   const revision = getTaskOutputRevision(snapshot.tasks) + snapshot.workflows
-    .filter(run => run.episodeId === episode.id && ["script-to-storyboard", "episode-preproduction"].includes(run.workflowType))
+    .filter(run => run.episodeId === episode.id && (["script-to-storyboard", "episode-preproduction"].includes(run.workflowType) ||
+      run.targetType === VIDEO_PROMPT_FILL_TARGET))
     .map(run => run.updatedAt).join("|");
 
   const load = useCallback(
@@ -250,19 +256,22 @@ export function ShotsWorkspace({
   const checkedPanels = useMemo(() => panels.filter((panel) =>
     checkedPanelIds.includes(panel.id),
   ), [checkedPanelIds, panels]);
+  const batch = latestShotBatchProgress(snapshot.tasks, episode.id, kind);
+  const checkedIds = new Set(checkedPanels.map(panel => panel.id));
+  const taskScope = checkedIds.size
+    ? snapshot.tasks.filter(task => task.targetId && checkedIds.has(task.targetId))
+    : snapshot.tasks.filter(task => batch && task.batchId === batch.batchId);
   const latestCheckedTasks = latestPanelTasks(
-    checkedPanelIds,
+    checkedIds.size ? checkedPanels.map(panel => panel.id) : panels.map(panel => panel.id),
     kind,
-    snapshot.tasks,
+    taskScope,
   );
   const failedTasks = latestCheckedTasks.filter(
     (task) => task.status === "failed" && !isShotTaskActive(task),
   );
-  const checkedIds = new Set(checkedPanelIds);
-  const activeTasks = snapshot.tasks.filter(
+  const activeTasks = taskScope.filter(
     (task) =>
       task.targetType === "storyboard_panel" &&
-      Boolean(task.targetId && checkedIds.has(task.targetId)) &&
       task.kind === kind &&
       isShotTaskActive(task),
   );
@@ -464,7 +473,7 @@ export function ShotsWorkspace({
   }
 
   const allChecked =
-    panels.length > 0 && checkedPanelIds.length === panels.length;
+    panels.length > 0 && checkedPanels.length === panels.length;
 
   const en = locale === "en";
   if (!selectedPanel) {
@@ -481,10 +490,45 @@ export function ShotsWorkspace({
   }
   const tools = tab === "continuity" || tab === "vfx";
   const frameUrl = assets.find(asset => asset.id === selectedPanel.imageAssetId)?.url;
-  const batch = latestShotBatchProgress(snapshot.tasks, episode.id, kind);
   const tasks = new Map(latestPanelTasks(panels.map(panel => panel.id), kind, snapshot.tasks).map(task => [task.targetId, task]));
   const active = batchState.activePanelIds.has(selectedPanel.id);
   const fillOnly = checkedPanels.length === 0;
+  const batchTargets = fillOnly ? batchState.missing : checkedPanels;
+  const promptScope = fillOnly ? panels : checkedPanels;
+  const promptModel = resolveProjectModel(analysisModels, snapshot.project.config?.analysisModel);
+  const latestFills = new Map(snapshot.workflows.filter(run => run.episodeId === episode.id &&
+    run.targetType === VIDEO_PROMPT_FILL_TARGET && run.targetId).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map(run => [run.targetId, run]));
+  const promptPending = (id: string) => ["queued", "running", "paused", "canceling"].includes(latestFills.get(id)?.status ?? "");
+  const promptsInFlight = promptScope.filter(panel => promptPending(panel.id)).length;
+  const missingPrompts = promptScope.filter(panel => !panel.videoPrompt?.trim() && !promptPending(panel.id));
+  const failedPrompts = missingPrompts.filter(panel => ["failed", "blocked"].includes(latestFills.get(panel.id)?.status ?? ""));
+  async function fillPrompts() {
+    if (!promptModel || submittingPrompts) return;
+    const targets = missingPrompts.filter(panel =>
+      !readPromptDraft(promptDraftKey({ draftOwner, projectId, episodeId: episode.id, kind: "video" }, panel.id, "reference")));
+    if (targets.length < missingPrompts.length)
+      toast.info(en ? "Shots with unsaved drafts were skipped." : "已跳过有未保存草稿的镜头。");
+    if (!targets.length) return;
+    setSubmittingPrompts(true);
+    try {
+      const result = await fillStudioVideoPrompts(projectId, episode.id, {
+        panelIds: targets.slice(0, 50).map(panel => panel.id), channelId: promptModel.channelId, model: promptModel.modelId,
+        locale: en ? "en" : "zh",
+        ...(selectedModel && { target: { channelId: selectedModel.channelId, model: selectedModel.modelId } }),
+      });
+      if (result.failures.length) toast.warning(copy.batchSubmissionPartial
+        .replace("{submitted}", String(result.count)).replace("{failed}", String(result.failures.length))
+        .replace("{message}", result.failures[0].message));
+      else if (result.count) toast.success(en ? `${result.count} prompts queued` : `已提交 ${result.count} 镜补词`);
+      else toast.info(en ? "These shots already have prompts." : "这些镜头已有视频提示词。");
+      await refreshAll();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : copy.actionFailed);
+    } finally {
+      setSubmittingPrompts(false);
+    }
+  }
   const adoptedCount = panels.filter(panel => kind === "image" ? panel.imageAssetId :
     panel.videoAssetId || (panel.videoSegments.length && panel.videoSegments.every(s => s.videoAssetId))).length;
   function switchMode(value: typeof tab) {
@@ -527,79 +571,6 @@ export function ShotsWorkspace({
             </span>
           </>
         )}
-        {batch && !tools && !checkedPanels.length && (
-          <span role="status" className="hidden @min-[75rem]:block px-2 text-xs tabular-nums text-muted-foreground">
-            {en ? "Latest batch" : "最近一批"} {batch.succeeded}/{batch.total} · {en ? "Pending" : "待处理"} {batch.pending} · {en ? "Failed" : "失败"} {batch.failed}
-          </span>
-        )}
-        {!tools && (!fillOnly || batchState.missing.length > 0) ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {activeTasks.length ? (
-              <Button
-                disabled={Boolean(batchAction)}
-                onClick={() => void controlBatch("cancel")}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {batchAction === "cancel" ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <Ban className="size-4" />
-                )}
-                {copy.cancelActive} · {activeTasks.length}
-              </Button>
-            ) : null}
-            {failedTasks.length ? (
-              <Button
-                disabled={Boolean(batchAction)}
-                onClick={() => void controlBatch("retry")}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {batchAction === "retry" ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <RotateCcw className="size-4" />
-                )}
-                {copy.retryFailed} · {failedTasks.length}
-              </Button>
-            ) : null}
-            <BatchGenerationDialog key={kind + selectedModel?.id + (fillOnly ? "-missing" : "-selected")}
-              defaultModelId={selectedModel?.id ?? ""}
-              videoDefaults={snapshot.project.config}
-              draftOwner={draftOwner}
-              allPanels={panels}
-              episodeId={episode.id}
-              kind={kind}
-              locale={locale}
-              models={models}
-              onCompleted={refreshAll}
-              panels={fillOnly ? panels : checkedPanels}
-              projectId={projectId}
-              batchState={batchState}
-              fillOnly={fillOnly}
-              onOpenPanel={choosePanel}
-              trigger={
-                <Button size="sm" variant={fillOnly ? "outline" : "default"} type="button">
-                  {kind === "image" ? (
-                    <Images className="size-4" />
-                  ) : (
-                    <Video className="size-4" />
-                  )}
-                  {fillOnly
-                    ? kind === "image"
-                      ? en ? "Missing frames" : "补首帧"
-                      : en ? "Missing videos" : "补视频"
-                    : kind === "image" ? copy.generateSelectedImages : copy.generateSelectedVideos}
-                  <span aria-hidden="true">·</span>
-                  {fillOnly ? batchState.missing.length : checkedPanels.length}
-                </Button>
-              }
-            />
-          </div>
-        ) : null}
       </div>
 
       {tools ? (
@@ -633,37 +604,134 @@ export function ShotsWorkspace({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col @min-[58rem]:flex-row">
-          <aside className="flex min-h-0 min-w-0 shrink-0 border-b bg-sidebar @min-[58rem]:w-[clamp(12.5rem,19%,21rem)] @min-[58rem]:flex-col @min-[58rem]:border-r @min-[58rem]:border-b-0">
-            <label className="flex shrink-0 items-center gap-2 px-2 py-3 text-xs text-muted-foreground @min-[58rem]:min-h-12 @min-[58rem]:border-b @min-[58rem]:px-4">
-              <Checkbox checked={allChecked} aria-label={en ? "Select all" : "全选镜头"}
-                onCheckedChange={checked => setCheckedPanelIds(checked ? panels.map(panel => panel.id) : [])} />
-              <span className="hidden text-sm font-semibold text-foreground @min-[58rem]:inline">{en ? "Shots" : "镜头"}</span>
-              <span className="tabular-nums">{checkedPanelIds.length ? checkedPanelIds.length + "/" : ""}{panels.length}</span>
-            </label>
-            <div className="flex min-h-0 min-w-0 flex-1 gap-1 overflow-x-auto overscroll-contain p-1 @min-[58rem]:flex-col @min-[58rem]:gap-0 @min-[58rem]:overflow-x-hidden @min-[58rem]:overflow-y-auto @min-[58rem]:p-2">
-              {panels.map((panel, index) => {
-                const previous = panels[index - 1];
-                const start = !previous || panel.sceneNumber !== previous.sceneNumber ||
-                  panel.locationName !== previous.locationName;
-                const scene = panel.sceneNumber == null ? "" : copy.shotScene.replace("{number}", String(panel.sceneNumber + 1));
-                return (
-                  <Fragment key={panel.id}>
-                    {start && (scene || panel.locationName) && (
-                      <h3 className="hidden shrink-0 items-center gap-2 truncate px-2 pt-3 pb-1.5 text-xs font-medium text-muted-foreground first:pt-1.5 @min-[58rem]:flex">
-                        {scene && <span className="shrink-0 tabular-nums">{scene}</span>}
-                        {panel.locationName && <span className="truncate" title={panel.locationName}>{panel.locationName}</span>}
-                        <span className="h-px flex-1 bg-border" />
-                      </h3>
+          <aside className="flex min-h-0 min-w-0 shrink-0 flex-col border-b bg-sidebar @min-[58rem]:w-[clamp(12.5rem,19%,21rem)] @min-[58rem]:border-r @min-[58rem]:border-b-0">
+            <div className="flex min-h-0 min-w-0 flex-1 @min-[58rem]:flex-col">
+              <label className="flex shrink-0 items-center gap-2 px-2 py-3 text-xs text-muted-foreground @min-[58rem]:min-h-12 @min-[58rem]:border-b @min-[58rem]:px-4">
+                <Checkbox checked={allChecked} indeterminate={!allChecked && checkedPanels.length > 0} aria-label={en ? "Select all" : "全选镜头"}
+                  onCheckedChange={() => setCheckedPanelIds(allChecked ? [] : panels.map(panel => panel.id))} />
+                <span className="hidden text-sm font-semibold text-foreground @min-[58rem]:inline">{en ? "Shots" : "镜头"}</span>
+                <span className="tabular-nums">{checkedPanels.length ? checkedPanels.length + "/" : ""}{panels.length}</span>
+              </label>
+              <div className="flex min-h-0 min-w-0 flex-1 gap-1 overflow-x-auto overscroll-contain p-1 @min-[58rem]:flex-col @min-[58rem]:gap-0 @min-[58rem]:overflow-x-hidden @min-[58rem]:overflow-y-auto @min-[58rem]:p-2">
+                {panels.map((panel, index) => {
+                  const previous = panels[index - 1];
+                  const start = !previous || panel.sceneNumber !== previous.sceneNumber ||
+                    panel.locationName !== previous.locationName;
+                  const scene = panel.sceneNumber == null ? "" : copy.shotScene.replace("{number}", String(panel.sceneNumber + 1));
+                  return (
+                    <Fragment key={panel.id}>
+                      {start && (scene || panel.locationName) && (
+                        <h3 className="hidden shrink-0 items-center gap-2 truncate px-2 pt-3 pb-1.5 text-xs font-medium text-muted-foreground first:pt-1.5 @min-[58rem]:flex">
+                          {scene && <span className="shrink-0 tabular-nums">{scene}</span>}
+                          {panel.locationName && <span className="truncate" title={panel.locationName}>{panel.locationName}</span>}
+                          <span className="h-px flex-1 bg-border" />
+                        </h3>
+                      )}
+                      <PanelRow panel={panel} locale={locale} checked={checkedIds.has(panel.id)} model={durationModel}
+                        hasMedia={batchState.withMedia.has(panel.id)} partial={batchState.partial.has(panel.id)} kind={kind}
+                        isSelected={panel.id === selectedPanel.id} task={tasks.get(panel.id)}
+                        onSelect={() => choosePanel(panel.id)}
+                        onCheckedChange={checked => setCheckedPanelIds(current => checked
+                          ? [...new Set([...current, panel.id])] : current.filter(id => id !== panel.id))} />
+                    </Fragment>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="shrink-0 space-y-1.5 border-t px-2 py-1.5 @min-[58rem]:space-y-2 @min-[58rem]:p-3" aria-label={en ? "Batch actions" : "批量操作"} role="group">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted-foreground tabular-nums">
+                <span>{fillOnly
+                  ? (en ? `${batchTargets.length} missing` : `待补 ${batchTargets.length} 镜`)
+                  : (en ? `${checkedPanels.length} selected` : `已选 ${checkedPanels.length} 镜`)}</span>
+                {!fillOnly && <button type="button" className="min-h-6 underline-offset-2 hover:underline" onClick={() => setCheckedPanelIds([])}>{en ? "Clear" : "清除选择"}</button>}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeTasks.length ? (
+                  <Button
+                    disabled={Boolean(batchAction)}
+                    onClick={() => void controlBatch("cancel")}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {batchAction === "cancel" ? (
+                      <LoaderCircle className="size-4 animate-spin" />
+                    ) : (
+                      <Ban className="size-4" />
                     )}
-                    <PanelRow panel={panel} locale={locale} checked={checkedIds.has(panel.id)} model={durationModel}
-                      hasMedia={batchState.withMedia.has(panel.id)} partial={batchState.partial.has(panel.id)} kind={kind}
-                      isSelected={panel.id === selectedPanel.id} task={tasks.get(panel.id)}
-                      onSelect={() => choosePanel(panel.id)}
-                      onCheckedChange={checked => setCheckedPanelIds(current => checked
-                        ? [...new Set([...current, panel.id])] : current.filter(id => id !== panel.id))} />
-                  </Fragment>
-                );
-              })}
+                    {copy.cancelActive} · {activeTasks.length}
+                  </Button>
+                ) : null}
+                {failedTasks.length ? (
+                  <Button
+                    disabled={Boolean(batchAction)}
+                    onClick={() => void controlBatch("retry")}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    {batchAction === "retry" ? (
+                      <LoaderCircle className="size-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="size-4" />
+                    )}
+                    {copy.retryFailed} · {failedTasks.length}
+                  </Button>
+                ) : null}
+                <BatchGenerationDialog key={kind + selectedModel?.id + (fillOnly ? "-missing" : "-selected")}
+                  defaultModelId={selectedModel?.id ?? ""}
+                  videoDefaults={snapshot.project.config}
+                  draftOwner={draftOwner}
+                  allPanels={panels}
+                  episodeId={episode.id}
+                  kind={kind}
+                  locale={locale}
+                  models={models}
+                  onCompleted={refreshAll}
+                  panels={batchTargets}
+                  projectId={projectId}
+                  batchState={batchState}
+                  fillOnly={fillOnly}
+                  onOpenPanel={choosePanel}
+                  trigger={
+                    <Button size="sm" variant="default" type="button" disabled={!batchTargets.length} className="flex-1">
+                      {kind === "image" ? (
+                        <Images className="size-4" />
+                      ) : (
+                        <Video className="size-4" />
+                      )}
+                      {fillOnly
+                        ? kind === "image"
+                          ? en ? "Missing frames" : "补首帧"
+                          : en ? "Missing videos" : "补视频"
+                        : kind === "image" ? copy.generateSelectedImages : copy.generateSelectedVideos}
+                      <span aria-hidden="true">·</span>
+                      {batchTargets.length}
+                    </Button>
+                  }
+                />
+                {kind === "video" && <Button size="sm" variant="outline" type="button" onClick={() => void fillPrompts()}
+                  disabled={submittingPrompts || !missingPrompts.length || !promptModel}
+                  title={promptModel?.name ?? (en ? "Select a text model in project settings" : "在项目设置中配置文本模型")}>
+                  {submittingPrompts ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+                  {en ? "Fill prompts" : "补视频提示词"} · {Math.min(missingPrompts.length, 50)}
+                </Button>}
+              </div>
+              {kind === "video" && (promptsInFlight > 0 || failedPrompts.length > 0) && (
+                <p role="status" className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                  {promptsInFlight > 0 && (en ? `${promptsInFlight} prompts in progress` : `${promptsInFlight} 镜补词待完成`)}
+                  {failedPrompts.length > 0 && <button type="button" className="text-destructive underline-offset-2 hover:underline"
+                    onClick={() => choosePanel(failedPrompts[0].id)}>
+                    {en ? `${failedPrompts.length} prompt failures` : `${failedPrompts.length} 镜补词失败`}
+                  </button>}
+                </p>
+              )}
+              {batch && fillOnly && <p role="status" className="text-xs tabular-nums text-muted-foreground">
+                {en ? "Latest batch" : "最近一批"} {batch.succeeded}/{batch.total}
+                {batch.pending > 0 && (en ? ` · ${batch.pending} pending` : ` · 待处理 ${batch.pending}`)}
+                {batch.failed > 0 && (en ? ` · ${batch.failed} failed` : ` · 失败 ${batch.failed}`)}
+                {batch.canceled > 0 && (en ? ` · ${batch.canceled} canceled` : ` · 已取消 ${batch.canceled}`)}
+              </p>}
             </div>
           </aside>
 
