@@ -6,7 +6,7 @@ const sectionOrder = ["plan", "outlines", "characters", "locations", "props", "e
 export type StoryProgressSectionId = (typeof sectionOrder)[number];
 export type StoryProgressItem = { id: string; title: string; text: string };
 export type StoryProgressSection = { id: StoryProgressSectionId; label?: string; items: StoryProgressItem[] };
-export type StoryProgress = { sections: StoryProgressSection[] };
+export type StoryProgress = { sections: StoryProgressSection[]; failedPhase?: string };
 
 type Locale = "zh" | "en";
 type Row = Record<string, unknown>;
@@ -33,6 +33,13 @@ export async function readStoryProgress(
       workflowType: true,
       episode: { select: { episodeNumber: true } },
       status: true,
+      queuedAt: true,
+      stepAttempts: {
+        where: { step: { stepType: "generate_story_package" } },
+        select: { stepId: true, startedAt: true },
+        orderBy: [{ attempt: "desc" }, { createdAt: "desc" }],
+        take: 1,
+      },
       artifacts: {
         where: {
           OR: [
@@ -54,10 +61,11 @@ export async function readStoryProgress(
       },
       events: {
         where: {
-          type: { in: ["request_running", "request_succeeded"] },
+          type: { in: ["request_running", "request_succeeded", "request_failed"] },
           payload: { path: ["requestType"], equals: "story_package.phase" },
         },
-        select: { payload: true },
+        select: { type: true, stepId: true, payload: true, createdAt: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       },
     },
   });
@@ -97,7 +105,16 @@ export async function readStoryProgress(
     const final = StoryPackageFirstEpisodeSchema.safeParse(row(deliverable?.payload).storyPackage);
     if (final.success) phases.push({ refId: null, payload: { data: final.data } });
   }
-  return renderStoryProgress(phases, run.events, locale);
+  const progress = renderStoryProgress(phases, run.events.filter(event => event.type !== "request_failed"), locale);
+  if (run.status !== "failed") return progress;
+  const attempt = run.stepAttempts[0];
+  const started = attempt?.startedAt;
+  if (!started || started < run.queuedAt) return progress;
+  const failure = run.events.findLast(event =>
+    event.type === "request_failed" && event.stepId === attempt.stepId && event.createdAt >= started,
+  );
+  const failedPhase = scalar(row(failure?.payload).targetId);
+  return failedPhase ? { ...progress, failedPhase } : progress;
 }
 
 // Read each saved field independently. In particular a registry entry has no visual

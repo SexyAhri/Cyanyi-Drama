@@ -22,7 +22,10 @@ describe("completed story progress", () => {
     artifactType: "story-package.completed", refId: "run",
     payload: { deliverable: { id: "book" }, data: { title: "private" } },
   };
-  const run = { workflowType: "story-package-generation", status: "succeeded", artifacts: [...phases, completed], events: [] };
+  const run = {
+    workflowType: "story-package-generation", status: "succeeded", artifacts: [...phases, completed],
+    events: [], queuedAt: new Date(0), stepAttempts: [],
+  };
   const read = () => readStoryProgress("owner", "project", "run");
   const original = renderStoryProgress(phases, [], "zh");
   beforeEach(() => {
@@ -74,6 +77,29 @@ describe("completed story progress", () => {
       .mockResolvedValueOnce({ payload: { storyPackage: { firstEpisode: { scenes: [{}] } } } });
     expect(await read()).toEqual(original);
     expect(await read()).toEqual(original);
+  });
+
+  it("shows the failed phase of the current attempt together with the saved outline", async () => {
+    const events = [
+      { type: "request_failed", stepId: "story", createdAt: new Date(100), payload: { targetId: "先前失败的阶段" } },
+      { type: "request_failed", stepId: "story", createdAt: new Date(300), payload: { targetId: "故事资产名册", error: "private detail" } },
+      { type: "request_failed", stepId: "other", createdAt: new Date(310), payload: { targetId: "另一执行步骤" } },
+    ];
+    const failed = {
+      ...run, status: "failed", artifacts: phases.slice(0, 5), events,
+      stepAttempts: [{ stepId: "story", startedAt: new Date(200) }],
+    };
+    db.workflowRun.findFirst.mockResolvedValueOnce(failed);
+    const progress = await read();
+    expect(progress?.failedPhase).toBe("故事资产名册");
+    expect(progress?.sections.find(section => section.id === "outlines")?.items).toHaveLength(20);
+    expect(JSON.stringify(progress)).not.toContain("private detail");
+    db.workflowRun.findFirst.mockResolvedValueOnce({
+      ...failed, stepAttempts: [{ stepId: "story", startedAt: new Date(400) }],
+    });
+    expect((await read())?.failedPhase).toBeUndefined();
+    db.workflowRun.findFirst.mockResolvedValueOnce({ ...failed, queuedAt: new Date(400) });
+    expect((await read())?.failedPhase).toBeUndefined();
   });
 
   it("does not fetch a deliverable for unavailable runs, unfinished runs or missing completion records", async () => {

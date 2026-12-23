@@ -35,6 +35,7 @@ export function mediaTaskDestination(task: Pick<StudioMediaTask, "studioTarget" 
 }
 
 const structuredFailure = /STRUCTURED_(JSON|SCHEMA|SEMANTIC)_INVALID/i;
+const incompleteText = /\bTEXT_(STREAM_TERMINAL_MISSING|COMPLETION_INCOMPLETE)\b/i;
 const transportFailure = /STRUCTURED_PROVIDER_TRANSPORT_FAILED:stage=(request|response_body|response_payload);/;
 
 export function prioritizeFocusedOperation(items: OperationItem[], focusId?: string | null) {
@@ -54,7 +55,7 @@ export function operationCauseKey(item: OperationItem) {
   if (code.includes("dependency_blocked")) return "dependency";
   if (code.includes("billing") || code.includes("quota")) return "quota";
   const message = typeof error.message === "string" ? error.message : code;
-  if (structuredFailure.test(code) || structuredFailure.test(message))
+  if (structuredFailure.test(code) || structuredFailure.test(message) || incompleteText.test(`${code} ${message}`))
     return "output_validation";
   const transport = message.match(transportFailure);
   if (transport)
@@ -202,6 +203,8 @@ function structuredFailureMessage(
       : `The generated result${suffix} could not be read.`;
   const issue = message.match(/\[([a-z_]+)\]/)?.[1];
   switch (issue) {
+    case "asset_name_duplicate":
+      return zh ? "资产名册里有重复名称，无法继续生成档案。" : "The asset registry contains duplicate names. Dossier generation stopped.";
     case "draft_speaker_not_present": {
       // Legacy errors include the exact roster name. Never print other provider details.
       const name = message.match(/\[draft_speaker_not_present\]\s+([\p{L}\p{M}\p{N} ·・'’.-]{1,48}) must be present in this scene's characters\./u)?.[1]?.trim();
@@ -297,6 +300,11 @@ export function operationErrorMessage(
     (typeof error?.code === "string" && error.code.match(structuredFailure));
   if (invalidOutput)
     return structuredFailureMessage(message, invalidOutput[1].toUpperCase() === "SEMANTIC", locale);
+  const textFailure = incompleteText.exec(typeof error?.code === "string" ? error.code : "") ?? incompleteText.exec(message);
+  if (textFailure?.[1]?.toUpperCase() === "STREAM_TERMINAL_MISSING")
+    return locale === "zh-CN" ? "渠道回复缺少结束信号，无法确认输出完整。" : "The response had no end signal, so its completeness could not be confirmed.";
+  if (textFailure)
+    return locale === "zh-CN" ? "模型未正常完成输出。" : "The model did not finish its output.";
   if (!message) return "";
   if (error?.failureStage === "result_storage")
     return locale === "zh-CN"

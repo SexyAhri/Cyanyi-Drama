@@ -52,7 +52,7 @@ describe("story progress endpoint", () => {
 
   it("returns readable draft dialogue without exposing a repair prompt or provider metadata", async () => {
     findFirst.mockResolvedValue({
-      status: "failed", events: [],
+      status: "failed", events: [], stepAttempts: [],
       artifacts: [{
         artifactType: "story-package.episode.draft", refId: "private-key",
         payload: { data: { firstEpisode: { title: "后院", scenes: [

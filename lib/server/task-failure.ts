@@ -1,10 +1,26 @@
 import { classifyProviderFailure } from "@/lib/providers/failure-classification";
 import { providerFailureSummary } from "@/lib/providers/provider-response";
+import { TextCompletionError } from "@/lib/llm/completion-contract";
+import { StructuredOutputError } from "@/lib/llm/structured-output";
 import { ProviderEndpointError } from "./provider-policy";
+
+export function taskOutputFailureCode(error: unknown) {
+  if (error instanceof StructuredOutputError || error instanceof TextCompletionError) return error.code;
+}
 
 // BullMQ stores the thrown message and stack. Do not pass it raw SDK errors,
 // response bodies, URLs, database diagnostics, or errors with a nested cause.
 export function taskFailureMessage(error: unknown): string {
+  const outputCode = taskOutputFailureCode(error);
+  if (error instanceof StructuredOutputError && error.code === "STRUCTURED_SEMANTIC_INVALID") {
+    for (const detail of error.details) {
+      const duplicate = /^root: \[asset_name_duplicate\]/.test(detail);
+      if (duplicate) return `${error.code}:[asset_name_duplicate]`;
+      const count = /^(characters|locations|firstEpisode\.scenes): \[story_constraint_mismatch\] (characterCount|locationCount|sceneCount): expected (\d+), received (\d+)\./.exec(detail);
+      if (count) return `${error.code}:[story_constraint_mismatch] ${count[2]}: expected ${count[3]}, received ${count[4]}.`;
+    }
+  }
+  if (outputCode) return outputCode;
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const endpointMessage = "渠道地址已变化或不符合安全要求，请管理员核对。";
   if (error instanceof ProviderEndpointError || message === endpointMessage) return endpointMessage;

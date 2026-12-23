@@ -46,11 +46,18 @@ const labels = {
   },
 } satisfies Record<StudioLocale, Record<StoryProgressSectionId, string>>;
 
-type Loaded = { runId: string; data?: StoryProgress; failed: boolean };
+type Loaded = {
+  runId: string;
+  attempt?: number;
+  status?: WorkflowRunSummary["status"];
+  data?: StoryProgress;
+  failed: boolean;
+};
 
-export function WritingFailure({ run, locale, onActivity }: {
+export function WritingFailure({ run, locale, phase, onActivity }: {
   run: WorkflowRunSummary;
   locale: StudioLocale;
+  phase?: string;
   onActivity: (id: string) => void;
 }) {
   const error = run.steps.find(s => s.status === "failed")?.error ?? run.error;
@@ -60,6 +67,7 @@ export function WritingFailure({ run, locale, onActivity }: {
     <div className="flex shrink-0 items-start gap-2 border-t py-2 text-xs leading-5" role="status">
       <div className="min-w-0 flex-1">
         <p className="line-clamp-2 break-words text-destructive">
+          {phase && (en ? `Last failed request: ${phase} · ` : `最近失败：${phase} · `)}
           {reason || (en ? "Generation stopped." : "生成中断。")}
         </p>
         <p className="text-muted-foreground">
@@ -88,36 +96,39 @@ export function useStoryProgress(
     (step) => step.type === "generate_story_package" || step.type === "generate_original_episode",
   )?.attempt;
   const status = run?.status;
+  const available = Boolean(count || status === "failed");
 
   useEffect(() => {
-    if (!runId || !projectId || !count) return;
+    if (!runId || !projectId || !available) return;
     const controller = new AbortController();
     const { signal } = controller;
     void loadStoryProgress(projectId, runId, locale, signal).then(
       (data) => {
-        if (!signal.aborted) setLoaded({ runId, data, failed: false });
+        if (!signal.aborted) setLoaded({ runId, attempt, status, data, failed: false });
       },
       () => {
         if (!signal.aborted)
           setLoaded((last) => ({
+            ...(last?.runId === runId ? last : undefined),
             runId,
-            data: last?.runId === runId ? last.data : undefined,
             failed: true,
           }));
       },
     );
     return () => controller.abort();
-  }, [runId, projectId, locale, count, attempt, status, revision]);
+  }, [runId, projectId, locale, count, available, attempt, status, revision]);
 
-  const current = count && loaded?.runId === runId ? loaded : undefined;
+  const current = available && loaded?.runId === runId ? loaded : undefined;
   return {
     sections: current?.data?.sections ?? [],
+    failedPhase: current && current.attempt === attempt && current.status === status
+      ? current.data?.failedPhase : undefined,
     failed: current?.failed === true || current?.data?.sections.length === 0,
     reload: () => setRevision((value) => value + 1),
   };
 }
 
-type Progress = ReturnType<typeof useStoryProgress>;
+type Progress = Pick<ReturnType<typeof useStoryProgress>, "sections" | "failed" | "reload">;
 
 export function storySectionText(section: StoryProgressSection) {
   return [

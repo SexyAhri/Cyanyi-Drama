@@ -46,7 +46,7 @@ import {
 } from "./scheduler";
 import { configurationSnapshotSchema } from "@/lib/production-configuration/contract";
 import { classifyProviderFailure } from "@/lib/providers/failure-classification";
-import { taskFailureMessage } from "@/lib/server/task-failure";
+import { taskFailureMessage, taskOutputFailureCode } from "@/lib/server/task-failure";
 import { resolveProductionConfiguration } from "@/lib/production-configuration/store";
 import { withProductionConfiguration } from "@/lib/production-configuration/context";
 import { designEpisodeVoicePerformance } from "@/lib/voice/design";
@@ -650,7 +650,7 @@ async function processClaimedWorkflowJob(
     const retryExhausted = attemptNumber >= step.maxAttempts;
     const failure = {
       code: error instanceof VideoPromptConstraintError
-        ? "VIDEO_PROMPT_CONSTRAINT" : classifyWorkflowFailureCode(failureMessage),
+        ? "VIDEO_PROMPT_CONSTRAINT" : taskOutputFailureCode(error) ?? classifyWorkflowFailureCode(failureMessage),
       message: error instanceof VideoPromptConstraintError ? error.message : taskFailureMessage(error),
       attempt: attemptNumber,
       maxAttempts: step.maxAttempts,

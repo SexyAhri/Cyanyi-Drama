@@ -90,7 +90,7 @@ export function ProjectStart({
   const failed =
     original && previous && ["failed", "blocked"].includes(previous.status);
   const hasWriting = original && Boolean(previous?.storyPhaseCount);
-  const progress = useStoryProgress(hasWriting ? previous : undefined, locale);
+  const progress = useStoryProgress(hasWriting || failed ? previous : undefined, locale);
   const generated = progress.sections.find(section => section.id === "episode");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -305,7 +305,7 @@ export function ProjectStart({
           {error}
         </p>
       )}
-      {failed && <WritingFailure run={previous} locale={locale} onActivity={onActivity} />}
+      {failed && <WritingFailure run={previous} locale={locale} phase={progress.failedPhase} onActivity={onActivity} />}
       {confirmationDialog}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         {original ? (
