@@ -1,6 +1,8 @@
 import { shotBindingsCurrent } from "./shot-binding-check";
 import { readBindings, readContext, withVisualCues } from "@/lib/production/visual-bindings";
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { lockMissingAssetImage } from "./missing-asset-image";
 import { soundPolicyAudioMode, soundPolicyInstructions } from "@/lib/production-configuration/contract";
 import { resolveProductionRequestConfiguration, productionConfigurationFingerprint, assertPreviewConfiguration, mediaRequestPreviewFingerprint, assertPreviewRequest } from "@/lib/production-configuration/execution";
 import type { ProductionConfigurationSnapshot } from "@/lib/production-configuration/contract";
@@ -60,6 +62,7 @@ type CreateProjectImageTaskInput = {
   useSelectedReference?: boolean;
   referenceAssetIds?: string[];
   targetAppearanceId?: string;
+  missingOnly?: boolean;
   idempotencyKey?: string;
 };
 
@@ -138,15 +141,15 @@ export async function createProjectImageTask(
       };
   }
   const { prompt, parameters, referenceImages } = await prepareProjectImageRequest(input);
-  const entity = await createTargetEntity(input);
+  const entity = input.missingOnly ? undefined : await createTargetEntity(input);
   const task = createMediaTask({
     id: `media_task_${randomUUID()}`,
     projectId: input.projectId,
     batchId: input.batchId,
     channelId: input.channelId,
     idempotencyKey: input.idempotencyKey,
-    targetType: entity.entityType,
-    targetId: entity.id,
+    targetType: entity?.entityType,
+    targetId: entity?.id,
     kind: "image",
     provider: channel.providerKey,
     protocol: channel.protocol,
@@ -157,6 +160,15 @@ export async function createProjectImageTask(
       ...(referenceImages.length ? { referenceImages } : {}),
     },
   });
+  if (!entity) {
+    const persisted = await store.create(task, async tx => {
+      await lockMissingAssetImage(tx, input);
+      return createTargetEntity(input, tx);
+    });
+    if (!persisted.targetId || !persisted.targetType) throw new ProjectAssetTaskError("目标资产不存在", 404);
+    const queued = await enqueueProjectTask(input.userId, persisted);
+    return { task: queued, entity: { id: persisted.targetId, entityType: persisted.targetType } };
+  }
   await store.create(task);
   if (input.referenceAssetIds?.length)
     await linkSourceAssets({
@@ -1488,9 +1500,9 @@ async function loadAssetTargetContext(input: CreateProjectImageTaskInput) {
   };
 }
 
-async function createTargetEntity(input: CreateProjectImageTaskInput) {
+async function createTargetEntity(input: CreateProjectImageTaskInput, db: Prisma.TransactionClient = prisma) {
   if (input.targetType === "character") {
-    const target = await prisma.novelCharacter.findFirst({
+    const target = await db.novelCharacter.findFirst({
       where: {
         id: input.targetId,
         projectId: input.projectId,
@@ -1500,7 +1512,7 @@ async function createTargetEntity(input: CreateProjectImageTaskInput) {
     });
     if (!target) throw new ProjectAssetTaskError("目标资产不存在", 404);
     if (input.targetAppearanceId) {
-      const appearance = await prisma.characterAppearance.findFirst({
+      const appearance = await db.characterAppearance.findFirst({
         where: {
           id: input.targetAppearanceId,
           characterId: input.targetId,
@@ -1511,11 +1523,11 @@ async function createTargetEntity(input: CreateProjectImageTaskInput) {
       if (!appearance) throw new ProjectAssetTaskError("角色外观不存在", 404);
       return { id: appearance.id, entityType: "character_appearance" as const };
     }
-    const row = await prisma.characterAppearance.create({
+    const row = await db.characterAppearance.create({
       data: {
         id: randomUUID(),
         characterId: input.targetId,
-        appearanceIndex: await nextAppearanceIndex(input.targetId),
+        appearanceIndex: await nextAppearanceIndex(input.targetId, db),
         description: input.prompt,
       },
     });
@@ -1523,7 +1535,7 @@ async function createTargetEntity(input: CreateProjectImageTaskInput) {
   }
 
   if (input.targetType === "location") {
-    const target = await prisma.novelLocation.findFirst({
+    const target = await db.novelLocation.findFirst({
       where: {
         id: input.targetId,
         projectId: input.projectId,
@@ -1532,18 +1544,18 @@ async function createTargetEntity(input: CreateProjectImageTaskInput) {
       select: { id: true },
     });
     if (!target) throw new ProjectAssetTaskError("目标资产不存在", 404);
-    const row = await prisma.locationImage.create({
+    const row = await db.locationImage.create({
       data: {
         id: randomUUID(),
         locationId: input.targetId,
-        imageIndex: await nextLocationIndex(input.targetId),
+        imageIndex: await nextLocationIndex(input.targetId, db),
         description: input.prompt,
       },
     });
     return { id: row.id, entityType: "location_image" as const };
   }
 
-  const prop = await prisma.novelProp.findFirst({
+  const prop = await db.novelProp.findFirst({
     where: {
       id: input.targetId,
       projectId: input.projectId,
@@ -1847,8 +1859,8 @@ function parseStringArray(value: string | null) {
   }
 }
 
-async function nextAppearanceIndex(characterId: string) {
-  const row = await prisma.characterAppearance.findFirst({
+async function nextAppearanceIndex(characterId: string, db: Prisma.TransactionClient) {
+  const row = await db.characterAppearance.findFirst({
     where: { characterId },
     orderBy: { appearanceIndex: "desc" },
     select: { appearanceIndex: true },
@@ -1856,8 +1868,8 @@ async function nextAppearanceIndex(characterId: string) {
   return (row?.appearanceIndex ?? -1) + 1;
 }
 
-async function nextLocationIndex(locationId: string) {
-  const row = await prisma.locationImage.findFirst({
+async function nextLocationIndex(locationId: string, db: Prisma.TransactionClient) {
+  const row = await db.locationImage.findFirst({
     where: { locationId },
     orderBy: { imageIndex: "desc" },
     select: { imageIndex: true },

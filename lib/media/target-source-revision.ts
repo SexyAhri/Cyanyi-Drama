@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/server/prisma";
 import { storyboardSourceFingerprintForPanel, storyboardSourceFingerprintForPanelLegacy } from "./storyboard-source-revision";
 import { canvasAssetTargets, canvasDocumentSchema } from "@/lib/studio/canvas-document";
@@ -52,7 +53,7 @@ export async function captureMediaTargetSourceRevision(input: {
   targetId: string | null;
   revisionVersion?: number;
   request: Record<string, unknown>;
-}) {
+}, assetDb: Prisma.TransactionClient = prisma) {
   const { userId, projectId, episodeId, targetType, targetId, request } = input;
   const revisionVersion = input.revisionVersion ?? (targetType === "canvas_node" ? 3 : 2);
   if (!targetType || !targetId) return undefined;
@@ -94,17 +95,17 @@ export async function captureMediaTargetSourceRevision(input: {
       }
     }
   } else if (targetType === "character_appearance") {
-    source = await prisma.characterAppearance.findFirst({
+    source = await assetDb.characterAppearance.findFirst({
       where: { id: targetId, character: { projectId: projectId ?? undefined, project: { userId } } },
       select: { description: true, metadataJson: true, selected: true, imageAssetId: true, character: { select: { name: true, profileJson: true, visualProfileJson: true, appearances: { select: { id: true, selected: true, imageAssetId: true } } } } },
     });
   } else if (targetType === "location_image") {
-    source = await prisma.locationImage.findFirst({
+    source = await assetDb.locationImage.findFirst({
       where: { id: targetId, location: { projectId: projectId ?? undefined, project: { userId } } },
       select: { description: true, availableSlots: true, metadataJson: true, selected: true, imageAssetId: true, location: { select: { name: true, summary: true, visualProfileJson: true, selectedImageId: true, images: { select: { id: true, selected: true, imageAssetId: true } } } } },
     });
   } else if (targetType === "prop") {
-    source = await prisma.novelProp.findFirst({
+    source = await assetDb.novelProp.findFirst({
       where: { id: targetId, projectId: projectId ?? undefined, project: { userId } },
       select: { name: true, summary: true, metadataJson: true, visualProfileJson: true },
     });

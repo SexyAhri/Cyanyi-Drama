@@ -72,8 +72,10 @@ export async function fixMediaTaskConfiguration(task: { id: string; updatedAt: D
   return savedRequest;
 }
 
+type BindAssetTarget = (tx: Prisma.TransactionClient) => Promise<{ entityType: string; id: string }>;
+
 export interface MediaTaskStore {
-  create(task: MediaTask): Promise<MediaTask>;
+  create(task: MediaTask, bindAssetTarget?: BindAssetTarget): Promise<MediaTask>;
   findByIdempotencyKey(key: string): Promise<MediaTask | null>;
   get(id: string): Promise<MediaTask | null>;
   removeTerminal(id: string): Promise<boolean>;
@@ -102,7 +104,7 @@ export async function appendMediaTaskEvent(
 
 export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
   return {
-    async create(task) {
+    async create(task, bindAssetTarget) {
       task.request = await attachTaskConfiguration(userId, task, task.request);
       if (!["merge_episode_audio", "render_timeline"].includes(String(task.request.operation))) {
         // Never trust a snapshot supplied by an API caller. Resolve and replace it on the server.
@@ -123,6 +125,27 @@ export function createDatabaseMediaTaskStore(userId: string): MediaTaskStore {
         task.request = { ...task.request, billingSnapshot };
       } else {
         delete task.request.billingSnapshot;
+      }
+      if (bindAssetTarget) {
+        // Freeze model and pricing before the lock. The newly created candidate and
+        // its source snapshot must become visible together with the queued task.
+        return prisma.$transaction(async tx => {
+          const entity = await bindAssetTarget(tx);
+          task.targetType = entity.entityType;
+          task.targetId = entity.id;
+          const sourceRevision = await captureMediaTargetSourceRevision({
+            userId, projectId: task.projectId ?? null, episodeId: null,
+            targetType: task.targetType, targetId: task.targetId, revisionVersion: 2, request: task.request,
+          }, tx);
+          if (!sourceRevision) throw new ConfigurationError("目标资产不存在", 404);
+          task.request = { ...task.request, sourceRevision };
+          await tx.mediaTask.create({
+            data: { ...toCreateData(userId, task), events: { create: {
+              type: "created", status: task.status, progress: task.progress, executionPhase: task.executionPhase ?? "queued",
+            } } },
+          });
+          return task;
+        });
       }
       await prisma.mediaTask.create({ data: toCreateData(userId, task) });
       await this.appendEvent({
