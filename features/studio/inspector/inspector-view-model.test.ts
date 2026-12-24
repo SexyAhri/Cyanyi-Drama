@@ -16,6 +16,7 @@ import {
   mediaTaskDestination,
   operationErrorMessage,
   operationCauseKey,
+  operationCountsAsFailure,
   operationModelKey,
   operationPhaseKey,
   formatElapsedDuration,
@@ -412,8 +413,26 @@ describe("studio inspector view model", () => {
         waitingOn: [{ stepKey: "storyboard", status: "running" }],
       }],
     };
-    expect(operationErrorMessage(error, "zh-CN")).toContain("storyboard（进行中）");
-    expect(operationErrorMessage(error, "en")).toContain("storyboard (running)");
+    expect(operationErrorMessage(error, "zh-CN")).toContain("镜头规划（进行中）");
+    expect(operationErrorMessage(error, "en")).toContain("Build storyboard (running)");
+  });
+
+  it("counts failed operations only and labels the two distinct storyboard states", () => {
+    const items = [
+      { kind: "workflow-step", step: { status: "failed" } },
+      { kind: "workflow-step", step: { status: "blocked" } },
+      { kind: "workflow-step", step: { status: "failed" } },
+      { kind: "workflow-step", step: { status: "succeeded" } },
+    ] as OperationItem[];
+    expect(items.filter(operationCountsAsFailure)).toHaveLength(2);
+    const error = {
+      code: "WORKFLOW_DEPENDENCY_BLOCKED",
+      blockedSteps: [{
+        stepKey: "build_scene_storyboard",
+        waitingOn: [{ stepKey: "organize_production_script", status: "failed" }],
+      }],
+    };
+    expect(operationErrorMessage(error, "zh-CN")).toBe("镜头规划与制作等待：归位场次与本集资产（失败）");
   });
 
   it("builds trace rows from parent span relationships", () => {

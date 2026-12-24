@@ -159,6 +159,27 @@ describe("manual workflow retry execution", () => {
     expect(mocks.analyze).toHaveBeenCalledTimes(1);
   });
 
+  it("continues from the failed prerequisite when retrying a blocked step", async () => {
+    state.steps = [
+      step("prepare", "succeeded"),
+      step("organize", "failed", 1, ["prepare"]),
+      step("storyboard", "blocked", 2, ["organize"]),
+    ];
+    artifacts = state.steps.map(item => ({ stepId: item.id, artifactType: "result", refId: item.id, payload: { old: true } }));
+
+    await retryWorkflowStep(state.userId, state.id, "storyboard", "continue");
+
+    expect(state.steps.map(item => item.status)).toEqual(["succeeded", "pending", "pending"]);
+    expect(artifacts).toHaveLength(3);
+    expect(state.events.at(-1)?.payload).toMatchObject({ retryMode: "continue", resetKeys: ["organize", "storyboard"] });
+    await processWorkflowJob(state.id, state.userId, "new-worker");
+    expect(state.steps.map(item => item.status)).toEqual(["succeeded", "succeeded", "pending"]);
+    await processWorkflowJob(state.id, state.userId, "new-worker");
+    expect(state.status).toBe("succeeded");
+    expect(mocks.analyze).toHaveBeenCalledTimes(2);
+    expect(mocks.analyze.mock.calls[0][1].reusePreviousResults).toBe(true);
+  });
+
   it("reruns the last completed step when workflow finalization failed", async () => {
     state.steps = [step("analyze", "succeeded", 1), step("prepare", "succeeded", 0)];
     await retryWorkflowRun(state.userId, state.id);

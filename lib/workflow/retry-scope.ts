@@ -5,12 +5,25 @@ export type RetryScopeStep = {
   dependsOn?: readonly string[];
 };
 
-/** Returns the selected step and every transitive dependent in workflow order. */
-export function downstreamRetryStepKeys(
+/** A blocked step can only run after its unfinished prerequisites. */
+export function workflowStepRetryKeys(
   steps: readonly RetryScopeStep[],
   stepKey: string,
 ) {
   const reset = new Set([stepKey]);
+  const byKey = new Map(steps.map(step => [step.stepKey, step]));
+  if (byKey.get(stepKey)?.status === "blocked") {
+    for (const key of reset) {
+      for (const dependency of byKey.get(key)?.dependsOn ?? []) {
+        const status = byKey.get(dependency)?.status;
+        if (status === "failed" || status === "blocked") reset.add(dependency);
+      }
+    }
+  }
+  return includeDependents(steps, reset);
+}
+
+function includeDependents(steps: readonly RetryScopeStep[], reset: Set<string>) {
   let changed = true;
   while (changed) {
     changed = false;
@@ -39,18 +52,5 @@ export function workflowRetryStepKeys(steps: readonly RetryScopeStep[]) {
     )[0];
     reset.add(last.stepKey);
   }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const step of steps) {
-      if (
-        !reset.has(step.stepKey) &&
-        step.dependsOn?.some((dependency) => reset.has(dependency))
-      ) {
-        reset.add(step.stepKey);
-        changed = true;
-      }
-    }
-  }
-  return steps.filter((step) => reset.has(step.stepKey)).map((step) => step.stepKey);
+  return includeDependents(steps, reset);
 }

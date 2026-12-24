@@ -170,8 +170,7 @@ const copy = {
     splitEpisodeTotal: "共 {count} 集",
     previousPage: "上一页",
     nextPage: "下一页",
-    splitConfirm:
-      "我确认创建剧集；已有同编号且没有下游制作数据的剧集可能被更新。",
+    splitOverwriteNotice: "已有同编号且没有下游制作数据的剧集可能被更新。",
     splitAndCreate: "拆分并创建",
     splitting: "正在分集",
     splitSuccess: "已创建 {count} 个剧集",
@@ -535,8 +534,8 @@ const copy = {
     splitEpisodeTotal: "{count} episodes",
     previousPage: "Previous page",
     nextPage: "Next page",
-    splitConfirm:
-      "I confirm episode creation. Existing matching episodes without downstream production data may be updated.",
+    splitOverwriteNotice:
+      "Existing episodes with the same number and no downstream production data may be updated.",
     splitAndCreate: "Split and create",
     splitting: "Splitting",
     splitSuccess: "Created {count} episodes",

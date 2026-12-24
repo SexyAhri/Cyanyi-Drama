@@ -75,12 +75,13 @@ import {
   workflowAttemptLabel,
   filterOperationItems,
   operationCauseKey,
+  operationCountsAsFailure,
   operationModelKey,
   operationPhaseKey,
   prioritizeFocusedOperation,
 } from "./inspector-view-model";
 import {
-  downstreamRetryStepKeys,
+  workflowStepRetryKeys,
   workflowRetryStepKeys,
 } from "@/lib/workflow/retry-scope";
 
@@ -129,7 +130,7 @@ const copy = {
     retryProviderScope: "将继续查询已有上游任务，沿用原模型和价格。不会重新生成；尚未结算的结果仍需预留额度。",
     retryBlockedScope: "此任务暂不能安全继续。请根据下方原因处理后刷新。",
     retryStepScope:
-      "将重跑选中步骤及所有依赖它的后续步骤；保留其前置成功步骤。",
+      "将重跑所选步骤和受影响的后续步骤。若所选步骤在等待失败的上游，会先重试相关前置步骤。",
     retryRunScope:
       "将按当前工作流的失败/待处理步骤继续或重跑，并展示实际影响步骤。",
     retryTarget: "目标",
@@ -194,7 +195,7 @@ const copy = {
     retryProviderScope: "Continue querying the existing provider task with its saved model and price. No new generation; unsettled results still require a credit hold.",
     retryBlockedScope: "This task cannot safely continue yet. Resolve the reason below, then refresh.",
     retryStepScope:
-      "Rerun this step and every dependent step; retain successful prerequisites.",
+      "Rerun this step and affected dependent steps. If it is blocked by a failed prerequisite, retry the prerequisite first.",
     retryRunScope:
       "Continue or rerun the failed/pending workflow steps and show the affected steps.",
     retryTarget: "Target",
@@ -321,9 +322,7 @@ export function OperationsPanel({
   const active = statuses.filter((status) =>
     ["canceling", "queued", "running"].includes(status),
   ).length;
-  const failed = statuses.filter((status) =>
-    ["blocked", "failed"].includes(status),
-  ).length;
+  const failed = items.filter(operationCountsAsFailure).length;
 
   async function run(item: OperationItem, action: string) {
     if (action === "regenerate") {
@@ -409,7 +408,7 @@ export function OperationsPanel({
               dependsOn: step.dependsOn ?? [],
             })),
           )
-        : downstreamRetryStepKeys(
+        : workflowStepRetryKeys(
             retryRequest.item.workflow.steps.map((step) => ({
               stepKey: step.key,
               stepIndex: step.index,
@@ -765,7 +764,7 @@ export function OperationsPanel({
                     <p className="text-muted-foreground">
                       {text.retryStepCount}:{" "}
                       {
-                        downstreamRetryStepKeys(
+                        workflowStepRetryKeys(
                           item.workflow.steps.map((step) => ({
                             stepKey: step.key,
                             stepIndex: step.index,
@@ -1169,7 +1168,7 @@ function OperationRow({
           </div>
           {errorMessage ? (
             <p
-              className="mt-1 line-clamp-4 text-xs leading-4 wrap-anywhere text-destructive"
+              className={`mt-1 line-clamp-4 text-xs leading-4 wrap-anywhere ${status === "blocked" ? "text-muted-foreground" : "text-destructive"}`}
               title={errorMessage}
             >
               {errorMessage}

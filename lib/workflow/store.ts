@@ -21,7 +21,7 @@ import {
   type WorkflowRunStatus,
 } from "./contract";
 import {
-  downstreamRetryStepKeys,
+  workflowStepRetryKeys,
   workflowRetryStepKeys,
 } from "./retry-scope";
 import { getWorkflowTemplate } from "./registry";
@@ -572,8 +572,9 @@ export async function retryWorkflowStep(
   const target = current.steps.find((step) => step.stepKey === stepKey);
   if (!target || !isWorkflowStepManuallyRetryable(target)) return null;
   const retryMode = mode ?? getRetryMode(current.input);
-  const resetKeys = downstreamRetryStepKeys(current.steps.map((step) => ({
+  const resetKeys = workflowStepRetryKeys(current.steps.map((step) => ({
     stepKey: step.stepKey,
+    status: step.status,
     dependsOn: parseStringArray(step.dependsOn),
   })), stepKey);
   const activeDedupeKey = buildRunDedupeKey(current);

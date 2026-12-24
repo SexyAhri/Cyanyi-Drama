@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { downstreamRetryStepKeys, workflowRetryStepKeys } from "./retry-scope";
+import { workflowRetryStepKeys, workflowStepRetryKeys } from "./retry-scope";
 
 const steps = [
   { stepKey: "prepare", stepIndex: 0, status: "succeeded", dependsOn: [] },
@@ -12,11 +12,20 @@ const steps = [
 
 describe("workflow retry scope preview", () => {
   it("includes a selected step and only its transitive dependents", () => {
-    expect(downstreamRetryStepKeys(steps, "analyze")).toEqual([
+    expect(workflowStepRetryKeys(steps, "analyze")).toEqual([
       "analyze",
       "assets",
       "finish",
     ]);
+  });
+
+  it("retries failed prerequisites of a blocked step without including an independent failure", () => {
+    const blockedSteps = steps.map(step => {
+      if (["assets", "finish"].includes(step.stepKey)) return { ...step, status: "blocked" };
+      if (step.stepKey === "independent") return { ...step, status: "failed" };
+      return step;
+    });
+    expect(workflowStepRetryKeys(blockedSteps, "finish")).toEqual(["analyze", "assets", "finish"]);
   });
 
   it("includes incomplete workflow steps and their dependents", () => {

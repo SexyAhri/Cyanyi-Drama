@@ -87,10 +87,9 @@ export function SplitNovelDialog({
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [synopsis, setSynopsis] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
   const [mode, setMode] = useState<SplitMode>("auto");
   const [modelId, setModelId] = useState("");
-  const [createDossier, setCreateDossier] = useState(true);
+  const [createDossier, setCreateDossier] = useState(false);
   const [splitStatus, setSplitStatus] = useState("");
   const [isPreviewing, setIsPreviewing] = useState(false);
   const previewAbort = useRef<AbortController | null>(null);
@@ -133,7 +132,7 @@ export function SplitNovelDialog({
     setTitle("");
     setAuthor("");
     setSynopsis("");
-    setConfirmed(false);
+    setCreateDossier(false);
     setPreview(null);
     setEpisodes([]);
     setPage(0);
@@ -141,9 +140,12 @@ export function SplitNovelDialog({
   }
 
   function handleOpenChange(next: boolean) {
-    if (!next) previewAbort.current?.abort();
+    if (!next) {
+      previewAbort.current?.abort();
+      if (isSubmitting) setCreateDossier(false);
+      else reset();
+    }
     setOpen(next);
-    if (!next && !isSubmitting) reset();
   }
 
   async function handleFiles(fileList?: FileList | null) {
@@ -224,7 +226,6 @@ export function SplitNovelDialog({
       setTitle(result.manuscript.title);
       setAuthor(result.manuscript.author ?? "");
       setSynopsis(result.manuscript.synopsis ?? "");
-      setConfirmed(false);
       setPage(0);
     } catch (error) {
       if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : copy.actionFailed);
@@ -235,10 +236,10 @@ export function SplitNovelDialog({
   }
 
   async function handleConfirm() {
-    if (!preview || !confirmed || !episodes.length) return;
+    if (!preview || !episodes.length) return;
     setIsSubmitting(true);
     try {
-      const model = models.find(item => item.id === modelId);
+      const model = createDossier ? models.find(item => item.id === modelId) : undefined;
       const result = await splitStudioNovel(projectId, {
         manuscriptId: preview.manuscript.id,
         title,
@@ -400,10 +401,7 @@ export function SplitNovelDialog({
                   <NovelVolumeSelection
                     disabled={isSubmitting}
                     locale={locale}
-                    onChange={(indices) => {
-                      setSelectedVolumeIndices(indices);
-                      setConfirmed(false);
-                    }}
+                    onChange={setSelectedVolumeIndices}
                     selectedIndices={selectedVolumeIndices}
                     structure={novelStructure}
                   />
@@ -491,7 +489,7 @@ export function SplitNovelDialog({
                   disabled={isSubmitting}
                   onClick={() => {
                     setPreview(null);
-                    setConfirmed(false);
+                    setCreateDossier(false);
                   }}
                   size="sm"
                   type="button"
@@ -610,15 +608,6 @@ export function SplitNovelDialog({
                   ) : null}
                 </div>
               </div>
-
-              <label className="flex cursor-pointer items-start gap-3 border-t pt-4 text-sm leading-5">
-                <Checkbox
-                  checked={confirmed}
-                  disabled={isSubmitting}
-                  onCheckedChange={setConfirmed}
-                />
-                <span>{copy.splitConfirm}</span>
-              </label>
             </div>
           )}
         </div>
@@ -631,6 +620,11 @@ export function SplitNovelDialog({
           </label>
           <p className="mt-1 pl-6 text-xs text-muted-foreground">{locale === "en" ? "Extract in chunks, save checkpoints, and review the draft in the left navigation. Episode adaptation starts separately." : "分段提取并保存进度，草稿显示在左侧资料栏目；不会自动改编所有剧集。"}</p>
           {preview && createDossier ? <ModelSelect disabled={isSubmitting} models={models} onChange={setModelId} placeholder={copy.analysisModel} value={modelId} /> : null}
+          {preview && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {copy.splitOverwriteNotice}
+            </p>
+          )}
         </div>
         <DialogFooter className="rounded-b-lg">
           <Button
@@ -664,7 +658,6 @@ export function SplitNovelDialog({
             <Button
               disabled={
                 isSubmitting ||
-                !confirmed ||
                 (createDossier && !modelId) ||
                 !episodes.length ||
                 episodes.some((episode) => !episode.title.trim())

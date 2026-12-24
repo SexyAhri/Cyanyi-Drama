@@ -187,8 +187,8 @@ export function mediaTaskExecutionPhaseLabel(
   return executionPhaseLabels[locale][phase ?? "queued"];
 }
 
-export function workflowStepLabel(locale: StudioLocale, value: string) {
-  return lookup(labels[locale].steps, value) ?? labels[locale].generationTask;
+export function workflowStepLabel(locale: StudioLocale, value: string, fallback: string = labels[locale].generationTask) {
+  return lookup(labels[locale].steps, value) ?? fallback;
 }
 
 export function mediaTaskLabel(

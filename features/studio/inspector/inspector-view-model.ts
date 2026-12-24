@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import { classifyProviderFailure, mediaPhaseTimeoutGuidance, providerFailureGuidance } from "@/lib/providers/failure-classification";
 import { agentDisplayName } from "@/features/production-configuration/agent-presentation";
+import { workflowStepLabel } from "../workflow-labels";
 
 export type OperationItem =
   | {
@@ -124,6 +125,10 @@ export function isOperationRetryable(item: OperationItem) {
     ["blocked", "failed"].includes(item.step.status) &&
     ["blocked", "failed"].includes(item.workflow.status)
   );
+}
+
+export function operationCountsAsFailure(item: OperationItem) {
+  return (item.kind === "task" ? item.task.status : item.step.status) === "failed";
 }
 
 export function isOperationDeletable(item: OperationItem) {
@@ -266,6 +271,7 @@ export function operationErrorMessage(
     : [];
   const dependencyDetails = blockedSteps.map((item) => {
     const stepKey = typeof item.stepKey === "string" ? item.stepKey : "?";
+    const stepLabel = workflowStepLabel(locale, stepKey, stepKey);
     const waitingOn = Array.isArray(item.waitingOn)
       ? item.waitingOn.filter((dependency): dependency is Record<string, unknown> =>
           Boolean(dependency) && typeof dependency === "object" && !Array.isArray(dependency),
@@ -273,15 +279,16 @@ export function operationErrorMessage(
       : [];
     const labels = waitingOn.map((dependency) => {
       const key = typeof dependency.stepKey === "string" ? dependency.stepKey : "?";
+      const label = workflowStepLabel(locale, key, key);
       const status = typeof dependency.status === "string" ? dependency.status : "unknown";
       const localizedStatus = locale === "zh-CN"
         ? ({ blocked: "已阻塞", failed: "失败", missing: "缺失", pending: "待执行", ready: "就绪", running: "进行中", succeeded: "已完成" } as Record<string, string>)[status] ?? status
         : ({ blocked: "blocked", failed: "failed", missing: "missing", pending: "pending", ready: "ready", running: "running", succeeded: "succeeded" } as Record<string, string>)[status] ?? status;
-      return locale === "zh-CN" ? `${key}（${localizedStatus}）` : `${key} (${localizedStatus})`;
+      return locale === "zh-CN" ? `${label}（${localizedStatus}）` : `${label} (${localizedStatus})`;
     });
     return locale === "zh-CN"
-      ? `步骤 ${stepKey} 等待前置步骤：${labels.join("、")}`
-      : `Step ${stepKey} is waiting on: ${labels.join(", ")}`;
+      ? `${stepLabel}等待：${labels.join("、")}`
+      : `${stepLabel} is waiting on ${labels.join(", ")}`;
   });
   const dependencyMessage = dependencyDetails.join("; ");
   if (error?.code === "BILLING_MEDIA_BUDGET_EXCEEDED")
@@ -293,8 +300,7 @@ export function operationErrorMessage(
       ? "媒体预算已启用，但所选模型未配置计价；配置价格后才能执行预算内请求。"
       : "A media budget is enabled, but this model has no configured price. Configure pricing before submitting a budgeted request.";
   if (error?.code === "WORKFLOW_DEPENDENCY_BLOCKED") {
-    const heading = message || (locale === "zh-CN" ? "工作流等待前置步骤" : "Workflow is waiting on prerequisites");
-    return dependencyMessage ? `${heading} ${dependencyMessage}` : heading;
+    return dependencyMessage || message || (locale === "zh-CN" ? "工作流等待前置步骤" : "Workflow is waiting on prerequisites");
   }
   const invalidOutput = message.match(structuredFailure) ??
     (typeof error?.code === "string" && error.code.match(structuredFailure));

@@ -20,6 +20,7 @@ import {
   upsertNovelLocations,
 } from "./domain-store";
 import { parseApprovedScreenplay } from "./approved-screenplay-parser";
+import { compileStandardProductionScript } from "./standard-production-script";
 import {
   buildSourceUnits,
   restoreSourceBackedClips,
@@ -35,6 +36,15 @@ export type ProductionScriptCatalog = {
     props: string[];
   };
   dialogueSpeakers: string[];
+};
+
+type OrganizerInput = {
+  projectId: string;
+  episodeId: string;
+  sourceText?: string;
+  channelId: string;
+  model: string;
+  locale?: "zh" | "en";
 };
 
 type OrganizerHooks = {
@@ -112,56 +122,31 @@ export function extractProductionScriptCatalog(
   };
 }
 
-export async function organizeEpisodeProductionScript(
-  userId: string,
-  input: {
-    projectId: string;
-    episodeId: string;
-    sourceText?: string;
-    channelId: string;
-    model: string;
-    locale?: "zh" | "en";
-  },
-  hooks: OrganizerHooks,
-) {
-  await hooks.assertActive();
-  const episode = await prisma.episode.findFirst({
-    where: {
-      id: input.episodeId,
-      projectId: input.projectId,
-      project: { userId },
-    },
-    select: { novelText: true },
-  });
-  if (!episode) throw new Error("STORY_EPISODE_NOT_FOUND");
-  const sourceText = input.sourceText ?? episode.novelText;
-  if (!sourceText?.trim()) throw new Error("STORY_SOURCE_TEXT_REQUIRED");
+function organizationBoundaries(data: z.infer<typeof organizationSchema>) {
+  return data.scenes.map((item) => ({
+    endUnitId: item.endUnitId,
+    summary: item.summary,
+    location: item.scene.heading.location,
+    characters: item.scene.characters,
+    props: item.props,
+  }));
+}
 
+async function organizeUnstructuredScript(
+  userId: string,
+  input: OrganizerInput,
+  units: ReturnType<typeof buildSourceUnits>,
+  assetNames: ProductionScriptCatalog["declared"],
+) {
   if (!input.channelId || !input.model)
     throw new Error("请先选择用于 AI 整理的分析模型与渠道");
-  const [characters, locations, props, provider] = await Promise.all([
-    listNovelCharacters(userId, input.projectId),
-    listNovelLocations(userId, input.projectId),
-    listProductionProps(userId, input.projectId),
-    resolveEpisodeTextProvider({
-      userId,
-      projectId: input.projectId,
-      channelId: input.channelId,
-      model: input.model,
-    }),
-  ]);
-  if (!characters || !locations || !props)
-    throw new Error("STORY_PROJECT_NOT_FOUND");
-  const units = buildSourceUnits(sourceText);
-  const modelClips = (data: z.infer<typeof organizationSchema>) =>
-    data.scenes.map((item) => ({
-      endUnitId: item.endUnitId,
-      summary: item.summary,
-      location: item.scene.heading.location,
-      characters: item.scene.characters,
-      props: item.props,
-    }));
-  const result = await requestOpenAiStructured({
+  const provider = await resolveEpisodeTextProvider({
+    userId,
+    projectId: input.projectId,
+    channelId: input.channelId,
+    model: input.model,
+  });
+  return requestOpenAiStructured({
     ...provider,
     temperature: 0.1,
     prompt: renderPrompt({
@@ -169,18 +154,14 @@ export async function organizeEpisodeProductionScript(
       locale: input.locale ?? "zh",
       variables: {
         source_units_json: JSON.stringify(units),
-        asset_library_json: JSON.stringify({
-          characters: characters.map((item) => item.name),
-          locations: locations.map((item) => item.name),
-          props: props.map((item) => item.name),
-        }),
+        asset_library_json: JSON.stringify(assetNames),
       },
     }),
     schema: organizationSchema,
     normalizeRaw: normalizeOrganizationPayload,
     validate: (data) => {
       try {
-        const restored = restoreSourceBackedClips(modelClips(data), units);
+        const restored = restoreSourceBackedClips(organizationBoundaries(data), units);
         return data.scenes.flatMap((item, index) =>
           item.scene.content.flatMap((line, lineIndex) => {
             if (line.type === "action") return [];
@@ -209,6 +190,44 @@ export async function organizeEpisodeProductionScript(
       }
     },
   });
+}
+
+export async function organizeEpisodeProductionScript(
+  userId: string,
+  input: OrganizerInput,
+  hooks: OrganizerHooks,
+) {
+  await hooks.assertActive();
+  const episode = await prisma.episode.findFirst({
+    where: {
+      id: input.episodeId,
+      projectId: input.projectId,
+      project: { userId },
+    },
+    select: { novelText: true },
+  });
+  if (!episode) throw new Error("STORY_EPISODE_NOT_FOUND");
+  const sourceText = input.sourceText ?? episode.novelText;
+  if (!sourceText?.trim()) throw new Error("STORY_SOURCE_TEXT_REQUIRED");
+
+  const [characters, locations, props] = await Promise.all([
+    listNovelCharacters(userId, input.projectId),
+    listNovelLocations(userId, input.projectId),
+    listProductionProps(userId, input.projectId),
+  ]);
+  if (!characters || !locations || !props)
+    throw new Error("STORY_PROJECT_NOT_FOUND");
+  const assetNames = {
+    characters: characters.map((item) => item.name),
+    locations: locations.map((item) => item.name),
+    props: props.map((item) => item.name),
+  };
+  const standard = compileStandardProductionScript(sourceText, assetNames);
+  const units = standard?.units ?? buildSourceUnits(sourceText);
+  const result = standard
+    ? { data: standard.data, trace: null, outputText: null }
+    : await organizeUnstructuredScript(userId, input, units, assetNames);
+
   await hooks.assertActive();
   const currentEpisode = await prisma.episode.findFirst({
     where: {
@@ -219,7 +238,7 @@ export async function organizeEpisodeProductionScript(
     select: { novelText: true },
   });
   if (!currentEpisode || currentEpisode.novelText !== episode.novelText)
-    throw new Error("整理期间剧本已修改，请重新运行 AI 整理");
+    throw new Error("整理期间剧本已修改，请重新拆镜");
   for (const item of result.data.scenes) {
     item.scene.characters = unique([
       ...item.scene.characters,
@@ -233,12 +252,15 @@ export async function organizeEpisodeProductionScript(
     input.episodeId,
     result.data,
   );
-  await hooks.persistArtifact("prompt.trace", input.episodeId, result.trace);
-  await hooks.persistArtifact(
-    "production-script.organization.raw",
-    input.episodeId,
-    { rawOutput: result.outputText },
-  );
+  const promptTraces = result.trace ? [result.trace] : [];
+  if (result.trace) {
+    await hooks.persistArtifact("prompt.trace", input.episodeId, result.trace);
+    await hooks.persistArtifact(
+      "production-script.organization.raw",
+      input.episodeId,
+      { rawOutput: result.outputText },
+    );
+  }
   const dialogueSpeakers = unique(
     result.data.scenes.flatMap((item) =>
       item.scene.content.flatMap((line) =>
@@ -275,10 +297,10 @@ export async function organizeEpisodeProductionScript(
   await hooks.persistArtifact("production-script.catalog", input.episodeId, {
     ...catalog,
     persisted: persistedCatalog,
-    source: "ai-production-script",
+    source: standard ? "local-production-script" : "ai-production-script",
   });
 
-  const restored = restoreSourceBackedClips(modelClips(result.data), units);
+  const restored = restoreSourceBackedClips(organizationBoundaries(result.data), units);
   await hooks.assertActive();
   const clips = await saveProductionClips(
     userId,
@@ -300,7 +322,7 @@ export async function organizeEpisodeProductionScript(
   const split = {
     clipCount: clips.length,
     clips,
-    promptTraces: [result.trace],
+    promptTraces,
   };
   await hooks.persistArtifact("clips.split", input.episodeId, split);
 
@@ -344,7 +366,7 @@ export async function organizeEpisodeProductionScript(
     sceneCount: results.reduce((count, item) => count + item.sceneCount, 0),
     split,
     results,
-    promptTraces: [result.trace],
+    promptTraces,
   };
 }
 

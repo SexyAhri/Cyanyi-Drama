@@ -189,6 +189,7 @@ export function WritingWorkspace({
   );
   const { current: currentRun, adaptation: adaptationWorkflow, production: placementWorkflow } =
     getWritingWorkflowRuns(workflows);
+  const workflowActive = Boolean(currentRun && ["queued", "running", "canceling", "paused"].includes(currentRun.status));
   const writingWorkflowRevision = getWritingWorkflowContentRevision(workflows);
   const placementWorkflowRevision =
     getWorkflowContentRevision(placementWorkflow);
@@ -408,6 +409,12 @@ export function WritingWorkspace({
   const protectedSource = Boolean(
     sourceCatalog?.hasProduction || hasShots || clips.length,
   );
+  const draftForShots = tab === "adapted" && !isLoadingSources && !activePane?.isActive &&
+    !activePane?.adaptationDraft && !protectedSource && !isDirty && !workflowActive &&
+    activePane?.source?.content.trim()
+    ? activePane.source
+    : undefined;
+  const productionActionPending = isActing || isActivatingSource || startingShots;
   async function saveSource() {
     setIsSaving(true);
     try {
@@ -466,9 +473,14 @@ export function WritingWorkspace({
   }
 
   async function produceShots() {
-    if (startingShots) return;
+    if (productionActionPending) return;
+    if (draftForShots && !models.some((model) => model.id === analysisModelId)) {
+      onConfigure();
+      return;
+    }
     setStartingShots(true);
     try {
+      if (draftForShots && !(await activateSource(draftForShots))) return;
       if (!hasShots && isDirty && (protectedSource || !(await saveSource())))
         return;
       await onStartShots(sceneTarget?.id);
@@ -490,22 +502,24 @@ export function WritingWorkspace({
         confirmLabel: en ? "Switch" : "切换版本",
       }))
     )
-      return;
+      return false;
     setIsActivatingSource(true);
     try {
-      await activateStudioEpisodeSource(
+      const { source: activated } = await activateStudioEpisodeSource(
         snapshot.project.id,
         episode.id,
         source.id,
       );
-      setNovelText(source.content);
-      setSavedText(source.content);
+      setNovelText(activated.content);
+      setSavedText(activated.content);
       onDraft();
       setSourceRevision((current) => current + 1);
       toast.success(copy.sourceActivated);
       await onRefresh();
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : copy.actionFailed);
+      return false;
     } finally {
       setIsActivatingSource(false);
     }
@@ -629,7 +643,6 @@ export function WritingWorkspace({
     }
   }
 
-  const workflowActive = Boolean(currentRun && ["queued", "running", "canceling", "paused"].includes(currentRun.status));
   const failedRun = currentRun && ["failed", "blocked"].includes(currentRun.status) ? currentRun : undefined;
   const otherPane = panes.find(p => p.kind !== tab && p.displayedText.trim());
   const comparing = compare && tab !== "screenplay" && otherPane && !showGenerated;
@@ -728,7 +741,7 @@ export function WritingWorkspace({
                 disabled={
                   isDirty ||
                   isSaving ||
-                  isActing ||
+                  productionActionPending ||
                   workflowActive ||
                   adaptationDraft?.status === "running" ||
                   (!sourceCatalog?.sources.length && !canContinueOriginal)
@@ -837,7 +850,7 @@ export function WritingWorkspace({
                 onExcerpt={excerpt.capture}
                 isActivating={isActivatingSource}
                 isLoading={!sourceCatalog && isLoadingSources}
-                isSaving={isSaving}
+                isSaving={isSaving || startingShots}
                 locale={locale}
                 onActivate={(next) => void activateSource(next)}
                 onChange={(value) => {
@@ -891,7 +904,7 @@ export function WritingWorkspace({
               !isDirty &&
               models.some((model) => model.id === analysisModelId)
             }
-            isActing={isActing}
+            isActing={productionActionPending}
             locale={locale}
             onControl={(runId, action) => void controlWorkflow(runId, action)}
             onStartPlacement={() => void startWorkflow()}
@@ -899,22 +912,22 @@ export function WritingWorkspace({
           {!showGenerated && missingSceneShots && selectedClip && (
             <div className="ml-auto">
               <AddShotDialog key={selectedClip.id} sceneNumber={selectedClip.clipIndex + 1}
-                locale={locale} disabled={isSaving || syncing || isActing || workflowActive} onAdd={addSceneShot} />
+                locale={locale} disabled={isSaving || syncing || productionActionPending || workflowActive} onAdd={addSceneShot} />
             </div>
           )}
-          {!showGenerated && !missingSceneShots && (hasShots || novelText.trim()) && <Button
+          {!showGenerated && !missingSceneShots && (hasShots || draftForShots || novelText.trim()) && <Button
             size="sm"
             className="ml-auto"
             disabled={
-              startingShots ||
+              productionActionPending ||
               syncing ||
               isSaving ||
-              isActing ||
               Boolean(
-                !hasShots &&
+                !hasShots && !draftForShots &&
                 (workflowActive ||
                   (protectedSource && isDirty) ||
                   !novelText.trim() ||
+                  activePane?.adaptationDraft ||
                   (!selectedSourceIsActive && tab !== "screenplay")),
               )
             }
@@ -933,9 +946,9 @@ export function WritingWorkspace({
                 ? en
                   ? "Save & plan shots"
                   : "保存并 AI 拆镜"
-                : hasStructuredScript
-                  ? en ? "Plan shots with AI" : "AI 拆镜"
-                  : en ? "Organize & plan shots" : "整理并拆镜"}
+                : draftForShots
+                  ? en ? "Plan shots from this draft" : "用本稿拆镜"
+                  : en ? "Plan shots with AI" : "AI 拆镜"}
           </Button>}
         </div>
       </div>
@@ -1053,7 +1066,7 @@ function SourceVersionPane({
             {isActive ? <Badge>{copy.productionSource}</Badge> : null}
             {!isActive ? (
               <Button
-                disabled={isActivating || workflowActive}
+                disabled={isActivating || isSaving || workflowActive}
                 onClick={() => onActivate(source)}
                 size="sm"
                 type="button"

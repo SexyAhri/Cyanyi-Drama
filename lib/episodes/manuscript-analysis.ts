@@ -8,10 +8,10 @@ import { createOrReuseWorkflowRun } from "@/lib/workflow/store";
 import { enqueueWorkflowJob } from "@/lib/queue/workflow-queue";
 import { loadUserRuntimeSettings } from "@/lib/settings/runtime-store";
 import { resolveEpisodeTextProvider } from "./provider";
-import { chunkSource, mapSourceTasks, sourceAnalysisConcurrency, type SourceTaskHooks } from "./long-source";
+import { chunkSource, mapSourceTasks, SOURCE_CHUNK_CHARS, sourceAnalysisConcurrency, type SourceTaskHooks } from "./long-source";
 import { parseNovelStructure } from "./novel-volumes";
 
-import { ManuscriptNotesSchema } from "./source-notes-schema";
+import { ManuscriptNotesPromptSchema, ManuscriptNotesSchema, normalizeManuscriptNotes } from "./source-notes-schema";
 import { currentProductionConfiguration } from "@/lib/production-configuration/context";
 import { workflowCacheFingerprint } from "@/lib/workflow/cache-fingerprint";
 import { recordWorkflowArtifactReuse } from "@/lib/workflow/request-events";
@@ -23,6 +23,11 @@ export type ManuscriptDossier = {
   chapters: Array<{ heading: string; startIndex: number; endIndex: number }>;
   chunks: Array<{ index: number; start: number; end: number; artifactRef: string }>;
 };
+
+const modelNotesSchema = ManuscriptNotesSchema.refine(
+  notes => JSON.stringify(notes).length <= SOURCE_CHUNK_CHARS,
+  `A source note must fit within ${SOURCE_CHUNK_CHARS} serialized characters`,
+);
 
 export function manuscriptAnalysisConcurrency() {
   return sourceAnalysisConcurrency(process.env.MANUSCRIPT_ANALYSIS_CONCURRENCY ?? process.env.SOURCE_ANALYSIS_CONCURRENCY);
@@ -83,10 +88,13 @@ export async function analyzeManuscript(input: {
     progress = progress.then(async () => { await hooks.reportProgress?.(message); });
     return progress;
   };
-  async function extract(type: string, ref: string, text: string, merge = false) {
+  // Keep the requested budget and the identities of existing validated checkpoints.
+  const outputSchema = z.toJSONSchema(ManuscriptNotesPromptSchema);
+  async function extract(type: string, ref: string, text: string, mergeSources?: ManuscriptNotes[]) {
     await hooks.assertActive();
+    const merge = Boolean(mergeSources);
     const prompt = renderPrompt({ id: PROMPT_IDS.SOURCE_NOTES, locale: input.locale, variables: {
-      source_text: text, output_schema: JSON.stringify(z.toJSONSchema(ManuscriptNotesSchema)),
+      source_text: text, output_schema: JSON.stringify(outputSchema),
       extraction_task: merge ? "合并有序原著资料，保留关键事件与人物、场景、道具及世界规则。" :
         "提取本段明确发生的事件及人物、场景、道具、世界规则。概要以约 600 字为目标，实体详情约 100 字，包含短引用；关键事实需要时可用结构允许的完整长度。",
     } });
@@ -102,7 +110,7 @@ export async function analyzeManuscript(input: {
         timeoutMs: 120_000,
         stream: false,
         structuredOutputMode: provider.structuredOutputMode,
-        schema: z.toJSONSchema(ManuscriptNotesSchema),
+        schema: outputSchema,
       },
     });
     const requestId = randomUUID();
@@ -147,11 +155,12 @@ export async function analyzeManuscript(input: {
       input: requestInput,
     });
     try {
-      const result = await requestOpenAiStructured({ ...provider, schema: ManuscriptNotesSchema,
+      const result = await requestOpenAiStructured({ ...provider, schema: modelNotesSchema,
         timeoutMs: 120_000, temperature: 0.2,
         // This background task only consumes completed JSON and gains nothing from a long-lived SSE connection.
         stream: false,
         prompt,
+        normalizeRaw: value => normalizeManuscriptNotes(value, mergeSources),
       });
       await hooks.assertActive();
       await hooks.persistArtifact(type, key, result.data);
@@ -182,8 +191,8 @@ export async function analyzeManuscript(input: {
     for (let start = 0; start < level.length;) {
       const group: ManuscriptNotes[] = [level[start++]];
       while (start < level.length && group.length < 6 &&
-        JSON.stringify([...group, level[start]]).length <= 12_000) group.push(level[start++]);
-      // Each note is bounded by the schema. Pairwise merge guarantees reduction.
+        JSON.stringify([...group, level[start]]).length <= SOURCE_CHUNK_CHARS) group.push(level[start++]);
+      // For dense notes, a pair can use the combined budget of two notes to make progress.
       if (group.length === 1 && start < level.length) group.push(level[start++]);
       groups.push({ notes: group, ref: `${depth}:${start}` });
     }
@@ -192,7 +201,7 @@ export async function analyzeManuscript(input: {
     const next = await mapSourceTasks(groups, concurrency, async group => {
       await hooks.assertActive();
       const notes = group.notes.length === 1 ? group.notes[0]
-        : (await extract("manuscript.merge", group.ref, JSON.stringify(group.notes), true)).notes;
+        : (await extract("manuscript.merge", group.ref, JSON.stringify(group.notes), group.notes)).notes;
       completedGroups++;
       await reportProgress(`正在合并原著资料，第 ${depth + 1} 层 ${completedGroups}/${groups.length}（${concurrency} 路并发）`);
       return notes;
