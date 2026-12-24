@@ -21,6 +21,19 @@ export { EpisodeSplitError } from "./errors";
 
 export const MAX_MANUSCRIPT_CHARS = 50_000_000;
 export const MAX_AI_SPLIT_CHARS = 12_000;
+const SPLIT_PERSIST_TIMEOUT_MS = 30_000;
+
+const manuscriptMetadataSelect = {
+  id: true,
+  projectId: true,
+  title: true,
+  author: true,
+  synopsis: true,
+  sourceFileName: true,
+  charCount: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.ManuscriptSelect;
 
 export type EpisodeSplitDraft = {
   number: number;
@@ -316,6 +329,7 @@ export async function persistEpisodeSplits(input: {
   const manuscript = input.manuscriptId
     ? await prisma.manuscript.findFirst({
         where: { id: input.manuscriptId, projectId: input.projectId },
+        select: { id: true, sourceText: true },
       })
     : null;
   if (input.manuscriptId && !manuscript)
@@ -329,6 +343,7 @@ export async function persistEpisodeSplits(input: {
   const numbers = episodes.map((episode) => episode.number);
   if (new Set(numbers).size !== numbers.length)
     throw new EpisodeSplitError("分集编号不能重复");
+  const prepared = episodes.map(episode => ({ episode, sourceHash: textHash(episode.content) }));
   return prisma.$transaction(async (tx) => {
     const existing = await tx.episode.findMany({
       where: { projectId: input.projectId, episodeNumber: { in: numbers } },
@@ -373,7 +388,8 @@ export async function persistEpisodeSplits(input: {
     const newEpisodes: Prisma.EpisodeCreateManyInput[] = [];
     const newSources: Prisma.EpisodeSourceVersionCreateManyInput[] = [];
     const episodeUpdates: EpisodeBulkUpdate[] = [];
-    for (const episode of episodes) {
+    const records: Array<{ id: string; episodeNumber: number }> = [];
+    for (const { episode, sourceHash } of prepared) {
       const current = existingByNumber.get(episode.number);
       const hasDownstream = current
         ? Boolean(current.storyboard) ||
@@ -391,10 +407,10 @@ export async function persistEpisodeSplits(input: {
           `第 ${episode.number} 集已有制作数据，不能用新的分集内容覆盖`,
           409,
         );
-      const sourceHash = textHash(episode.content);
       if (!current) {
         const episodeId = randomUUID();
         const sourceId = randomUUID();
+        records.push({ id: episodeId, episodeNumber: episode.number });
         newEpisodes.push({
           id: episodeId,
           projectId: input.projectId,
@@ -421,6 +437,7 @@ export async function persistEpisodeSplits(input: {
         continue;
       }
 
+      records.push({ id: current.id, episodeNumber: episode.number });
       let sourceId = current.sourceVersions.find(
         (source) =>
           source.sourceHash === sourceHash &&
@@ -462,17 +479,8 @@ export async function persistEpisodeSplits(input: {
     if (episodeUpdates.length)
       await updateEpisodesInBulk(tx, episodeUpdates);
 
-    const records = await tx.episode.findMany({
-      where: { projectId: input.projectId, episodeNumber: { in: numbers } },
-    });
-    const recordsByNumber = new Map(
-      records.map((episode) => [episode.episodeNumber, episode]),
-    );
-    return episodes.flatMap((episode) => {
-      const record = recordsByNumber.get(episode.number);
-      return record ? [record] : [];
-    });
-  });
+    return records;
+  }, { timeout: SPLIT_PERSIST_TIMEOUT_MS });
 }
 
 type EpisodeBulkUpdate = {
@@ -548,6 +556,7 @@ export async function saveManuscript(input: {
       synopsis: input.synopsis?.trim() || null,
       sourceFileName: input.sourceFileName?.trim() || null,
     },
+    select: manuscriptMetadataSelect,
   });
   return toManuscriptRecord(manuscript);
 }
@@ -566,6 +575,7 @@ export async function updateManuscriptMetadata(input: {
       projectId: input.projectId,
       project: { userId: input.userId },
     },
+    select: { id: true, title: true },
   });
   if (!current) throw new EpisodeSplitError("导入的原著不存在", 404);
   return toManuscriptRecord(
@@ -576,6 +586,7 @@ export async function updateManuscriptMetadata(input: {
         author: input.author?.trim() || null,
         synopsis: input.synopsis?.trim() || null,
       },
+      select: manuscriptMetadataSelect,
     }),
   );
 }
@@ -724,17 +735,7 @@ function textHash(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function toManuscriptRecord(row: {
-  id: string;
-  projectId: string;
-  title: string;
-  author: string | null;
-  synopsis: string | null;
-  sourceFileName: string | null;
-  charCount: number;
-  createdAt: Date;
-  updatedAt: Date;
-}): ManuscriptRecord {
+function toManuscriptRecord(row: Prisma.ManuscriptGetPayload<{ select: typeof manuscriptMetadataSelect }>): ManuscriptRecord {
   return {
     ...row,
     createdAt: row.createdAt.toISOString(),

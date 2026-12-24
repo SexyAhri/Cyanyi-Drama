@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+
 import {
   detectEpisodeMarkers,
   EpisodeSplitError,
@@ -135,6 +137,13 @@ export async function POST(request: Request, context: Context) {
     if (error instanceof EpisodeSplitError)
       return attachSessionCookie(
         Response.json({ message: error.message }, { status: error.status }),
+        sessionId,
+      );
+    if (body.persist === true && error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2028")
+      return attachSessionCookie(
+        Response.json({ message: body.locale === "en"
+          ? "Saving the episodes timed out. Try Split and create again."
+          : "保存剧集超时，请稍后再点「拆分并创建」。" }, { status: 503 }),
         sessionId,
       );
     throw error;

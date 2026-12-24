@@ -86,7 +86,8 @@ describe("episode split persistence", () => {
     expect(sourceCreateMany).toHaveBeenCalledTimes(1);
     expect(sourceCreateMany.mock.calls[0][0].data).toHaveLength(728);
     expect(executeRaw).not.toHaveBeenCalled();
-    expect(result).toHaveLength(728);
+    expect(episodeFindMany).toHaveBeenCalledTimes(1);
+    expect(result).toEqual(createdEpisodes.value.map(({ id, episodeNumber }) => ({ id, episodeNumber })));
   });
 
   it("creates a new source version when only source metadata changes", async () => {

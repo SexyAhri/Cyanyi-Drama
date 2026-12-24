@@ -262,7 +262,7 @@ export type EpisodeSplitResult = {
   markerType: string | null;
   confidence: "high" | "medium" | "low" | null;
   episodes: EpisodeSplitDraft[];
-  persisted: EpisodeRecord[] | null;
+  persisted: Array<Pick<EpisodeRecord, "id" | "episodeNumber">> | null;
   manuscript: ManuscriptRecord;
 };
 
